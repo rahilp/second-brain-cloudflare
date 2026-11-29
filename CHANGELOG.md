@@ -4,7 +4,7 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [4.0.4] - 2026-11-29
 
-**Update now if you host your own brain.** Redeploy before December 5, 2026: from a clone, `git pull` and `npm run deploy`; with a Deploy to Cloudflare fork, sync the fork so Cloudflare rebuilds it. Brains on 4.0.3 or older lose their AI tool connections on a schedule, and this release is the fix.
+**Update now if you host your own brain.** Redeploy before December 5, 2026. From a clone: `git pull && npm run deploy`. With Deploy to Cloudflare: pull the latest changes into the GitHub repo Cloudflare made for you, and Cloudflare redeploys it. With the desktop app: update the app, then accept its offer to update your Second Brain. Brains on 4.0.3 or older lose their AI tool connections on a schedule, and this release is the fix.
 
 **Fixes**
 
