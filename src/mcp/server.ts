@@ -343,6 +343,149 @@ function formatHistoryReply(
   return sections.join("\n");
 }
 
+// Input shapes are immutable and the same for every server. They are built once
+// per isolate. Each buildMcpServer call still creates its own server, handlers,
+// and request closures, so env and identity stay with that call.
+const listTeamsInput = {};
+const listProjectsInput = {
+  workspace: z.enum(["personal", "company"]).optional().describe("Restrict to one layer: personal or the shared company layer. Omit to list both"),
+  team: z.string().optional().describe("When workspace is company, restrict to one team — id from list_teams"),
+  include_archived: z.boolean().optional().describe("Also list archived projects, marked [archived]. Off by default"),
+};
+const briefInput = {
+  project: projectParam.describe("Known project slug; includes its aliases"),
+  workspace: z.enum(["personal", "company"]).optional().describe("Restrict to one layer"),
+  team: z.string().optional().describe("Team id when reading one shared workspace"),
+};
+const resolveInput = {
+  id: z.string().describe("Exact memory id"),
+  action: z.enum(["done", "not_a_task", "snooze", "clear_date", "confirm_insight", "dismiss_insight", "still_true", "outcome", "received", "stop_standing"]).describe("How to resolve this one item"),
+  until: z.string().optional().describe("Future date for snooze"),
+  result: z.enum(["right", "wrong", "mixed", "unknown"]).optional().describe("Required with action: outcome — how the decision turned out"),
+  note: z.string().max(1000).optional().describe("Optional detail for outcome, appended to the decision"),
+};
+const digestInput = {
+  project: projectParam.describe("Known project slug; use exactly one of project or tag"),
+  tag: z.string().optional().describe("Topic tag; use exactly one of project or tag"),
+  workspace: z.enum(["personal", "company"]).optional().describe("Restrict to one layer"),
+  team: z.string().optional().describe("Team id when reading one shared workspace"),
+};
+const historyInput = {
+  id: z.string().describe("Exact memory id"),
+};
+const rememberInput = {
+  content: z.string().refine(value => !value.includes("\0"), "NUL is not allowed").describe("The idea, task, or note to store — one distinct item, written so it still makes sense on its own months from now"),
+  tags: z.array(z.string().max(MAX_INPUT_TAG_CHARS).refine(value => !value.includes("\0"), "NUL is not allowed")).max(MAX_INPUT_TAGS).optional().describe("Optional tags for filtering and later retrieval"),
+  project: projectParam.describe("Project slug (lowercase letters, digits, - and _) when the conversation is about one — discover slugs with list_projects. An unknown slug is created automatically. Prefer this over a bare topic tag"),
+  source: z.string().optional().describe("Origin: phone, browser, voice, claude"),
+  volatility: volatilityParam,
+  workspace: z.enum(["personal", "company"]).optional().describe("Where to store it: your private workspace (default) or the shared company layer"),
+  team: z.string().optional().describe("When workspace is company, which team workspace — id from list_teams. Omit for your primary team."),
+  when: whenParam,
+  when_kind: whenKindParam,
+  standing: z.boolean().optional().describe("Set true when the user asks to be reminded of something whenever a topic comes up. Write content as \"When <situation>, <what to do or remember>.\""),
+  decision: z.boolean().optional().describe("Set true when the user commits to a meaningful choice, so it can be reviewed later and its calibration tracked."),
+  confidence: z.number().optional().describe("0 to 1 (e.g. 0.7 for 70%). Pass only with decision: true, and only if the user stated it or clearly implied it — never ask for it."),
+  confidence_source: z.enum(["stated", "inferred"]).optional().describe("\"stated\" if the user gave a number or a clear phrase like \"pretty sure\"; \"inferred\" otherwise (the default). Requires decision: true."),
+  review_by: z.string().optional().describe("When to bring this decision up again; defaults to 90 days out. Requires decision: true; use when instead for anything else."),
+  owed_by: z.string().max(COUNTERPARTY_NAME_MAX_CHARS).optional().describe("Someone promised the user something: their name. Use when for the promised date."),
+  owed_to: z.string().max(COUNTERPARTY_NAME_MAX_CHARS).optional().describe("The user promised someone something: their name. Use when for the promised date."),
+  valid_from: z.string().optional().describe("When this became true, if the user said so ('I moved to Austin in June' = 2026-06). A date, month or year. Omit it when the fact is new today. Never a future date: use when for plans and deadlines."),
+  valid_until: z.string().optional().describe("When this stopped being true, for a fact that is already over ('I lived in Boston until 2020' = 2020). Omit it for anything still true."),
+};
+const appendInput = {
+  id: z.string().describe("Entry ID to append to — from recall or list_recent"),
+  addition: z.string().refine(value => !value.includes("\0"), "NUL is not allowed").describe("The new information to add to the existing entry — what actually changed, not a restatement of what is already there"),
+  volatility: volatilityParam,
+  when: whenParam,
+  when_kind: whenKindParam,
+};
+const updateInput = {
+  id: z.string().describe("Entry ID to update — from recall or list_recent"),
+  content: z.string().refine(value => !value.includes("\0"), "NUL is not allowed").optional().describe("The new content to replace the existing entry with. Optional only when valid_from or valid_until is given."),
+  tags: z.array(z.string().max(MAX_INPUT_TAG_CHARS).refine(value => !value.includes("\0"), "NUL is not allowed")).max(MAX_INPUT_TAGS).optional().describe("Replacement topic tags. Supplying any capsule: or capsule-slot: tag replaces both capsule namespaces; include the complete new definition. Omit to preserve tags. Use set_status to unpublish."),
+  volatility: volatilityParam,
+  valid_from: z.string().nullable().optional().describe("Corrects when this memory's current content became true. Cannot be combined with new content."),
+  valid_until: z.string().nullable().optional().describe("When the memory stopped being true ('that ended in May' = 2026-05). Pass null if the user says it is true again. It stays in history and is left out of current answers. valid_until only for a date that has already passed; for future dates use when."),
+};
+const setStatusInput = {
+  id: z.string().describe("Entry ID — from recall or list_recent"),
+  status: z.enum([...STATUS_VALUES] as [string, ...string[]]).describe("canonical | draft | deprecated"),
+};
+const shareInput = {
+  id: z.string().describe("Entry ID — from recall or list_recent"),
+  workspace: z.enum(["personal", "company"]).optional().describe("Target layer, company by default"),
+  team: z.string().optional().describe("When workspace is company, which team workspace — id from list_teams. Omit for your primary team."),
+};
+const promptCapsuleInput = {
+  kind: z.enum(["core", "project"]).describe("Capsule kind"),
+  project_id: z.string().regex(PROJECT_SLUG_RE).optional()
+    .describe("Required for project; omitted for core"),
+  workspace: z.enum(["personal", "company"]).default("personal")
+    .describe("Read exactly one private or shared workspace layer"),
+  team: z.string().max(128).optional()
+    .describe("Company workspace id from list_teams; required when company membership is ambiguous"),
+};
+const recallInput = {
+  query: z.string().describe("Natural language search query. Say what the topic is and what you are trying to do with it, and name the subject explicitly — resolve references like \"it\", \"that project\", or \"the last one\" from the conversation before querying"),
+  topK: z.number().int().min(1).max(RECALL_MAX_TOP_K).default(5).describe("Number of results. 5 (the default) gives enough candidates to compare before choosing; raise it to survey a topic, lower it only when a single exact hit is all you need"),
+  tag: z.string().optional().describe("Filter by a specific tag. Use a tag the user named or one you saw on a returned memory — a guessed tag that does not exist in this brain returns nothing"),
+  after: z.number().int().optional().describe("Only return entries after this Unix ms timestamp. Useful for narrowing a recovery search to a period the conversation identified"),
+  before: z.number().int().optional().describe("Only return entries before this Unix ms timestamp. Useful for narrowing a recovery search to a period the conversation identified"),
+  kind: z.enum([...KIND_VALUES] as [string, ...string[]]).optional().describe("Filter to episodic (events) or semantic (facts/knowledge). Useful as a recovery filter when a mixed result set buried the kind you needed"),
+  hops: z.number().int().min(0).max(3).default(0).describe("Graph expansion depth: 0 = direct matches only (default); 1–2 also surfaces related memories linked in the graph. Raise it for why/how, chronology, causes, outcomes, or what came before or after; leave it at 0 when direct matches already answer the question"),
+  workspace: z.enum(["personal", "company"]).optional().describe("Restrict the search to one layer: personal or the shared company layer. Omit to search both — the default, and right for most questions"),
+  team: z.string().optional().describe("When workspace is company, restrict to one team — id from list_teams"),
+  project: projectParam.describe("Search inside one project: its slug from list_projects. Matches the project's own memories and anything its aliases claim. An unknown slug is an error, not an empty result"),
+  explain: z.boolean().optional().describe("Add one line per result saying why it came back (meaning rank, matched keywords, boosts, rerank, link). Off by default because it costs output tokens"),
+  as_of: z.string().optional().describe("Answer what was actually true on this past date, not what is true now: a date like 2026-06-15, a month, or a year. Never a future date."),
+};
+const listRecentInput = {
+  n: z.number().int().min(1).max(50).default(10),
+  tag: z.string().optional(),
+  after: z.number().int().optional().describe("Only return entries after this Unix ms timestamp"),
+  before: z.number().int().optional().describe("Only return entries before this Unix ms timestamp"),
+  workspace: z.enum(["personal", "company"]).optional().describe("Restrict the listing to one layer: personal or the shared company layer. Omit to list both"),
+  team: z.string().optional().describe("When workspace is company, restrict to one team — id from list_teams"),
+  actor: z.string().optional().describe('Only entries written by one person: their display name as it appears in the header, their user id, or "me" for your own'),
+  project: projectParam.describe("Only entries in one project: its slug from list_projects. An unknown slug is an error, not an empty list"),
+  in_trash: z.boolean().optional().describe("List memories in the trash instead of live ones. Works with n and workspace only."),
+};
+const getInput = {
+  id: z.string().describe("Entry ID from recall or list_recent"),
+  version: z.number().int().min(1).optional().describe("Read the text before this change, from history — omit for the current text"),
+};
+const forgetInput = {
+  id: z.string().describe("Entry ID from recall or list_recent"),
+};
+const undoInput = {
+  id: z.string().optional().describe("Entry ID from recall, list_recent or history"),
+  to_version: z.number().int().positive().optional().describe("Roll all the way back to this version number instead of just undoing the latest change. Get version numbers from history. Only reaches versions still within the kept history — the oldest eventually age out, and a permanently deleted memory has none left to reach."),
+  group: z.string().optional().describe("A group key copied verbatim from the brief tool's \"What AI tools changed\" block, to undo or release every memory in that group. Never build one yourself — only pass one exactly as brief gave it."),
+};
+const linkInput = {
+  source_id: z.string().describe("Source entry ID"),
+  target_id: z.string().describe("Target entry ID"),
+  type: z.enum(Object.keys(EDGE_TYPES) as [string, ...string[]]).default("relates_to").describe(
+    "How the memories relate, read as: SOURCE <type> TARGET. Direction is not cosmetic — source_id is the end the arrow points FROM. "
+    + "relates_to: they belong together, no direction implied (the default; use it when unsure). "
+    + "caused_by: the source happened BECAUSE of the target. "
+    + "decided: the source is a decision the target carries out or reflects; both memories must be episodic. "
+    + "follows: the source came AFTER the target in the same line of thought; both memories must be episodic. "
+    + "supersedes: the source replaces the target, and the target is treated as deprecated — use only when the older memory is genuinely wrong now. "
+    + "drawn_from: the source was derived from the target, as an insight is from its sources.",
+  ),
+};
+const unlinkInput = {
+  source_id: z.string().describe("Source entry ID"),
+  target_id: z.string().describe("Target entry ID"),
+  type: z.enum(Object.keys(EDGE_TYPES) as [string, ...string[]]).optional().describe("Only remove this relationship type; omit to remove all links between the pair"),
+};
+const connectionsInput = {
+  id: z.string().describe("Entry ID from recall or list_recent"),
+  type: z.enum(Object.keys(EDGE_TYPES) as [string, ...string[]]).optional().describe("Filter to a single relationship type"),
+};
+
 /**
  * `clientProps` is `ctx.props` from the OAuth grant (or the static-bearer
  * shape from src/index.ts's resolveExternalToken), read once by
@@ -400,7 +543,7 @@ export function buildMcpServer(
     "list_teams",
     {
       description: LIST_TEAMS_DESCRIPTION,
-      inputSchema: {},
+      inputSchema: listTeamsInput,
       annotations: { readOnlyHint: true },
     },
     async () => {
@@ -422,11 +565,7 @@ export function buildMcpServer(
     "list_projects",
     {
       description: LIST_PROJECTS_DESCRIPTION,
-      inputSchema: {
-        workspace: z.enum(["personal", "company"]).optional().describe("Restrict to one layer: personal or the shared company layer. Omit to list both"),
-        team: z.string().optional().describe("When workspace is company, restrict to one team — id from list_teams"),
-        include_archived: z.boolean().optional().describe("Also list archived projects, marked [archived]. Off by default"),
-      },
+      inputSchema: listProjectsInput,
       annotations: { readOnlyHint: true },
     },
     async ({ workspace, team, include_archived }) => {
@@ -454,11 +593,7 @@ export function buildMcpServer(
     "brief",
     {
       description: "Call once at the start of a session, next to your first recall, and again after the conversation is cleared or compacted. Pass project when you know it. Mention only items that matter to what the user is doing now; if nothing does, say nothing about the brief. Do not read the whole brief back to the user.",
-      inputSchema: {
-        project: projectParam.describe("Known project slug; includes its aliases"),
-        workspace: z.enum(["personal", "company"]).optional().describe("Restrict to one layer"),
-        team: z.string().optional().describe("Team id when reading one shared workspace"),
-      },
+      inputSchema: briefInput,
       annotations: { readOnlyHint: true },
     },
     async ({ project, workspace, team }) => {
@@ -476,13 +611,7 @@ export function buildMcpServer(
     {
       description: "Call when the user says something tracked is finished, was never a real task, should come back later, has no date, is still true, or that a suggested insight is right or wrong. Also call after you complete work the user asked you to track. Act only on a clear signal about a specific item; never close several items on your own initiative. Each resolve is recorded in the history with its prior values.\n\n"
         + "outcome: after a decision (decision: true) comes up for review, record how it went with result (right, wrong, mixed, or unknown if it's too early) and an optional note. received: something owed to the user (owed_by) arrived. stop_standing: a standing instruction (standing: true) should stop firing; it is kept as an ordinary memory.",
-      inputSchema: {
-        id: z.string().describe("Exact memory id"),
-        action: z.enum(["done", "not_a_task", "snooze", "clear_date", "confirm_insight", "dismiss_insight", "still_true", "outcome", "received", "stop_standing"]).describe("How to resolve this one item"),
-        until: z.string().optional().describe("Future date for snooze"),
-        result: z.enum(["right", "wrong", "mixed", "unknown"]).optional().describe("Required with action: outcome — how the decision turned out"),
-        note: z.string().max(1000).optional().describe("Optional detail for outcome, appended to the decision"),
-      },
+      inputSchema: resolveInput,
     },
     async ({ id: rawId, action, until, result: outcomeResultParam, note }, extra) => {
       if (!identity) return { content: [{ type: "text", text: "Resolve requires an authenticated identity." }] };
@@ -524,12 +653,7 @@ export function buildMcpServer(
     "digest",
     {
       description: "Call when the user wants a summary of a project or topic. It returns the most recent automatic summary and its date; follow up with recall for anything newer than that date. It never creates a summary.",
-      inputSchema: {
-        project: projectParam.describe("Known project slug; use exactly one of project or tag"),
-        tag: z.string().optional().describe("Topic tag; use exactly one of project or tag"),
-        workspace: z.enum(["personal", "company"]).optional().describe("Restrict to one layer"),
-        team: z.string().optional().describe("Team id when reading one shared workspace"),
-      },
+      inputSchema: digestInput,
       annotations: { readOnlyHint: true },
     },
     async ({ project, tag, workspace, team }) => {
@@ -567,9 +691,7 @@ export function buildMcpServer(
     "history",
     {
       description: "Call before you rely on or override a memory that shows [updated], a staleness warning, or 'since changed', and when the user asks why, when or by whom something changed, or wants an older version back. It lists recorded changes with the text before each one, events, and supersedes links.",
-      inputSchema: {
-        id: z.string().describe("Exact memory id"),
-      },
+      inputSchema: historyInput,
       annotations: { readOnlyHint: true },
     },
     async ({ id: rawId }) => {
@@ -588,26 +710,7 @@ export function buildMcpServer(
     "remember",
     {
       description: REMEMBER_DESCRIPTION,
-      inputSchema: {
-        content: z.string().refine(value => !value.includes("\0"), "NUL is not allowed").describe("The idea, task, or note to store — one distinct item, written so it still makes sense on its own months from now"),
-        tags: z.array(z.string().max(MAX_INPUT_TAG_CHARS).refine(value => !value.includes("\0"), "NUL is not allowed")).max(MAX_INPUT_TAGS).optional().describe("Optional tags for filtering and later retrieval"),
-        project: projectParam.describe("Project slug (lowercase letters, digits, - and _) when the conversation is about one — discover slugs with list_projects. An unknown slug is created automatically. Prefer this over a bare topic tag"),
-        source: z.string().optional().describe("Origin: phone, browser, voice, claude"),
-        volatility: volatilityParam,
-        workspace: z.enum(["personal", "company"]).optional().describe("Where to store it: your private workspace (default) or the shared company layer"),
-        team: z.string().optional().describe("When workspace is company, which team workspace — id from list_teams. Omit for your primary team."),
-        when: whenParam,
-        when_kind: whenKindParam,
-        standing: z.boolean().optional().describe("Set true when the user asks to be reminded of something whenever a topic comes up. Write content as \"When <situation>, <what to do or remember>.\""),
-        decision: z.boolean().optional().describe("Set true when the user commits to a meaningful choice, so it can be reviewed later and its calibration tracked."),
-        confidence: z.number().optional().describe("0 to 1 (e.g. 0.7 for 70%). Pass only with decision: true, and only if the user stated it or clearly implied it — never ask for it."),
-        confidence_source: z.enum(["stated", "inferred"]).optional().describe("\"stated\" if the user gave a number or a clear phrase like \"pretty sure\"; \"inferred\" otherwise (the default). Requires decision: true."),
-        review_by: z.string().optional().describe("When to bring this decision up again; defaults to 90 days out. Requires decision: true; use when instead for anything else."),
-        owed_by: z.string().max(COUNTERPARTY_NAME_MAX_CHARS).optional().describe("Someone promised the user something: their name. Use when for the promised date."),
-        owed_to: z.string().max(COUNTERPARTY_NAME_MAX_CHARS).optional().describe("The user promised someone something: their name. Use when for the promised date."),
-        valid_from: z.string().optional().describe("When this became true, if the user said so ('I moved to Austin in June' = 2026-06). A date, month or year. Omit it when the fact is new today. Never a future date: use when for plans and deadlines."),
-        valid_until: z.string().optional().describe("When this stopped being true, for a fact that is already over ('I lived in Boston until 2020' = 2020). Omit it for anything still true."),
-      },
+      inputSchema: rememberInput,
     },
     async ({ content, tags, project, source, volatility, workspace, team, when, when_kind, standing, decision, confidence, confidence_source, review_by, owed_by, owed_to, valid_from, valid_until }, extra) => {
       // Same grammar checks, same messages, as POST /capture. Bad input fails before any write.
@@ -762,13 +865,7 @@ export function buildMcpServer(
     "append",
     {
       description: APPEND_DESCRIPTION,
-      inputSchema: {
-        id: z.string().describe("Entry ID to append to — from recall or list_recent"),
-        addition: z.string().refine(value => !value.includes("\0"), "NUL is not allowed").describe("The new information to add to the existing entry — what actually changed, not a restatement of what is already there"),
-        volatility: volatilityParam,
-        when: whenParam,
-        when_kind: whenKindParam,
-      },
+      inputSchema: appendInput,
     },
     async ({ id, addition, volatility, when, when_kind }, extra) => {
       const row = await getReadableEntry(env, identity, id, "id, workspace_id, actor_id, content, tags, source");
@@ -870,14 +967,7 @@ export function buildMcpServer(
     "update",
     {
       description: UPDATE_DESCRIPTION,
-      inputSchema: {
-        id: z.string().describe("Entry ID to update — from recall or list_recent"),
-        content: z.string().refine(value => !value.includes("\0"), "NUL is not allowed").optional().describe("The new content to replace the existing entry with. Optional only when valid_from or valid_until is given."),
-        tags: z.array(z.string().max(MAX_INPUT_TAG_CHARS).refine(value => !value.includes("\0"), "NUL is not allowed")).max(MAX_INPUT_TAGS).optional().describe("Replacement topic tags. Supplying any capsule: or capsule-slot: tag replaces both capsule namespaces; include the complete new definition. Omit to preserve tags. Use set_status to unpublish."),
-        volatility: volatilityParam,
-        valid_from: z.string().nullable().optional().describe("Corrects when this memory's current content became true. Cannot be combined with new content."),
-        valid_until: z.string().nullable().optional().describe("When the memory stopped being true ('that ended in May' = 2026-05). Pass null if the user says it is true again. It stays in history and is left out of current answers. valid_until only for a date that has already passed; for future dates use when."),
-      },
+      inputSchema: updateInput,
     },
     async ({ id, content, volatility, tags, valid_from, valid_until }, extra) => {
       // T-0089.2.1: validity fields, checked before any write (P5 future dates, P6 no start with new text).
@@ -1018,10 +1108,7 @@ export function buildMcpServer(
     "set_status",
     {
       description: "Set a memory's lifecycle status. 'canonical' = confirmed/authoritative (protected from auto-overwrite), 'draft' = tentative, 'deprecated' = wrong or not to be used (hidden from recall, kept in history). Get the entry ID from recall or list_recent first.",
-      inputSchema: {
-        id: z.string().describe("Entry ID — from recall or list_recent"),
-        status: z.enum([...STATUS_VALUES] as [string, ...string[]]).describe("canonical | draft | deprecated"),
-      },
+      inputSchema: setStatusInput,
     },
     async ({ id, status }, extra) => {
       const row = await getReadableEntry(env, identity, id);
@@ -1055,11 +1142,7 @@ export function buildMcpServer(
     "share",
     {
       description: SHARE_DESCRIPTION,
-      inputSchema: {
-        id: z.string().describe("Entry ID — from recall or list_recent"),
-        workspace: z.enum(["personal", "company"]).optional().describe("Target layer, company by default"),
-        team: z.string().optional().describe("When workspace is company, which team workspace — id from list_teams. Omit for your primary team."),
-      },
+      inputSchema: shareInput,
     },
     async ({ id, workspace, team }) => {
       if (!identity) return { content: [{ type: "text", text: "Sharing requires an authenticated team identity." }] };
@@ -1084,15 +1167,7 @@ export function buildMcpServer(
     "get_prompt_capsule",
     {
       description: "Return one deterministic Prompt Capsule and its strong ETag. This read-only tool is for gateways that construct stable prompt prefixes; use recall for query-specific context. Only entries with canonical status are included: give the entry canonical status in its tags at remember time, or call set_status canonical afterwards. To re-slot an entry, use update with tags containing the complete capsule: and capsule-slot: definition.",
-      inputSchema: {
-        kind: z.enum(["core", "project"]).describe("Capsule kind"),
-        project_id: z.string().regex(PROJECT_SLUG_RE).optional()
-          .describe("Required for project; omitted for core"),
-        workspace: z.enum(["personal", "company"]).default("personal")
-          .describe("Read exactly one private or shared workspace layer"),
-        team: z.string().max(128).optional()
-          .describe("Company workspace id from list_teams; required when company membership is ambiguous"),
-      },
+      inputSchema: promptCapsuleInput,
       annotations: { readOnlyHint: true },
     },
     async ({ kind, project_id, workspace, team }) => {
@@ -1157,20 +1232,7 @@ export function buildMcpServer(
     "recall",
     {
       description: RECALL_DESCRIPTION,
-      inputSchema: {
-        query: z.string().describe("Natural language search query. Say what the topic is and what you are trying to do with it, and name the subject explicitly — resolve references like \"it\", \"that project\", or \"the last one\" from the conversation before querying"),
-        topK: z.number().int().min(1).max(RECALL_MAX_TOP_K).default(5).describe("Number of results. 5 (the default) gives enough candidates to compare before choosing; raise it to survey a topic, lower it only when a single exact hit is all you need"),
-        tag: z.string().optional().describe("Filter by a specific tag. Use a tag the user named or one you saw on a returned memory — a guessed tag that does not exist in this brain returns nothing"),
-        after: z.number().int().optional().describe("Only return entries after this Unix ms timestamp. Useful for narrowing a recovery search to a period the conversation identified"),
-        before: z.number().int().optional().describe("Only return entries before this Unix ms timestamp. Useful for narrowing a recovery search to a period the conversation identified"),
-        kind: z.enum([...KIND_VALUES] as [string, ...string[]]).optional().describe("Filter to episodic (events) or semantic (facts/knowledge). Useful as a recovery filter when a mixed result set buried the kind you needed"),
-        hops: z.number().int().min(0).max(3).default(0).describe("Graph expansion depth: 0 = direct matches only (default); 1–2 also surfaces related memories linked in the graph. Raise it for why/how, chronology, causes, outcomes, or what came before or after; leave it at 0 when direct matches already answer the question"),
-        workspace: z.enum(["personal", "company"]).optional().describe("Restrict the search to one layer: personal or the shared company layer. Omit to search both — the default, and right for most questions"),
-        team: z.string().optional().describe("When workspace is company, restrict to one team — id from list_teams"),
-        project: projectParam.describe("Search inside one project: its slug from list_projects. Matches the project's own memories and anything its aliases claim. An unknown slug is an error, not an empty result"),
-        explain: z.boolean().optional().describe("Add one line per result saying why it came back (meaning rank, matched keywords, boosts, rerank, link). Off by default because it costs output tokens"),
-        as_of: z.string().optional().describe("Answer what was actually true on this past date, not what is true now: a date like 2026-06-15, a month, or a year. Never a future date."),
-      },
+      inputSchema: recallInput,
       annotations: { readOnlyHint: true },
     },
     async ({ query, topK, tag, after, before, kind, hops, workspace, team, project, explain, as_of }) => {
@@ -1207,17 +1269,7 @@ export function buildMcpServer(
     "list_recent",
     {
       description: LIST_RECENT_DESCRIPTION,
-      inputSchema: {
-        n: z.number().int().min(1).max(50).default(10),
-        tag: z.string().optional(),
-        after: z.number().int().optional().describe("Only return entries after this Unix ms timestamp"),
-        before: z.number().int().optional().describe("Only return entries before this Unix ms timestamp"),
-        workspace: z.enum(["personal", "company"]).optional().describe("Restrict the listing to one layer: personal or the shared company layer. Omit to list both"),
-        team: z.string().optional().describe("When workspace is company, restrict to one team — id from list_teams"),
-        actor: z.string().optional().describe('Only entries written by one person: their display name as it appears in the header, their user id, or "me" for your own'),
-        project: projectParam.describe("Only entries in one project: its slug from list_projects. An unknown slug is an error, not an empty list"),
-        in_trash: z.boolean().optional().describe("List memories in the trash instead of live ones. Works with n and workspace only."),
-      },
+      inputSchema: listRecentInput,
       annotations: { readOnlyHint: true },
     },
     async ({ n, tag, after, before, workspace, team, actor, project, in_trash }) => {
@@ -1365,10 +1417,7 @@ export function buildMcpServer(
     "get",
     {
       description: GET_DESCRIPTION,
-      inputSchema: {
-        id: z.string().describe("Entry ID from recall or list_recent"),
-        version: z.number().int().min(1).optional().describe("Read the text before this change, from history — omit for the current text"),
-      },
+      inputSchema: getInput,
       annotations: { readOnlyHint: true },
     },
     async ({ id, version }) => {
@@ -1450,9 +1499,7 @@ export function buildMcpServer(
     "forget",
     {
       description: "Move a memory to the trash by ID. Only call when the user explicitly asks to forget or delete something. Confirm the ID with recall or list_recent first. It stays in the trash for the retention period (14 days unless the owner changed it), and undo brings it back until then.",
-      inputSchema: {
-        id: z.string().describe("Entry ID from recall or list_recent"),
-      },
+      inputSchema: forgetInput,
       annotations: { destructiveHint: true },
     },
     async ({ id }, extra) => {
@@ -1490,11 +1537,7 @@ export function buildMcpServer(
     "undo",
     {
       description: "Reverse the most recent change to a memory, or restore a memory from the trash. Call when the user says a change was wrong or asks to put something back. Every undo can itself be undone. Pass group (from brief) only when the user asks to undo that whole group.",
-      inputSchema: {
-        id: z.string().optional().describe("Entry ID from recall, list_recent or history"),
-        to_version: z.number().int().positive().optional().describe("Roll all the way back to this version number instead of just undoing the latest change. Get version numbers from history. Only reaches versions still within the kept history — the oldest eventually age out, and a permanently deleted memory has none left to reach."),
-        group: z.string().optional().describe("A group key copied verbatim from the brief tool's \"What AI tools changed\" block, to undo or release every memory in that group. Never build one yourself — only pass one exactly as brief gave it."),
-      },
+      inputSchema: undoInput,
       // Reverting a redo lands right back on the change it just reversed (server.ts's own docs on
       // the tool describe this), so calling it twice does not repeat the first call's effect.
       annotations: { idempotentHint: false },
@@ -1572,19 +1615,7 @@ export function buildMcpServer(
     "link",
     {
       description: "Create an explicit relationship link between two memories by ID (e.g. connect a decision to its outcome). Get the IDs from recall or list_recent first.",
-      inputSchema: {
-        source_id: z.string().describe("Source entry ID"),
-        target_id: z.string().describe("Target entry ID"),
-        type: z.enum(Object.keys(EDGE_TYPES) as [string, ...string[]]).default("relates_to").describe(
-          "How the memories relate, read as: SOURCE <type> TARGET. Direction is not cosmetic — source_id is the end the arrow points FROM. "
-          + "relates_to: they belong together, no direction implied (the default; use it when unsure). "
-          + "caused_by: the source happened BECAUSE of the target. "
-          + "decided: the source is a decision the target carries out or reflects; both memories must be episodic. "
-          + "follows: the source came AFTER the target in the same line of thought; both memories must be episodic. "
-          + "supersedes: the source replaces the target, and the target is treated as deprecated — use only when the older memory is genuinely wrong now. "
-          + "drawn_from: the source was derived from the target, as an insight is from its sources.",
-        ),
-      },
+      inputSchema: linkInput,
     },
     async ({ source_id, target_id, type }) => {
       // tags ride along on the reads this tool already makes, for the kind gate below.
@@ -1617,11 +1648,7 @@ export function buildMcpServer(
     "unlink",
     {
       description: "Remove a relationship link between two memories by ID. Use when a link is incorrect or no longer relevant. Get the IDs from recall or connections first.",
-      inputSchema: {
-        source_id: z.string().describe("Source entry ID"),
-        target_id: z.string().describe("Target entry ID"),
-        type: z.enum(Object.keys(EDGE_TYPES) as [string, ...string[]]).optional().describe("Only remove this relationship type; omit to remove all links between the pair"),
-      },
+      inputSchema: unlinkInput,
     },
     async ({ source_id, target_id, type }) => {
       const source = await getReadableEntry(env, identity, source_id);
@@ -1640,10 +1667,7 @@ export function buildMcpServer(
     "connections",
     {
       description: CONNECTIONS_DESCRIPTION,
-      inputSchema: {
-        id: z.string().describe("Entry ID from recall or list_recent"),
-        type: z.enum(Object.keys(EDGE_TYPES) as [string, ...string[]]).optional().describe("Filter to a single relationship type"),
-      },
+      inputSchema: connectionsInput,
       annotations: { readOnlyHint: true },
     },
     async ({ id, type }) => {
