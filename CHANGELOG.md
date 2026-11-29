@@ -2,6 +2,12 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.0.6] - 2026-11-29
+
+**Performance**
+
+- AI tool requests spend less time and memory preparing the tool server. The checks for each tool's inputs are built once and reused. Each request still has its own server and its own view of your memories. Tool names, descriptions, input rules, and results are unchanged.
+
 ## [4.0.5] - 2026-11-29
 
 **Fixes**
