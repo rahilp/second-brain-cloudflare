@@ -89,13 +89,6 @@ export default {
     // once instead of 500ing (see src/db/fts-write-guard.ts).
     const env = withFtsWriteGuard(rawEnv);
     const url = new URL(req.url);
-    // One-time, self-limiting rescue of OAuth records written with an expiry
-    // before 4.0.4. Off the response path; after the first completed run each
-    // isolate pays one KV read, then nothing (see the module comment). Run from
-    // fetch only, not scheduled(): every connection worth rescuing reaches the
-    // Worker here (its token refreshes and /mcp calls), and the cron's
-    // subrequest budget is locked by test/integration/*budget* tests.
-    ctx.waitUntil(ensureOAuthNoExpiryMigration(env));
     try {
       if (url.pathname === "/oauth/register" && req.method === "POST") {
         const augmented = await augmentOAuthRegistrationRequest(req);
@@ -115,6 +108,19 @@ export default {
         return json({ ok: false, error: e.message }, e.status);
       }
       throw e;
+    } finally {
+      // One-time, self-limiting rescue of OAuth records written with an expiry
+      // before 4.0.4. Off the response path; after the first completed run each
+      // isolate pays one KV read, then nothing (see the module comment).
+      //
+      // Started in `finally`, after this request's own response is computed: if
+      // this request is a token refresh, its grant write has already landed, so
+      // the pass can't read the grant before the refresh and write it back after.
+      //
+      // Run from fetch only, not scheduled(): every connection worth rescuing
+      // reaches the Worker here (its token refreshes and /mcp calls), and the
+      // cron's subrequest budget is locked by test/integration/*budget* tests.
+      ctx.waitUntil(ensureOAuthNoExpiryMigration(env));
     }
   },
   scheduled: async (event: ScheduledEvent, rawEnv: Env, ctx: ExecutionContext) => {

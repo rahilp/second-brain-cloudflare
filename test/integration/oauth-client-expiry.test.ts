@@ -22,8 +22,11 @@ import { apiHandler } from "../../src/mcp/handler";
 import { defaultHandler } from "../../src/routes";
 import { makeTestEnv } from "../helpers/make-env";
 import {
+  MAX_FAILED_RUNS,
   MAX_REWRITES_PER_RUN,
+  OAUTH_NO_EXPIRY_ATTEMPTS_KEY,
   OAUTH_NO_EXPIRY_MIGRATION_KEY,
+  RETRY_BACKOFF_MS,
   ensureOAuthNoExpiryMigration,
   migrateOAuthRecordsToNoExpiry,
   resetOAuthNoExpiryMigrationLatch,
@@ -228,5 +231,77 @@ describe("OAuth no-expiry migration", () => {
     await ensureOAuthNoExpiryMigration(env);
     expect(store.has(OAUTH_NO_EXPIRY_MIGRATION_KEY)).toBe(true);
     expect([...store.entries()].filter(([k, e]) => k.startsWith("client:") && e.expiration !== undefined)).toHaveLength(0);
+  });
+
+  it("never writes back a grant a token refresh rotated mid-rewrite", async () => {
+    const { client_id, refresh_token } = await connect(preFixProvider, env);
+    const grantKey = [...store.keys()].find(k => k.startsWith("grant:"))!;
+
+    // A real refresh lands between the migration's first read of the grant and
+    // its write: the window the re-read guards.
+    let rotated: string | undefined;
+    const realGet = env.OAUTH_KV.get.bind(env.OAUTH_KV);
+    let grantReads = 0;
+    (env.OAUTH_KV as any).get = async (key: string, opts?: any) => {
+      const v = await realGet(key, opts);
+      if (key === grantKey && ++grantReads === 1) {
+        const res = await token(preFixProvider, env, { grant_type: "refresh_token", refresh_token, client_id });
+        expect(res.status).toBe(200);
+        rotated = ((await res.json()) as { refresh_token: string }).refresh_token;
+      }
+      return v;
+    };
+
+    const r = await migrateOAuthRecordsToNoExpiry(env);
+    expect(r).toMatchObject({ clients: 1, grants: 0, changedDuringRewrite: 1, leftoverKeys: [grantKey] });
+    (env.OAUTH_KV as any).get = realGet;
+
+    // The rotated refresh token still works: the stale copy was not written back.
+    const again = await token(worker, env, { grant_type: "refresh_token", refresh_token: rotated!, client_id });
+    expect(again.status).toBe(200);
+    const next = ((await again.json()) as { refresh_token: string }).refresh_token;
+
+    // And a later run migrates the grant (the background run that worker.fetch
+    // starts may already have), which then outlives the old 30-day window.
+    await ensureOAuthNoExpiryMigration(env);
+    const migrated = store.get(grantKey)!;
+    expect(migrated.expiration).toBeUndefined();
+    expect(JSON.parse(migrated.value).expiresAt).toBeUndefined();
+    vi.setSystemTime(Date.now() + 91 * DAY_MS);
+    expect((await token(worker, env, { grant_type: "refresh_token", refresh_token: next, client_id })).status).toBe(200);
+  });
+
+  it("a record that keeps failing backs off, then sets the marker after MAX_FAILED_RUNS and logs what was left", async () => {
+    await connect(preFixProvider, env);
+    const grantKey = [...store.keys()].find(k => k.startsWith("grant:"))!;
+    const realPut = env.OAUTH_KV.put.bind(env.OAUTH_KV);
+    (env.OAUTH_KV as any).put = async (key: string, value: string, opts?: any) => {
+      if (key.startsWith("grant:")) throw new Error("KV PUT failed: 429 daily write limit");
+      return realPut(key, value, opts);
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const listSpy = vi.spyOn(env.OAUTH_KV, "list");
+
+    for (let run = 1; run < MAX_FAILED_RUNS; run++) {
+      await ensureOAuthNoExpiryMigration(env);
+      expect(store.has(OAUTH_NO_EXPIRY_MIGRATION_KEY)).toBe(false);
+      expect(await env.OAUTH_KV.get(OAUTH_NO_EXPIRY_ATTEMPTS_KEY)).toBe(String(run));
+      // Within the backoff window this isolate does not rescan.
+      const scans = listSpy.mock.calls.length;
+      await ensureOAuthNoExpiryMigration(env);
+      expect(listSpy.mock.calls.length).toBe(scans);
+      vi.setSystemTime(Date.now() + RETRY_BACKOFF_MS + 1);
+    }
+
+    await ensureOAuthNoExpiryMigration(env);
+    const marker = JSON.parse((await env.OAUTH_KV.get(OAUTH_NO_EXPIRY_MIGRATION_KEY))!);
+    expect(marker).toMatchObject({ gaveUp: true, attempts: MAX_FAILED_RUNS, leftoverKeys: [grantKey] });
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining(grantKey));
+
+    // Done for good: no further scans.
+    const scans = listSpy.mock.calls.length;
+    vi.setSystemTime(Date.now() + RETRY_BACKOFF_MS + 1);
+    await ensureOAuthNoExpiryMigration(env);
+    expect(listSpy.mock.calls.length).toBe(scans);
   });
 });
