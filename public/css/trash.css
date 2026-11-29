@@ -296,6 +296,12 @@
   color: var(--text-primary);
 }
 
+/* The out-of-date banner (js/update-banner.js) reuses the card above; a brain
+ * old enough to lose its AI tool connections gets the warning colour. */
+.update-banner-critical {
+  border-color: var(--warn);
+}
+
 /* ── Free-plan daily database limit banner ────────────────────────────── */
 
 /* Fixed and persistent across every screen (there is no per-screen slot

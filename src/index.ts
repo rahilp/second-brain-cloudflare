@@ -24,6 +24,7 @@ import { resolveConfig } from "./config";
 import { resolveIdentityFromToken } from "./lib/identity";
 import { apiHandler } from "./mcp/handler";
 import { augmentOAuthRegistrationRequest } from "./oauth/register";
+import { ensureOAuthNoExpiryMigration } from "./oauth/no-expiry-migration";
 import { defaultHandler } from "./routes";
 import { classifyD1DailyLimitError, dailyLimitMcpResponse, dailyLimitRestResponse } from "./lib/daily-limit";
 import { json } from "./lib/http";
@@ -60,6 +61,23 @@ const oauthProvider = new OAuthProvider({
   tokenEndpoint: "/oauth/token",
   clientRegistrationEndpoint: "/oauth/register",
   resolveExternalToken,
+  // Connections must not silently stop working (4.0.4). The library defaults
+  // are a 90-day KV TTL on every dynamically registered client and an absolute
+  // 30-day lifetime on every grant's refresh token (refreshing does not extend
+  // it). Either one lapsing breaks the AI tool's connection with no warning.
+  //
+  // `undefined`, set explicitly, is the library's documented "never expires"
+  // value for both (verified against 0.8.2's dist/oauth-provider.js: the
+  // options are spread over the defaults, and a client/grant is written with no
+  // KV expiration when the option is undefined). `0` is NOT equivalent: for
+  // clientRegistrationTTL it would be passed to KV as expirationTtl: 0, which KV
+  // rejects, and for refreshTokenTTL it disables refresh tokens entirely.
+  //
+  // Access tokens keep their 1-hour default. Records written before 4.0.4 are
+  // rewritten without their expiry by src/oauth/no-expiry-migration.ts.
+  // Revoking every connection stays available at POST /oauth/revoke-all.
+  clientRegistrationTTL: undefined,
+  refreshTokenTTL: undefined,
 });
 
 export default {
@@ -71,6 +89,13 @@ export default {
     // once instead of 500ing (see src/db/fts-write-guard.ts).
     const env = withFtsWriteGuard(rawEnv);
     const url = new URL(req.url);
+    // One-time, self-limiting rescue of OAuth records written with an expiry
+    // before 4.0.4. Off the response path; after the first completed run each
+    // isolate pays one KV read, then nothing (see the module comment). Run from
+    // fetch only, not scheduled(): every connection worth rescuing reaches the
+    // Worker here (its token refreshes and /mcp calls), and the cron's
+    // subrequest budget is locked by test/integration/*budget* tests.
+    ctx.waitUntil(ensureOAuthNoExpiryMigration(env));
     try {
       if (url.pathname === "/oauth/register" && req.method === "POST") {
         const augmented = await augmentOAuthRegistrationRequest(req);

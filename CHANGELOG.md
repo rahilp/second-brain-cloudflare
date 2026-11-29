@@ -2,6 +2,17 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.0.4] - 2026-11-29
+
+**Update now if you host your own brain.** Redeploy before December 5, 2026: from a clone, `git pull` and `npm run deploy`; with a Deploy to Cloudflare fork, sync the fork so Cloudflare rebuilds it. Brains on 4.0.3 or older lose their AI tool connections on a schedule, and this release is the fix.
+
+**Fixes**
+
+- AI tool connections no longer expire. Since 3.0.0, Claude, ChatGPT, Cursor and other tools connect through OAuth, and the OAuth library forgot each tool's registration after 90 days. The first connections made in early September would have stopped working around December 5 with no warning, and every later one 90 days after it was made. Registrations are now kept until you disconnect them.
+- Each connection's sign-in also no longer runs out 30 days after it was made. Refreshing did not extend it, so tools that kept running were asked to sign in again once a month, or failed. Access tokens still last an hour and are renewed automatically. Disconnecting every AI tool at once works as before, from the desktop app or with `POST /oauth/revoke-all`.
+- Connections made before this release are kept too. The first request after you redeploy rewrites the brain's existing tool registrations and sign-ins without their expiry, once, and logs how many it updated. A connection that had already lapsed before you updated is not brought back: reconnect that tool.
+- The dashboard now says when your brain is on an older version than the latest release, with a link to what changed. A brain on a version that loses its AI tool connections gets a warning it can't dismiss.
+
 ## [4.0.3] - 2026-11-10
 
 **Fixes**

@@ -15,6 +15,11 @@ export default defineConfig({
     // reports as a failure of the branch you are actually on. Excluded rather than
     // relocated because the ignore rule already establishes the location.
     exclude: [...configDefaults.exclude, ".worktrees/**"],
+    // Processed by Vite rather than loaded by node directly, so a test that
+    // needs the real OAuth provider (test/integration/oauth-client-expiry.test.ts)
+    // can stub its `cloudflare:workers` import with vi.mock. Every other test
+    // replaces the whole package in vitest.setup.ts and never loads it.
+    server: { deps: { inline: ["@cloudflare/workers-oauth-provider"] } },
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts", "public/utils.js"],
