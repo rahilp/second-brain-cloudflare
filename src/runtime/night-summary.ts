@@ -30,9 +30,9 @@ export function nightSummaryKey(workspaceId: string): string {
  * that threw before this runs simply leaves last night's record in place
  * rather than corrupting it with a half-built one.
  *
- * Never throws: a failed put is logged and swallowed, matching every other
- * nightly-pass error path (src/graph/pass.ts, src/staleness/pass.ts,
- * src/compression/nightly.ts all log and continue on their own failures).
+ * Never throws: a failed put is logged and swallowed, and the night continues,
+ * same as the other nightly passes. The log line is static. The KV key
+ * contains the workspace id, and the caught value can repeat it.
  */
 export async function recordNightSummary(
   env: Env,
@@ -42,32 +42,77 @@ export async function recordNightSummary(
   const record: NightSummary = { ranAt: Date.now(), ...counts };
   try {
     await env.OAUTH_KV.put(nightSummaryKey(workspaceId), JSON.stringify(record));
-  } catch (e) {
-    console.error(`Night summary write failed for workspace ${workspaceId} (non-fatal):`, e);
+  } catch {
+    console.error("Night summary write failed (non-fatal)");
   }
 }
 
-/** Reads one workspace's record, or null if none was ever written (or the read failed). */
+/**
+ * Reads one workspace's record, or null when nothing was written, the stored
+ * value is not a usable record, or the read failed. Never throws. One KV read.
+ * A thrown read or parse logs a static line: the KV key contains the workspace
+ * id, and the caught value can repeat it.
+ */
 export async function readNightSummary(env: Env, workspaceId: string): Promise<NightSummary | null> {
   try {
     const raw = await env.OAUTH_KV.get(nightSummaryKey(workspaceId));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<NightSummary>;
-    if (typeof parsed.ranAt !== "number") return null;
-    return {
-      ranAt: parsed.ranAt,
-      linksInferred: parsed.linksInferred ?? 0,
-      insightsProposed: parsed.insightsProposed ?? 0,
-      digestsWritten: parsed.digestsWritten ?? 0,
-      claimsFlagged: parsed.claimsFlagged ?? 0,
-      // Absent on a record written before this pass existed — reads as 0,
-      // same as every other count here.
-      whenJudged: parsed.whenJudged ?? 0,
-      whenExtracted: parsed.whenExtracted ?? 0,
-      whenSkipped: parsed.whenSkipped ?? 0,
-    };
-  } catch (e) {
-    console.error(`Night summary read failed for workspace ${workspaceId} (non-fatal):`, e);
+    const parsed: unknown = JSON.parse(raw);
+    const record = asRecord(parsed);
+    if (!record || !isTimestamp(record.ranAt)) return null;
+    const counts = readCounts(record);
+    if (!counts) return null;
+    return { ranAt: record.ranAt, ...counts };
+  } catch {
+    console.error("Night summary read failed (non-fatal)");
     return null;
   }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function isTimestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * Absent counts read as 0: a record written before a later pass existed has
+ * no field for it. A present value that is not a nonnegative integer
+ * invalidates the record rather than being coerced into a count.
+ */
+function nonnegativeCount(value: unknown): number | null {
+  if (value === undefined) return 0;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return value;
+  return null;
+}
+
+function readCounts(record: Record<string, unknown>): Omit<NightSummary, "ranAt"> | null {
+  const linksInferred = nonnegativeCount(record.linksInferred);
+  const insightsProposed = nonnegativeCount(record.insightsProposed);
+  const digestsWritten = nonnegativeCount(record.digestsWritten);
+  const claimsFlagged = nonnegativeCount(record.claimsFlagged);
+  const whenJudged = nonnegativeCount(record.whenJudged);
+  const whenExtracted = nonnegativeCount(record.whenExtracted);
+  const whenSkipped = nonnegativeCount(record.whenSkipped);
+  if (
+    linksInferred === null
+    || insightsProposed === null
+    || digestsWritten === null
+    || claimsFlagged === null
+    || whenJudged === null
+    || whenExtracted === null
+    || whenSkipped === null
+  ) return null;
+  return {
+    linksInferred,
+    insightsProposed,
+    digestsWritten,
+    claimsFlagged,
+    whenJudged,
+    whenExtracted,
+    whenSkipped,
+  };
 }
