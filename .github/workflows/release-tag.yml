@@ -1,0 +1,70 @@
+# Cuts a desktop release from the browser or phone: the same thing
+# `npm run deploy:tag -- <version>` does from a checkout.
+#
+# Actions → "Release tag" → Run workflow → enter the version (e.g. 4.0.4).
+#
+# 1. Checks that main's installer version is exactly that version, so a tag
+#    can never point at a commit that would build a different version.
+# 2. Tags main's current commit installer-v<version> and pushes the tag.
+# 3. Starts installer-release.yml on that tag.
+#
+# Step 3 is explicit because a tag pushed with GITHUB_TOKEN does not trigger
+# other workflows (GitHub's recursion guard), while workflow_dispatch is
+# exempt. installer-release.yml decides everything from `github.ref`, which is
+# refs/tags/installer-v<version> here, so the run is identical to a tag push:
+# signed build, draft release, published once both platforms pass.
+name: Release tag
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (x.y.z), already merged to main"
+        required: true
+
+permissions:
+  contents: write # push the tag
+  actions: write # start installer-release.yml
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check the version and tag main
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::'$VERSION' is not x.y.z"; exit 1
+          fi
+          tag="installer-v$VERSION"
+          merged=$(jq -r .version installer/src-tauri/tauri.conf.json)
+          if [ "$merged" != "$VERSION" ]; then
+            echo "::error::main is at version $merged, not $VERSION. Is the release PR merged?"; exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag already exists"; exit 1
+          fi
+          sha=$(git rev-parse HEAD)
+          git tag "$tag" "$sha"
+          git push origin "refs/tags/$tag"
+          echo "Tagged $tag at $sha"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Start the installer release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh workflow run installer-release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+          echo "::notice::Started installer-release.yml on $TAG: https://github.com/$GITHUB_REPOSITORY/actions/workflows/installer-release.yml"
