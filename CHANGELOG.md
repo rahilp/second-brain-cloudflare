@@ -2,6 +2,12 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.0.5] - 2026-11-29
+
+**Fixes**
+
+- A stored night summary is no longer returned when a count field is present but is not a nonnegative integer. `readNightSummary` still never throws and still does one KV read. JSON that cannot be parsed, and a `ranAt` that is not a finite timestamp, still return null. Count fields that are absent still default to 0, so older records keep loading. Write and read failures stay non-fatal. Their logs are a static line and no longer include the workspace id, the KV key, or the exception.
+
 ## [4.0.4] - 2026-11-29
 
 **Update now if you host your own brain.** Redeploy before December 5, 2026. From a clone: `git pull && npm run deploy`. With Deploy to Cloudflare: pull the latest changes into the GitHub repo Cloudflare made for you, and Cloudflare redeploys it. With the desktop app: update the app, then accept its offer to update your Second Brain. Brains on 4.0.3 or older lose their AI tool connections on a schedule, and this release is the fix.
