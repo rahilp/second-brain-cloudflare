@@ -6,6 +6,13 @@
 
 Now with **Team Edition** — private personal layers plus a shared team layer, in one Worker.
 
+> [!IMPORTANT]
+> **Update to 4.0.4 before December 5, 2026.** On older versions, AI tool connections stop working 90 days after you set them up. Updating keeps the connections you already have.
+>
+> - **Desktop app:** update the app, then accept its offer to update your Second Brain.
+> - **Command line:** `git pull && npm run deploy`
+> - **Deploy to Cloudflare:** pull the latest changes into the GitHub repo Cloudflare made for you. Cloudflare redeploys it.
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Built with Cloudflare Workers](https://img.shields.io/badge/Built%20with-Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-8B5CF6)](https://modelcontextprotocol.io/)

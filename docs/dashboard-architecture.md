@@ -11,7 +11,7 @@ The one-shot migration script that performed this split was removed after use; d
 | Pure | `utils.js`, `credits.js` | — (DOM optional via injection) |
 | Infra | `js/i18n.js`, `js/state.js`, `js/api.js` | pure |
 | UI kit | `js/theme.js`, `js/ui-chat.js`, `js/toast.js`, `js/coach.js`, `js/confirm-sheet.js` | pure, state |
-| Feature | `js/recall.js`, `js/recent.js`, `js/remember.js`, `js/undo.js`, `js/history-view.js`, `js/memory-crud.js`, `js/settings.js`, `js/trash.js`, `js/settings-panel.js`, `js/whats-new.js`, `js/ai-changes.js`, `js/daily-limit-banner.js`, `js/patterns.js`, `js/stale.js`, `js/loops.js`, `js/pending-due.js`, `js/due.js`, `js/ledger.js`, `js/install-guide.js`, `js/notifications.js`, `js/integrations.js`, `js/team.js`, `js/activity.js`, `js/projects.js`, `js/graph-canvas.js`, `js/brief.js`, `js/board.js`, `js/chart.js`, `js/home.js` | infra, UI kit, pure |
+| Feature | `js/recall.js`, `js/recent.js`, `js/remember.js`, `js/undo.js`, `js/history-view.js`, `js/memory-crud.js`, `js/settings.js`, `js/trash.js`, `js/settings-panel.js`, `js/whats-new.js`, `js/update-banner.js`, `js/ai-changes.js`, `js/daily-limit-banner.js`, `js/patterns.js`, `js/stale.js`, `js/loops.js`, `js/pending-due.js`, `js/due.js`, `js/ledger.js`, `js/install-guide.js`, `js/notifications.js`, `js/integrations.js`, `js/team.js`, `js/activity.js`, `js/projects.js`, `js/graph-canvas.js`, `js/brief.js`, `js/board.js`, `js/chart.js`, `js/home.js` | infra, UI kit, pure |
 | Shell | `js/nav.js`, `js/refresh.js`, `js/auth.js`, `js/download-app.js`, `js/app.js` | feature, infra |
 | Entry | `index.html` | link/script tags only |
 
@@ -29,7 +29,7 @@ warned about the ordering hazard it creates.
 i18n.js → utils.js → credits.js → state.js → toast.js → coach.js
 → confirm-sheet.js → api.js → theme.js → ui-chat.js
 → recall.js → recent.js → remember.js → undo.js → history-view.js → memory-crud.js
-→ settings.js → trash.js → settings-panel.js → whats-new.js → ai-changes.js → daily-limit-banner.js → patterns.js → stale.js → loops.js → pending-due.js → due.js → ledger.js → install-guide.js → notifications.js → integrations.js → team.js → activity.js → projects.js
+→ settings.js → trash.js → settings-panel.js → whats-new.js → update-banner.js → ai-changes.js → daily-limit-banner.js → patterns.js → stale.js → loops.js → pending-due.js → due.js → ledger.js → install-guide.js → notifications.js → integrations.js → team.js → activity.js → projects.js
 → graph-canvas.js → brief.js → board.js → chart.js → home.js
 → nav.js → refresh.js → auth.js → download-app.js → app.js
 ```
@@ -66,6 +66,7 @@ against the page rather than maintained by hand.
 | Trash sheet (`GET /trash`, Restore, Delete forever), Memories foot and menu Data group entry points | `js/trash.js` |
 | Settings panel (trash retention, versions kept; shared with desktop Advanced Settings, contract 4.6) | `js/settings-panel.js` |
 | Brain-version what's-new line (dismissible, 14 days from `history_since`) | `js/whats-new.js` |
+| "Out of date" banner (Worker version behind `main`; not dismissible below 4.0.4) | `js/update-banner.js` |
 | Home board "AI tools changed N memories" line, expand/collapse, Undo/Release, Undo all/Release all (`GET /brief`'s `changes`, `POST /undo`, `POST /undo/group`) | `js/ai-changes.js`, `css/ai-changes.css` |
 | Free-plan daily database limit banner (wraps `fetch`; any 429 `daily_limit` response) | `js/daily-limit-banner.js` |
 | Due sheet (`GET /due`, snooze/clear/resolve actions, 4-channel deep link) | `js/due.js` |
