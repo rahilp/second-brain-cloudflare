@@ -577,6 +577,12 @@ const I18N_EN = {
     resetAria: 'Use the default value',
     wasReset: 'Back to the default',
   },
+  updateBanner: {
+    line: 'Your Second Brain is on {current}, and {latest} is out. Redeploy it to update.',
+    critical: 'Your Second Brain is on {current}. Update to {latest} now: on older versions, AI tool connections stop working 90 days after they were set up. Redeploy it to update.',
+    howTo: "What's new",
+    dismissLabel: 'Hide until the next version',
+  },
   whatsNew: {
     line: {
       one: 'New in 4.0: you can undo changes, and forgotten memories stay in the trash for {n} day.',
@@ -1963,6 +1969,12 @@ const I18N_IT = {
     reset: 'Usa il predefinito',
     resetAria: 'Usa il valore predefinito',
     wasReset: 'Tornato al valore predefinito',
+  },
+  updateBanner: {
+    line: 'Il tuo Second Brain è alla {current} ed è uscita la {latest}. Rifai il deploy per aggiornarlo.',
+    critical: 'Il tuo Second Brain è alla {current}. Aggiorna subito alla {latest}: nelle versioni precedenti le connessioni degli strumenti di IA smettono di funzionare 90 giorni dopo essere state create. Rifai il deploy per aggiornarlo.',
+    howTo: 'Novità',
+    dismissLabel: 'Nascondi fino alla prossima versione',
   },
   whatsNew: {
     line: {

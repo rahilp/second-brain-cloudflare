@@ -1,0 +1,28 @@
+name: Bug report
+description: Something does not work the way this repository describes
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include tokens, credentials, or private memory contents.
+        For a vulnerability, do not open a public issue. Use SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and how you run it
+      description: Desktop app, Deploy to Cloudflare, or the command line, plus the version or commit.
+    validations:
+      required: true

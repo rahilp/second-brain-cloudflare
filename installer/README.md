@@ -201,6 +201,7 @@ First: make your change on a feature branch, commit, and push it. Then:
 | `npm run deploy:app -- <version\|patch\|minor\|major>` | An app change (or to ship a Worker change to app users). Bumps the installer version, commits, pushes, opens a PR — then **waits for you to merge**, and once merged tags `installer-v…` so CI builds, signs, and publishes. |
 | `npm run deploy:all -- <app-version> <worker-version>` | Both at once, in one PR. |
 | `npm run deploy:tag -- <version>` | Finisher: tag `installer-v<version>` on the current `origin/main`. Use it if you Ctrl-C'd the wait and merged later. |
+| **Actions → Release tag → Run workflow** | The same finisher without a checkout (from the browser or phone): checks `main` is at that version, tags it, and starts the installer release. |
 
 The scripts require a clean working tree (commit first), tag `origin/main`'s exact commit after fetching (never local `main`), and verify the merged version matches before tagging. Version args accept an explicit `x.y.z` or a `patch`/`minor`/`major` keyword. Prefix any command with `DRY_RUN=1` to preview without touching git or GitHub.
 

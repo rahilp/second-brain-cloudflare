@@ -2,12 +2,35 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.0.6] - 2026-11-29
+
+**Performance**
+
+- AI tool requests spend less time and memory preparing the tool server. The checks for each tool's inputs are built once and reused. Each request still has its own server and its own view of your memories. Tool names, descriptions, input rules, and results are unchanged.
+
+## [4.0.5] - 2026-11-29
+
+**Fixes**
+
+- A stored night summary is no longer returned when a count field is present but is not a nonnegative integer. `readNightSummary` still never throws and still does one KV read. JSON that cannot be parsed, and a `ranAt` that is not a finite timestamp, still return null. Count fields that are absent still default to 0, so older records keep loading. Write and read failures stay non-fatal. Their logs are a static line and no longer include the workspace id, the KV key, or the exception.
+
+## [4.0.4] - 2026-11-29
+
+**Update now if you host your own brain.** Redeploy before December 5, 2026. From a clone: `git pull && npm run deploy`. With Deploy to Cloudflare: pull the latest changes into the GitHub repo Cloudflare made for you, and Cloudflare redeploys it. With the desktop app: update the app, then accept its offer to update your Second Brain. Brains on 4.0.3 or older lose their AI tool connections on a schedule, and this release is the fix.
+
+**Fixes**
+
+- AI tool connections no longer expire. Since 3.0.0, Claude, ChatGPT, Cursor and other tools connect through OAuth, and the OAuth library forgot each tool's registration after 90 days. The first connections made in early September would have stopped working around December 5 with no warning, and every later one 90 days after it was made. Registrations are now kept until you disconnect them.
+- Each connection's sign-in also no longer runs out 30 days after it was made. Refreshing did not extend it, so tools that kept running were asked to sign in again once a month, or failed. Access tokens still last an hour and are renewed automatically. Disconnecting every AI tool at once works as before, from the desktop app or with `POST /oauth/revoke-all`.
+- Connections made before this release are kept too. The first request after you redeploy rewrites the brain's existing tool registrations and sign-ins without their expiry, once, and logs how many it updated. A connection that had already lapsed before you updated is not brought back: reconnect that tool.
+- The dashboard now says when your brain is on an older version than the latest release, with a link to what changed. A brain on a version that loses its AI tool connections gets a warning it can't dismiss.
+
 ## [4.0.3] - 2026-11-10
 
 **Fixes**
 
 - Search by meaning and duplicate detection work again on brains whose Vectorize index has no `workspace_id` metadata index, which includes every brain the desktop app set up. Vectorize matches nothing on a filter it has no index for, so these brains were quietly finding only keyword matches. The brain now notices, searches the whole index instead, and `/health` reports `"workspaceFilter": { "supported": false }`. Results are still limited to memories you can read (#396).
-- The desktop app creates the `workspace_id` metadata index when it sets up a new brain or a new index for an embedding change. An existing brain that already holds memories needs the index plus a re-embed; the README has the steps (#396).
+- The desktop app creates the `workspace_id` metadata index when it sets up a new brain or a new index for an embedding change. An existing brain keeps working without it. Adding the index and re-embedding is optional and only helps a team brain rank its own memories; the README has the steps (#396).
 - On a team brain, saving a memory very close to a colleague's private memory could be refused as a duplicate, and the reply named that memory's id. Duplicate checks now compare only against memories in the workspace you are saving to. A deleted memory can no longer block a new one either (#396).
 - The dashboard's "Vectorize index not found" banner lists both setup commands and no longer covers the top of the page when "How to fix" is open (#396).
 - Thanks to @vchaindz for tracking down the missing index (#394).
