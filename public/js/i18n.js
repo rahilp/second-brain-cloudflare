@@ -577,6 +577,12 @@ const I18N_EN = {
     resetAria: 'Use the default value',
     wasReset: 'Back to the default',
   },
+  updateBanner: {
+    line: 'Your Second Brain is on {current}, and {latest} is out. Redeploy it to update.',
+    critical: 'Your Second Brain is on {current}. Update to {latest} now: on older versions, AI tool connections stop working 90 days after they were set up. Redeploy it to update.',
+    howTo: "What's new",
+    dismissLabel: 'Hide until the next version',
+  },
   whatsNew: {
     line: {
       one: 'New in 4.0: you can undo changes, and forgotten memories stay in the trash for {n} day.',
@@ -653,7 +659,7 @@ const I18N_EN = {
     importStalled: 'The import stopped making progress. Your Second Brain may need an update.',
     vectorizeBannerTitle: 'Search by meaning is off. The Vectorize index "{name}" was not found.',
     vectorizeBannerHowToFix: 'How to fix',
-    vectorizeBannerRunOnce: 'Run this once in your terminal:',
+    vectorizeBannerRunOnce: 'Run these once in your terminal:',
     vectorizeBannerGui:
       'Or grant the Workers Builds API token the account-level Vectorize Edit permission in the Cloudflare dashboard (My Profile, API Tokens), then redeploy so the build creates the index automatically.',
   },
@@ -1964,6 +1970,12 @@ const I18N_IT = {
     resetAria: 'Usa il valore predefinito',
     wasReset: 'Tornato al valore predefinito',
   },
+  updateBanner: {
+    line: 'Il tuo Second Brain è alla {current} ed è uscita la {latest}. Rifai il deploy per aggiornarlo.',
+    critical: 'Il tuo Second Brain è alla {current}. Aggiorna subito alla {latest}: nelle versioni precedenti le connessioni degli strumenti di IA smettono di funzionare 90 giorni dopo essere state create. Rifai il deploy per aggiornarlo.',
+    howTo: 'Novità',
+    dismissLabel: 'Nascondi fino alla prossima versione',
+  },
   whatsNew: {
     line: {
       one: 'Novità della 4.0: puoi annullare le modifiche ai tuoi ricordi e quelli dimenticati restano nel cestino per {n} giorno.',
@@ -2041,7 +2053,7 @@ const I18N_IT = {
     vectorizeBannerTitle:
       'La ricerca per significato è disattivata. L’indice Vectorize «{name}» non è stato trovato.',
     vectorizeBannerHowToFix: 'Come risolvere',
-    vectorizeBannerRunOnce: 'Esegui questo una volta nel terminale:',
+    vectorizeBannerRunOnce: 'Esegui questi comandi una volta nel terminale:',
     vectorizeBannerGui:
       'Oppure concedi al token API Workers Builds il permesso Vectorize Edit a livello account nella dashboard Cloudflare (Il mio profilo, Token API), poi ridistribuisci così la build crea l’indice automaticamente.',
   },

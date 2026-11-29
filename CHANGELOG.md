@@ -2,6 +2,47 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.0.6] - 2026-11-29
+
+**Performance**
+
+- AI tool requests spend less time and memory preparing the tool server. The checks for each tool's inputs are built once and reused. Each request still has its own server and its own view of your memories. Tool names, descriptions, input rules, and results are unchanged.
+
+## [4.0.5] - 2026-11-29
+
+**Fixes**
+
+- A stored night summary is no longer returned when a count field is present but is not a nonnegative integer. `readNightSummary` still never throws and still does one KV read. JSON that cannot be parsed, and a `ranAt` that is not a finite timestamp, still return null. Count fields that are absent still default to 0, so older records keep loading. Write and read failures stay non-fatal. Their logs are a static line and no longer include the workspace id, the KV key, or the exception.
+
+## [4.0.4] - 2026-11-29
+
+**Update now if you host your own brain.** Redeploy before December 5, 2026. From a clone: `git pull && npm run deploy`. With Deploy to Cloudflare: pull the latest changes into the GitHub repo Cloudflare made for you, and Cloudflare redeploys it. With the desktop app: update the app, then accept its offer to update your Second Brain. Brains on 4.0.3 or older lose their AI tool connections on a schedule, and this release is the fix.
+
+**Fixes**
+
+- AI tool connections no longer expire. Since 3.0.0, Claude, ChatGPT, Cursor and other tools connect through OAuth, and the OAuth library forgot each tool's registration after 90 days. The first connections made in early September would have stopped working around December 5 with no warning, and every later one 90 days after it was made. Registrations are now kept until you disconnect them.
+- Each connection's sign-in also no longer runs out 30 days after it was made. Refreshing did not extend it, so tools that kept running were asked to sign in again once a month, or failed. Access tokens still last an hour and are renewed automatically. Disconnecting every AI tool at once works as before, from the desktop app or with `POST /oauth/revoke-all`.
+- Connections made before this release are kept too. The first request after you redeploy rewrites the brain's existing tool registrations and sign-ins without their expiry, once, and logs how many it updated. A connection that had already lapsed before you updated is not brought back: reconnect that tool.
+- The dashboard now says when your brain is on an older version than the latest release, with a link to what changed. A brain on a version that loses its AI tool connections gets a warning it can't dismiss.
+
+## [4.0.3] - 2026-11-10
+
+**Fixes**
+
+- Search by meaning and duplicate detection work again on brains whose Vectorize index has no `workspace_id` metadata index, which includes every brain the desktop app set up. Vectorize matches nothing on a filter it has no index for, so these brains were quietly finding only keyword matches. The brain now notices, searches the whole index instead, and `/health` reports `"workspaceFilter": { "supported": false }`. Results are still limited to memories you can read (#396).
+- The desktop app creates the `workspace_id` metadata index when it sets up a new brain or a new index for an embedding change. An existing brain keeps working without it. Adding the index and re-embedding is optional and only helps a team brain rank its own memories; the README has the steps (#396).
+- On a team brain, saving a memory very close to a colleague's private memory could be refused as a duplicate, and the reply named that memory's id. Duplicate checks now compare only against memories in the workspace you are saving to. A deleted memory can no longer block a new one either (#396).
+- The dashboard's "Vectorize index not found" banner lists both setup commands and no longer covers the top of the page when "How to fix" is open (#396).
+- Thanks to @vchaindz for tracking down the missing index (#394).
+
+## [4.0.2] - 2026-11-09
+
+**Fixes**
+
+- Naming a team you don't belong to is now refused with a clear error, for reads and writes alike. Before, a write that named another team could land in a different workspace, and a read that named one could return that team's memories. The dashboard and API answer with a 400 and the reason, and AI tools get the same message. Thanks to @wtfashwin for the write-side fix (#389, #391, #392).
+- AI tools that ask before running every tool can now run the ten read tools without asking: `recall`, `get`, `list_recent`, `connections`, `brief`, `digest`, `history`, `list_projects`, `list_teams` and `get_prompt_capsule`. Tools that change your memories still ask first. Thanks to @vchaindz (#393).
+- `npm run vectors:create` now also creates the `workspace_id` metadata index that recall's workspace filter depends on. Without it, meaning-based recall can come back empty and only keyword matches are found. A brain set up by hand before this release can add the index with `npm run vectors:metadata-index` and then re-embed; the README has the steps. The desktop app and Deploy to Cloudflare setups get the same fix in a later release. Thanks to @vchaindz (#394).
+
 ## [4.0.1] - 2026-10-13
 
 **Fixes**

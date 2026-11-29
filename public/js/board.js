@@ -1159,4 +1159,5 @@ async function renderBoard(brief) {
   let health
   try { health = await renderRailNote() } catch (e) { console.error('rail note failed:', e) }
   if (typeof renderWhatsNewLine === 'function') renderWhatsNewLine(health)
+  if (typeof renderUpdateBanner === 'function') void renderUpdateBanner(health).catch((e) => console.error('update banner failed:', e))
 }

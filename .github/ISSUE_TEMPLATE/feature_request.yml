@@ -1,0 +1,17 @@
+name: Feature request
+description: A change that would make Second Brain more useful
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you cannot do today, and who it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What should change
+      description: The behavior you want. Note if it touches recall, the Worker, the dashboard, or the desktop app.
+    validations:
+      required: true
