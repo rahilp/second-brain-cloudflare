@@ -51,7 +51,7 @@
     "miniflare": "4.20260722.0",
     "puppeteer-core": "^25.12.0",
     "typescript": "^7.0.2",
-    "vitest": "^4.1.10",
+    "vitest": "^4.1.11",
     "wrangler": "^4.114.0"
   },
   "overrides": {
