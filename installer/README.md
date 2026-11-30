@@ -211,7 +211,7 @@ For a Worker change meant for everyone, `deploy:all` is the one-shot; the [Worke
 
 The app can update a user's deployed Worker in place (preserving their memories, password, and connections). It decides whether an update is available by comparing the version the deployed Worker reports at `GET /health` against the version this app bundles.
 
-The source of truth is a single constant, **`SB_VERSION`** in `src/env.ts`, echoed by `/health`. The installer's bundle step reads that same constant into its manifest, so both sides always agree. No version number is repeated here on purpose: this section once said `src/index.ts` and `2.0.0` long after both had moved on, and `scripts/release.mjs` carries a comment about the invocation failures that drift caused.
+The source of truth is a single constant, **`SB_VERSION`** in `src/env.ts`, echoed by `/health` and by MCP initialize (`serverInfo.version`). The installer's bundle step reads that same constant into its manifest, so the Worker, a connecting AI tool, and the bundled app agree. The desktop app version files carry that same number, and `test/unit/version-consistency.test.ts` fails if they differ. No version number is repeated here on purpose: this section once said `src/index.ts` and `2.0.0` long after both had moved on, and `scripts/release.mjs` carries a comment about the invocation failures that drift caused.
 
 To ship a Worker change:
 

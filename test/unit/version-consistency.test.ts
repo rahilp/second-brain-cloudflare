@@ -1,6 +1,7 @@
 /**
- * The app version lives in five files that must agree, and nothing but habit
- * kept them aligned.
+ * One version is shared by the Worker (`SB_VERSION`), MCP initialize, and the
+ * desktop app. The app version lives in five files that must agree with that
+ * constant, and nothing but habit kept them aligned.
  *
  * They drift in ways that are quiet and expensive. tauri.conf.json is what the
  * built app reports and what the updater compares against; Cargo.toml is what
@@ -71,15 +72,37 @@ function workerVersion(): string {
   return m[1];
 }
 
-describe("desktop app version is consistent", () => {
-  const sources: [string, () => string][] = [
-    ["installer/src-tauri/tauri.conf.json", tauriConfVersion],
-    ["installer/package.json", installerPkgVersion],
-    ["installer/package-lock.json", installerLockVersions],
-    ["installer/src-tauri/Cargo.toml", cargoTomlVersion],
-    ["installer/src-tauri/Cargo.lock", cargoLockVersion],
-  ];
+/**
+ * The version MCP clients see on initialize is the `version` passed to
+ * `new McpServer(...)`. SDK 1.30 returns that object as `serverInfo`.
+ * It has to be the `SB_VERSION` binding: a string literal, even one that
+ * matches today, is what release bumps leave behind.
+ */
+function mcpInitializeVersion(): { arg: string; value: string } {
+  const src = read("src/mcp/server.ts");
+  const ctor = src.match(/new McpServer\(\{[^}]*\bversion:\s*([^,}\n]+)/);
+  if (!ctor) throw new Error("McpServer constructor version not found in src/mcp/server.ts");
+  const arg = ctor[1].trim();
+  if (arg === "SB_VERSION") {
+    if (!/import\s*\{[^}]*\bSB_VERSION\b[^}]*\}\s*from\s*"\.\.\/env"/.test(src)) {
+      throw new Error("MCP constructor passes SB_VERSION but src/mcp/server.ts does not import it from ../env");
+    }
+    return { arg, value: workerVersion() };
+  }
+  const literal = arg.match(/^["']([^"']+)["']$/);
+  if (literal) return { arg, value: literal[1] };
+  throw new Error(`MCP constructor version must be the SB_VERSION binding from src/env.ts, found ${arg}`);
+}
 
+const sources: [string, () => string][] = [
+  ["installer/src-tauri/tauri.conf.json", tauriConfVersion],
+  ["installer/package.json", installerPkgVersion],
+  ["installer/package-lock.json", installerLockVersions],
+  ["installer/src-tauri/Cargo.toml", cargoTomlVersion],
+  ["installer/src-tauri/Cargo.lock", cargoLockVersion],
+];
+
+describe("desktop app version is consistent", () => {
   it("every file carries the same version", () => {
     const found = sources.map(([name, get]) => [name, get()] as const);
     const distinct = [...new Set(found.map(([, v]) => v))];
@@ -97,23 +120,44 @@ describe("desktop app version is consistent", () => {
   }
 });
 
-describe("Worker version", () => {
+describe("MCP, Worker, and desktop app versions match", () => {
   it("SB_VERSION is a plain semver", () => {
     expect(workerVersion()).toMatch(SEMVER);
   });
 
   /**
-   * The two tracks are deliberately independent — the Worker and the desktop app
-   * ship separately — so this does NOT assert they match. It asserts only that
-   * SB_VERSION exists and parses, because the desktop app compares it against
-   * the deployed Worker to offer a one-click update, and a malformed value makes
-   * that comparison silently meaningless.
+   * The desktop app compares `SB_VERSION` against the deployed Worker to offer
+   * a one-click update, and MCP initialize reports that same constant as
+   * `serverInfo.version`. A malformed value makes the comparison meaningless,
+   * and a mismatch means a client, a redeployed Worker, and the app disagree
+   * about which release this is.
    */
   it("is readable by the update check that compares it", () => {
     const [major, minor, patch] = workerVersion().split(".").map(Number);
     expect(Number.isInteger(major)).toBe(true);
     expect(Number.isInteger(minor)).toBe(true);
     expect(Number.isInteger(patch)).toBe(true);
+  });
+
+  it("MCP initialize, SB_VERSION, and every app version file are the same version", () => {
+    const mcp = mcpInitializeVersion();
+    const found: [string, string][] = [
+      ["src/env.ts SB_VERSION", workerVersion()],
+      ["src/mcp/server.ts MCP initialize", mcp.value],
+      ...sources.map(([name, get]) => [name, get()] as [string, string]),
+    ];
+    const distinct = [...new Set(found.map(([, v]) => v))];
+    expect(
+      distinct.length,
+      `version differs across MCP initialize, the Worker, and the desktop app:\n${found
+        .map(([n, v]) => `  ${v}  ${n}`)
+        .join("\n")}\n` +
+        "These stay together. MCP initialize must pass SB_VERSION, and the app files are written with it.",
+    ).toBe(1);
+    expect(
+      mcp.arg,
+      `MCP constructor version is ${mcp.arg}. Pass SB_VERSION so a later release bump cannot leave initialize behind.`,
+    ).toBe("SB_VERSION");
   });
 });
 

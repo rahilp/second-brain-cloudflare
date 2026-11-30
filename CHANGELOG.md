@@ -2,6 +2,12 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.0.7] - 2026-11-30
+
+**Fixes**
+
+- The version an AI tool sees when it connects now matches the Worker and the desktop app. It had stayed at 4.0.0 since that release, because later releases updated the Worker and the app and left the connection version behind. Connecting now reports the same version as the Worker.
+
 ## [4.0.6] - 2026-11-29
 
 **Performance**
