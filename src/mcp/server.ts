@@ -2,7 +2,7 @@ import { MAX_INPUT_TAGS, MAX_INPUT_TAG_CHARS, projectSlugError, projectTagError,
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { resolveConfig, type Config } from "../config";
 import { z } from "zod";
-import type { Env } from "../env";
+import { SB_VERSION, type Env } from "../env";
 import { RECALL_MAX_TOP_K, SEMANTIC_UNAVAILABLE_DETAIL, VECTORIZE_FIX_HINT } from "../constants";
 import { buildEntryFilterQuery, captureEntry } from "../capture/entry";
 import { COUNTERPARTY_NAME_MAX_CHARS, partitionIgnoredTags, t7ReplyText, validateT7Capture, type T7CaptureInput } from "../capture/t7-capture";
@@ -500,7 +500,7 @@ export function buildMcpServer(
   clientProps?: McpClientProps,
   bearer?: string | null,
 ): McpServer {
-  const server = new McpServer({ name: "second-brain", version: "4.0.0" });
+  const server = new McpServer({ name: "second-brain", version: SB_VERSION });
 
   // Absent an Identity (direct construction in tests, or a caller that has not
   // been taught tenancy yet) every write below lands in the legacy owner space
