@@ -2447,7 +2447,7 @@ const I18N_IT = {
   },
   ledger: {
     title: 'Registro delle decisioni',
-    sourceLabel: 'Origine della sicurezza',
+    sourceLabel: 'Origine della confidenza',
     stateLabel: 'Stato della decisione',
     sourceAll: 'Tutte',
     sourceStated: 'Dichiarate',
@@ -2805,7 +2805,7 @@ const I18N_ZH = {
       "other": "{n} 条记忆"
     },
     "subThisWeek": "本周 {n} 条",
-    "topicsLabel": "问问这些",
+    "topicsLabel": "试试这些问题",
     "askAbout": "关于 {tag}，我做过什么决定？",
     "receiptAlreadyKept": "已保留",
     "receiptAlreadyKeptNote": "你的大脑里已经有非常相似的内容，所以这次跳过了。",
@@ -2844,7 +2844,7 @@ const I18N_ZH = {
     "tileRecalls": "次回忆",
     "tileRecallsDelta": "来自所有已连接工具",
     "tileContradictions": "个矛盾已解决",
-    "tileContradictionsDelta": "每次都保留更新的说法",
+    "tileContradictionsDelta": "始终保留较新的说法",
     "decideTitle": "需要你决定",
     "decideSub": "在你做出判断前，这些内容不会被回忆",
     "topicsTitle": "关于什么",
@@ -2874,7 +2874,7 @@ const I18N_ZH = {
     "chartCaptionAvg": "每日保存的记忆数（7 天居中平均，按来源）",
     "chartCaptionWeek": "每周保存的记忆数（按来源）",
     "chartSubDay": "每日保存，按来源",
-    "chartSubAvg": "每日保存，7 天平均，按来源",
+    "chartSubAvg": "每日保存量（7 日均值），按来源",
     "chartSubWeek": "每周保存，按来源",
     "chartTipPerDay": "一天",
     "chartTipMemories": {
