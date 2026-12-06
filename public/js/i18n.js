@@ -1,4 +1,4 @@
-// Dashboard i18n (en / it). Same storage key as the desktop installer.
+// Dashboard i18n (en / it / zh). Same storage key as the desktop installer.
 // Classic script: exposes t, tPlural, initI18n, applyI18nDom, getLocale, localeTag, formatDateUI.
 
 const SB_LOCALE_KEY = 'sb-locale'
@@ -32,6 +32,7 @@ const I18N_EN = {
     team: 'Team',
     refresh: 'Refresh',
     settings: 'Settings',
+    screens: 'Screens',
     statusEmpty: 'always remembers',
     statusCount: {
       one: '{n} memory stored',
@@ -48,6 +49,8 @@ const I18N_EN = {
     greetingLate: 'Late one',
     placeholder: 'Ask, or tell me something to remember',
     modeTitle: 'Switch between asking and remembering',
+    layerTitle: 'Default uses your team\'s configured policy; Personal and Shared pin it for this memory',
+    quickQuestions: 'Quick questions',
     willSearch: 'will search',
     layerAuto: 'Default',
     layerPersonal: 'Personal',
@@ -90,6 +93,7 @@ const I18N_EN = {
     tileOpenGraph: 'Open the graph',
     tileGoRecalled: 'Go to most recalled',
     tileOpenContradictions: 'Open settled contradictions',
+    glanceLabel: 'Brain at a glance',
     tileMemories: 'memories',
     tileWeek: '{n} saved this week',
     tileConnections: 'connections between memories',
@@ -190,6 +194,7 @@ const I18N_EN = {
   recall: {
     placeholder: 'Ask your brain...',
     backHome: 'Back to home',
+    layerTitle: 'Search everywhere, or just one layer',
     allTags: 'All tags',
     sugWorkingOn: 'What am I working on?',
     sugDecidedRecently: 'What did I decide recently?',
@@ -503,6 +508,7 @@ const I18N_EN = {
     language: 'Language',
     localeEn: 'English',
     localeIt: 'Italian',
+    localeZh: '中文',
     themeLight: 'Light',
     themeDark: 'Dark',
     themeAuto: 'Auto',
@@ -902,6 +908,7 @@ const I18N_EN = {
     nameSaved: 'Team name updated',
     nameNeeded: 'Give the team a name first.',
     nameHint: 'Everyone on the team sees this name.',
+    orgDefaultTitle: 'Org-wide default; members with their own override ignore this',
     membersLabel: 'Members',
     rosterCaption: 'Team members',
     colMember: 'Member',
@@ -1066,6 +1073,8 @@ const I18N_EN = {
   // through a key here.
   ledger: {
     title: 'Decision log',
+    sourceLabel: 'Confidence source',
+    stateLabel: 'Decision state',
     sourceAll: 'All',
     sourceStated: 'Stated',
     sourceInferred: 'Estimated',
@@ -1167,6 +1176,7 @@ const I18N_EN = {
   },
   loops: {
     title: 'Open loops',
+    directionLabel: 'Loops direction',
     empty: 'Nothing open.',
     loadFailed: 'Could not load your open loops.',
     done: 'Done',
@@ -1359,6 +1369,7 @@ const I18N_EN = {
   activity: {
     title: 'Recent activity',
     intro: "Who changed what, newest first. It's kept as a record, so nothing here can be edited.",
+    filterLabel: 'Activity filter',
     loading: 'Loading…',
     empty: 'Nothing has happened on this team yet.',
     loadFailed: 'Could not load the activity log.',
@@ -1455,6 +1466,7 @@ const I18N_IT = {
     team: 'Team',
     refresh: 'Aggiorna',
     settings: 'Impostazioni',
+    screens: 'Schermate',
     statusEmpty: 'ricorda sempre',
     statusCount: {
       one: '{n} ricordo salvato',
@@ -1471,6 +1483,8 @@ const I18N_IT = {
     greetingLate: 'Notte fonda',
     placeholder: 'Chiedi, oppure dimmi qualcosa da ricordare',
     modeTitle: 'Passa tra chiedere e ricordare',
+    layerTitle: 'Il predefinito usa i criteri del team; Personale e Condiviso lo fissano per questo ricordo',
+    quickQuestions: 'Domande rapide',
     willSearch: 'cercherà',
     layerAuto: 'Predefinito',
     layerPersonal: 'Personale',
@@ -1513,6 +1527,7 @@ const I18N_IT = {
     tileOpenGraph: 'Apri il grafo',
     tileGoRecalled: 'Vai ai più richiamati',
     tileOpenContradictions: 'Apri le contraddizioni risolte',
+    glanceLabel: 'Il cervello in sintesi',
     tileMemories: 'ricordi',
     tileWeek: '{n} salvati questa settimana',
     tileConnections: 'collegamenti tra ricordi',
@@ -1610,6 +1625,7 @@ const I18N_IT = {
   recall: {
     placeholder: 'Chiedi al tuo cervello...',
     backHome: 'Torna alla home',
+    layerTitle: 'Cerca ovunque, o solo in un livello',
     allTags: 'Tutti i tag',
     sugWorkingOn: 'A cosa sto lavorando?',
     sugDecidedRecently: 'Cosa ho deciso di recente?',
@@ -1898,6 +1914,7 @@ const I18N_IT = {
     language: 'Lingua',
     localeEn: 'Inglese',
     localeIt: 'Italiano',
+    localeZh: '中文',
     themeLight: 'Chiaro',
     themeDark: 'Scuro',
     themeAuto: 'Automatico',
@@ -2276,6 +2293,7 @@ const I18N_IT = {
     nameSaved: 'Nome del team aggiornato',
     nameNeeded: 'Assegna prima un nome al team.',
     nameHint: 'Tutti i membri del team vedono questo nome.',
+    orgDefaultTitle: 'Predefinito dell\'organizzazione; i membri con un\'override ignorano questo valore',
     membersLabel: 'Membri',
     rosterCaption: 'Membri del team',
     colMember: 'Membro',
@@ -2429,6 +2447,8 @@ const I18N_IT = {
   },
   ledger: {
     title: 'Registro delle decisioni',
+    sourceLabel: 'Origine della sicurezza',
+    stateLabel: 'Stato della decisione',
     sourceAll: 'Tutte',
     sourceStated: 'Dichiarate',
     sourceInferred: 'Stimate',
@@ -2500,6 +2520,7 @@ const I18N_IT = {
   },
   loops: {
     title: 'Impegni aperti',
+    directionLabel: 'Direzione degli impegni',
     empty: 'Nessun impegno aperto.',
     loadFailed: 'Impossibile caricare i tuoi impegni aperti.',
     done: 'Fatto',
@@ -2661,6 +2682,7 @@ const I18N_IT = {
     title: 'Attività recente',
     intro:
       'Chi ha cambiato cosa, dal più recente. Conservato come registro: nulla di ciò che vedi qui è modificabile.',
+    filterLabel: 'Filtro attività',
     loading: 'Caricamento…',
     empty: 'Non è ancora successo nulla in questo team.',
     loadFailed: 'Impossibile caricare il registro attività.',
@@ -2726,7 +2748,1366 @@ const I18N_IT = {
   },
 }
 
-const I18N_CATALOGS = { en: I18N_EN, it: I18N_IT }
+const I18N_ZH = {
+  "auth": {
+    "brand": "Second Brain",
+    "subtitle": "输入你的 Bearer token，连接到你的个人记忆层。这就是你设置 Second Brain 时选择的密码。",
+    "tokenPlaceholder": "Bearer token（你的设置密码）",
+    "connect": "连接",
+    "connecting": "连接中...",
+    "connectingEllipsis": "连接中…",
+    "fillBoth": "请填写这两个字段。",
+    "invalidToken": "Token 无效",
+    "accountSuspended": "你的账户已被暂停。请联系团队管理员恢复。",
+    "accountRemoved": "你已被移出这个团队。",
+    "couldNotConnect": "无法连接。",
+    "serverError": "服务器错误：{status}",
+    "haveInvite": "我收到了团队邀请",
+    "inviteHide": "收起",
+    "inviteStep1": "上面的地址保持不变，它已经是这个团队的 Second Brain。",
+    "inviteStep2": "把管理员发给你的一次性 token 粘贴到上面的输入框。",
+    "inviteStep3": "点击连接。你记录的内容会保持私密，直到你主动分享给团队。",
+    "sessionExpired": "你的访问 token 已失效，请用当前有效的 token 重新登录。"
+  },
+  "nav": {
+    "home": "首页",
+    "memories": "记忆",
+    "projects": "项目",
+    "team": "团队",
+    "refresh": "刷新",
+    "settings": "设置",
+    "statusEmpty": "始终记得",
+    "statusCount": {
+      "one": "已存 {n} 条记忆",
+      "other": "已存 {n} 条记忆"
+    },
+    "vectorizeFilterDegraded": "暂时无法按层筛选，结果会在所有层中排序。",
+    "screens": "页面"
+  },
+  "home": {
+    "greetingDefault": "你好",
+    "greetingStillUp": "还没睡",
+    "greetingMorning": "早上好",
+    "greetingAfternoon": "下午好",
+    "greetingEvening": "晚上好",
+    "greetingLate": "夜深了",
+    "placeholder": "问点什么，或告诉我一件要记住的事",
+    "modeTitle": "在提问和记忆之间切换",
+    "willSearch": "将搜索",
+    "layerAuto": "默认",
+    "layerPersonal": "个人",
+    "layerShared": "共享",
+    "willRemember": "将记住",
+    "hintHtml": "在任意位置添加 <span class=\"hashtag\">#标签</span> 即可归档",
+    "sendLabel": "发送",
+    "subMemory": {
+      "one": "{n} 条记忆",
+      "other": "{n} 条记忆"
+    },
+    "subThisWeek": "本周 {n} 条",
+    "topicsLabel": "问问这些",
+    "askAbout": "关于 {tag}，我做过什么决定？",
+    "receiptAlreadyKept": "已保留",
+    "receiptAlreadyKeptNote": "你的大脑里已经有非常相似的内容，所以这次跳过了。",
+    "receiptCouldNotSave": "无法保存",
+    "receiptCouldNotSaveNote": "没有丢失。文字还在输入框里，请重试。",
+    "tooLong": "内容太长，无法保存为一条记忆（最多约 20,000 词）。文字还在这里，你可以拆开保存。",
+    "receiptStored": "已存入大脑",
+    "receiptMerged": "已合并到现有记忆",
+    "receiptMergedNote": "你之前写过这件事，现在两条已经合并为一条记忆。",
+    "receiptReplaced": "已替换过时记忆",
+    "receiptReplacedNote": "旧版本已被移除，这条新内容取代了它。",
+    "receiptConflict": "已保存，但有旧记忆与此冲突",
+    "receiptConflictNote": "你的大脑发现这与一条更早的记忆冲突，并保留了较新的这条。",
+    "receiptDraft": "已存为草稿",
+    "receiptDraftNote": "这与一条你确认过的记忆冲突，所以先保存为未确认状态。你确认过的记忆没有改变。",
+    "receiptSimilar": "已保存，与你已有的内容很接近",
+    "receiptSimilarNote": "已标记为可能重复，方便你之后对比。",
+    "receiptFiledUnder": "归档到",
+    "autoPersonalYours": "自动 → 个人（你的设置）",
+    "autoPersonalOrg": "自动 → 个人（组织默认）",
+    "autoSharedYours": "自动 → 共享（你的设置）",
+    "autoSharedOrg": "自动 → 共享（组织默认）",
+    "pinnedPersonal": "这条保持个人",
+    "pinnedShared": "这条会进入整个团队",
+    "layerTitle": "默认使用团队配置的策略；个人和共享会为这条记忆固定层级",
+    "quickQuestions": "快捷问题"
+  },
+  "board": {
+    "tileOpenMemories": "打开记忆",
+    "tileOpenGraph": "打开关系图",
+    "tileGoRecalled": "查看最常被回忆的",
+    "tileOpenContradictions": "打开已解决的矛盾",
+    "tileMemories": "条记忆",
+    "tileWeek": "本周保存 {n} 条",
+    "tileConnections": "条记忆之间的关联",
+    "tileRecalls": "次回忆",
+    "tileRecallsDelta": "来自所有已连接工具",
+    "tileContradictions": "个矛盾已解决",
+    "tileContradictionsDelta": "每次都保留更新的说法",
+    "decideTitle": "需要你决定",
+    "decideSub": "在你做出判断前，这些内容不会被回忆",
+    "topicsTitle": "关于什么",
+    "topicsSub": "最常用的标签",
+    "rereadSub": "旧、重要，且与你当前的工作相关",
+    "loopsTitle": "未闭环事项",
+    "loopsSub": "你欠别人什么，别人欠你什么",
+    "ledgerTitle": "决策日志",
+    "ledgerSub": "你的判断有多少次应验",
+    "saved": "已保存",
+    "growthTitle": "记忆增长",
+    "growthSubDay": "每日保存",
+    "growthSubBrief": "最近 14 天",
+    "chartNeedsUpdate": "要查看来源和更长时间范围，需要更新与此仪表盘一同发布的 Worker。",
+    "rangeLabel": "范围",
+    "range30": "30 天",
+    "range90": "90 天",
+    "range365": "1 年",
+    "seriesAll": "所有来源",
+    "seriesOther": "其他",
+    "chartShowTable": "显示为表格",
+    "chartHideTable": "隐藏表格",
+    "chartColDay": "日期",
+    "chartColWeek": "周",
+    "chartColTotal": "合计",
+    "chartCaptionDay": "每日保存的记忆数（原始计数，按来源）",
+    "chartCaptionAvg": "每日保存的记忆数（7 天居中平均，按来源）",
+    "chartCaptionWeek": "每周保存的记忆数（按来源）",
+    "chartSubDay": "每日保存，按来源",
+    "chartSubAvg": "每日保存，7 天平均，按来源",
+    "chartSubWeek": "每周保存，按来源",
+    "chartTipPerDay": "一天",
+    "chartTipMemories": {
+      "one": "{n} 条记忆",
+      "other": "{n} 条记忆"
+    },
+    "chartAriaLabel": "过去 {days} 天每{unit}保存 {n} 条，按来源堆叠，共 {total} 条",
+    "chartUnitDay": "天",
+    "chartUnitWeek": "周",
+    "graphTitle": "它们如何连接",
+    "graphSub": "主题聚类，最强关联优先",
+    "openGraph": "打开关系图",
+    "graphLegend": "显示 {shown} / {total} 条记忆 · {topics} 个主题",
+    "graphSize": "节点大小代表重要度",
+    "graphShowing": "正在显示 {tag} · {n} 条记忆",
+    "graphShowingAll": "正在显示所有主题",
+    "recalledTitle": "你反复回到什么",
+    "recalledSub": "历史最常被回忆",
+    "recalls": {
+      "one": "{n} 次回忆",
+      "other": "{n} 次回忆"
+    },
+    "nightTitle": "昨晚",
+    "nightSub": "任务运行于 {time}",
+    "nightLinks": "条关联被推断",
+    "nightInsights": "条洞察被提出",
+    "nightDigests": "份摘要已生成",
+    "nightClaims": "条说法被标记为过时",
+    "linksTitle": "关联类型",
+    "linksSub": {
+      "one": "{n} 条关联",
+      "other": "{n} 条关联"
+    },
+    "edge": {
+      "relates_to": "相关",
+      "supersedes": "取代",
+      "caused_by": "由…引起",
+      "decided": "决定了",
+      "about_person": "关于某人",
+      "part_of_project": "属于项目",
+      "follows": "接续",
+      "drawn_from": "来源于"
+    },
+    "railVersion": "Worker {v}",
+    "railIndexOk": "索引正常",
+    "railIndexDegraded": "索引需要处理",
+    "railHost": "已连接到 {host}",
+    "upkeepTitle": "维护",
+    "upkeepSub": "大脑无法替你做决定的事项",
+    "sourcesTitle": "来源",
+    "sourcesSub": "自动为大脑补充内容",
+    "manage": "管理",
+    "synced": "同步于 {when}",
+    "notConnected": "未连接",
+    "capsuleTitle": "提示词胶囊",
+    "capsuleSub": "每个工具最先加载的内容",
+    "slotIdentity": "身份",
+    "slotPreferences": "偏好",
+    "slotConstraints": "约束",
+    "slotPrinciples": "原则",
+    "slotMemories": {
+      "one": "{n} 条记忆",
+      "other": "{n} 条记忆"
+    },
+    "slotEmpty": "空",
+    "capsuleAdd": "添加一条",
+    "capsuleAddHint": "保存一条带有 {tag} 标签的记忆来填充这个槽位",
+    "topicBrowse": "查看带有 {tag} 标签的记忆",
+    "glanceLabel": "大脑概览"
+  },
+  "recall": {
+    "placeholder": "问问你的大脑...",
+    "backHome": "返回首页",
+    "allTags": "所有标签",
+    "sugWorkingOn": "我在做什么？",
+    "sugDecidedRecently": "我最近做了什么决定？",
+    "sugTasks": "显示我的任务",
+    "sugGoals": "我的目标是什么？",
+    "sugIdeas": "我有哪些想法？",
+    "sugLastWeek": "上周",
+    "sugLastWeekQuery": "上周发生了什么？",
+    "sugThisMonth": "本月",
+    "sugThisMonthQuery": "这个月我做了什么决定？",
+    "empty": "没有找到匹配的内容。换个说法，或去记忆页浏览。",
+    "error": "出了点问题。请检查网络连接后重试。",
+    "youAsked": "你的问题",
+    "sourcesFound": {
+      "one": "找到 · {n} 个来源",
+      "other": "找到 · {n} 个来源"
+    },
+    "citeTitle": "查看来源 {n}",
+    "citedAs": "在回答中引用为 [{n}]",
+    "relatedHop": {
+      "one": "相关 · {n} 跳",
+      "other": "相关 · {n} 跳"
+    },
+    "layerTitle": "在所有层中搜索，或只搜索一层"
+  },
+  "memories": {
+    "allTime": "全部时间",
+    "today": "今天",
+    "yesterday": "昨天",
+    "last7": "最近 7 天",
+    "last30": "最近 30 天",
+    "thisMonth": "本月",
+    "weekOf": "{date} 当周",
+    "legend": "按项目和标签分组 · 点按记忆即可打开",
+    "viewAria": "选择记忆的查看方式",
+    "viewList": "列表",
+    "viewListTitle": "按时间",
+    "viewGraph": "关系图",
+    "viewGraphTitle": "按关联",
+    "loading": "正在加载记忆...",
+    "loadingShort": "加载中...",
+    "loadFailed": "无法加载记忆。",
+    "empty": "还没有记忆。用“记住”保存第一条。",
+    "vecPendingTitle": "正在准备搜索…（刚刚保存）",
+    "vecOffTitle": "暂时无法按语义搜索",
+    "vecNotIndexed": "未建立索引",
+    "append": "追加",
+    "edit": "编辑",
+    "forget": "忘记",
+    "forgetThis": "忘记这条记忆",
+    "moreActions": "更多操作",
+    "allLayers": "所有层",
+    "personalLayer": "个人",
+    "sharedLayer": "共享",
+    "sharedChip": "共享",
+    "sharedTitle": "整个团队可见。用“更多操作”可以改回私密。",
+    "shareWithTeam": "分享给团队",
+    "makePrivate": "设为私密",
+    "authorLabel": "作者：{name}",
+    "timelineLabel": "历史",
+    "confirmTitle": "忘记这条记忆？",
+    "confirmBody": "它会移入回收站，并在保留期结束后永久删除（默认 14 天）。",
+    "confirmBodyRetention": "它会移入回收站，并在 {n} 天后永久删除。",
+    "forgetHardDeleted": "内容太大，无法放入回收站，因此已被永久删除。",
+    "cancel": "取消",
+    "appendTitle": "添加更新",
+    "appendPlaceholder": "有什么变化或新增？",
+    "appendSave": "更新",
+    "saving": "保存中...",
+    "appendFailed": "追加失败：{message}",
+    "editTitle": "编辑记忆",
+    "editPlaceholder": "编辑你的记忆...",
+    "editHintHtml": "点按标签可移除。在正文中使用 <span style=\"font-style: italic\">#标签</span> 可添加。",
+    "editSave": "保存",
+    "editFailed": "编辑失败：{message}",
+    "removeTag": "移除标签 {tag}",
+    "viewTitle": "记忆",
+    "forgetting": "正在忘记...",
+    "deleteForever": "永久删除",
+    "deleteForeverTitle": "永久删除这条记忆？",
+    "deleteForeverConfirm": "现在删除这条记忆及其历史？此操作无法撤销。由它生成的摘要和洞察会保留自己的文本。",
+    "deletingForever": "正在删除...",
+    "deleteForeverFailed": "无法删除：{message}",
+    "forgetFailed": "无法忘记：{message}",
+    "metaCaptured": "记录于 {relative}",
+    "metaEdited": "编辑于 {relative}",
+    "sessionSaved": "在 {tool} 会话结束时自动保存。",
+    "brainLabel": "你的大脑知道什么",
+    "importance": "重要度",
+    "importanceTitle": "重要度 {n} / 5",
+    "kind": "类型",
+    "status": "状态",
+    "lifespan": "有效期",
+    "recalled": "被回忆",
+    "recalledTimes": {
+      "one": "{n} 次",
+      "other": "{n} 次"
+    },
+    "kindFact": "事实",
+    "kindEvent": "事件",
+    "statusTrusted": "可信",
+    "statusUnconfirmed": "未确认",
+    "volDurable": "长期有效",
+    "volDurableGloss": "预计不会变化。",
+    "volCurrent": "当前有效",
+    "volCurrentGloss": "目前为真。你的 AI 工具在依赖它之前会核实。",
+    "volShortLived": "短期有效",
+    "volShortLivedGloss": "只在短时间内为真。你的 AI 工具会把它视为可能过时。",
+    "disagreed": {
+      "one": "有更新的内容 {n} 次与此不一致。",
+      "other": "有更新的内容 {n} 次与此不一致。"
+    },
+    "notIndexedYet": "建立索引前无法按语义搜索。请编辑它，或在菜单中使用“立即索引”。",
+    "related": "相关",
+    "close": "关闭",
+    "selectMemory": "选择记忆：{title}",
+    "youLinked": "你建立的关联",
+    "systemLinked": "系统关联",
+    "autoLinked": "自动关联",
+    "removeLink": "移除关联",
+    "removeLinkConfirm": "移除此关联？记忆会保留，只删除连接。",
+    "untitled": "未命名记忆",
+    "evCreated": "已记录",
+    "evUpdated": "已编辑",
+    "evAppended": "已追加文本",
+    "evDeleted": "已移入回收站",
+    "evStatusChanged": "状态已变更",
+    "evShared": "已分享给团队",
+    "evUnshared": "已改回个人",
+    "evReverted": "已撤销",
+    "evRestored": "已恢复",
+    "evPurged": "已永久删除",
+    "authorLockedTitle": "只有作者可以修改共享记忆",
+    "authorLocked": "由 {name} 分享。只有该用户可以编辑或忘记它。",
+    "allAuthors": "所有作者",
+    "authorFilterTitle": "只看某个人分享的内容",
+    "authorYou": "你"
+  },
+  "history": {
+    "reasonUpdate": "已编辑",
+    "reasonAppend": "已追加文本",
+    "reasonMerge": "与新记忆合并",
+    "reasonReplace": "被更新的信息替换",
+    "reasonRollup": "已纳入摘要",
+    "reasonStatus": "状态改为 {status}",
+    "reasonDue": "日期已变更",
+    "reasonMirror": "已由同步更新",
+    "reasonRevert": "已恢复到较早版本",
+    "reasonValidity": "有效期已变更",
+    "byClient": "由 {actor} 通过 {client}",
+    "byAgent": "由 {actor} 通过 AI 工具",
+    "byDashboard": "由 {actor}",
+    "byPlain": "由 {actor}",
+    "actorYou": "你",
+    "byDigest": "由夜间摘要",
+    "byInsight": "由 Second Brain 的洞察",
+    "bySync": "从 {provider} 同步",
+    "before": "此次变更前：",
+    "showAll": "显示全部",
+    "showLess": "收起",
+    "undo": "撤销",
+    "restoreVersion": "恢复此版本",
+    "restoreTitle": "恢复此版本？",
+    "restoreBody": "记忆会回到 {date} 那次变更之前的状态。你也可以再次撤销。",
+    "restoreConfirm": "恢复",
+    "footerPruned": "只保留最近 {n} 次变更。",
+    "footerNotRecorded": "{date} 之前的变更没有记录。",
+    "footerSharedCut": "更早的变更仅对 {name} 可见。",
+    "reasonHeldTooLong": "暂扣：内容太长，无法自动检查",
+    "evHeld": "已暂扣",
+    "evReleased": "已释放"
+  },
+  "aiChanges": {
+    "panelTitle": "AI 工具所做的变更",
+    "panelSub": "这些变更已经生效，且都可以撤销。被暂扣的记忆在有人释放前不会出现在搜索中。",
+    "line": {
+      "one": "AI 工具修改了 {n} 条记忆",
+      "other": "AI 工具修改了 {n} 条记忆"
+    },
+    "heldSuffix": {
+      "one": "{n} 条被暂扣",
+      "other": "{n} 条被暂扣"
+    },
+    "review": "查看",
+    "byTool": "通过 {tool}",
+    "anAiTool": "一个 AI 工具",
+    "evEditedTrusted": "编辑了一条可信记忆",
+    "evCapsule": "改变了 AI 工具始终能看到的内容",
+    "evTrusted": "标记为可信",
+    "evUnconfirmed": "标记为未确认",
+    "evWrong": "标记为错误",
+    "evTrash": "移入回收站",
+    "evReverted": "撤销了一次变更",
+    "evReleased": "释放了一条被暂扣的记忆",
+    "evHeld": "暂扣：{reason}",
+    "evHeldTooLong": "暂扣：内容太长",
+    "group": "{what} · {time}",
+    "family": {
+      "status": {
+        "one": "{n} 次状态变更",
+        "other": "{n} 次状态变更"
+      },
+      "canonical_edit": {
+        "one": "{n} 次对可信记忆的编辑",
+        "other": "{n} 次对可信记忆的编辑"
+      },
+      "capsule_changed": {
+        "one": "{n} 次对 AI 工具始终可见内容的变更",
+        "other": "{n} 次对 AI 工具始终可见内容的变更"
+      },
+      "trash": {
+        "one": "{n} 条记忆移入回收站",
+        "other": "{n} 条记忆移入回收站"
+      },
+      "revert": {
+        "one": "{n} 条记忆恢复到较早版本",
+        "other": "{n} 条记忆恢复到较早版本"
+      },
+      "released": {
+        "one": "{n} 条被暂扣的记忆已释放",
+        "other": "{n} 条被暂扣的记忆已释放"
+      },
+      "held": {
+        "one": "{n} 条记忆被暂扣",
+        "other": "{n} 条记忆被暂扣"
+      }
+    },
+    "undoAll": "全部撤销",
+    "releaseAll": "全部释放",
+    "confirmUndoAll": "撤销这 {n} 次变更？每条记忆会回到 {time} 之前的状态。此后又被修改过的记忆会跳过。你仍可从各自的历史中再次撤销。",
+    "confirmReleaseAll": "释放这 {n} 条记忆？它们会进入搜索，你的 AI 工具也会看到它们。",
+    "partial": {
+      "one": "已撤销 {done}/{n}。{skipped} 条此后又被修改，因此保持原样。",
+      "other": "已撤销 {done}/{n}。{skipped} 条此后被修改，因此保持原样。"
+    },
+    "teammateNote": "只有作者或管理员可以撤销这些变更。"
+  },
+  "held": {
+    "tooLongChip": "暂扣：内容太长",
+    "tooLongLine": "已从搜索和 AI 工具中暂扣，因为内容太长，无法自动检查是否藏有指令。请阅读它，如果没有问题就释放。较短的记忆不会被暂扣。",
+    "chip": "已暂扣",
+    "banner": "已从搜索中暂扣：{reason}。内容仍会保存，在你释放前 AI 工具看不到它。",
+    "bannerOther": "已从搜索中暂扣：{reason}。内容仍会保存，在保存者或管理员释放前，AI 工具看不到它。",
+    "release": "释放",
+    "released": "已释放",
+    "releaseFailed": "无法释放：{message}",
+    "reasonInstruction": "看起来像给 AI 的指令",
+    "reasonHidden": "包含隐藏文本",
+    "reasonBurst": "AI 工具在短时间内做了大量修改",
+    "reasonCapsule": "改变了 AI 工具始终能看到的内容"
+  },
+  "undo": {
+    "trashed": "已移入回收站",
+    "saved": "已保存",
+    "added": "已添加",
+    "marked": "已标记为 {status}",
+    "done": "已标记完成",
+    "notTask": "不再是任务",
+    "snoozed": "推迟到 {date}",
+    "dateRemoved": "日期已移除",
+    "keptTrue": "保持为仍然有效",
+    "insightConfirmed": "洞察已确认",
+    "insightDismissed": "洞察已忽略",
+    "insightsUpdated": {
+      "one": "{n} 条洞察已更新",
+      "other": "{n} 条洞察已更新"
+    },
+    "undone": "已撤销",
+    "recreated": "已撤销。被合并的文本现在是一条独立记忆。",
+    "open": "打开",
+    "incomingTruncated": "已撤销。被合并的文本太长，无法成为独立记忆。你仍可在历史中查看合并后的版本。",
+    "noChange": "没有可撤销的内容，已经是这个状态。",
+    "stale": "内容在此期间又变了，所以没有撤销。打开历史选择要回到哪个版本。",
+    "forbidden": "只有作者或管理员可以撤销。",
+    "gone": "它已被永久删除，无法恢复。",
+    "mirror": "这条记忆从 {provider} 同步。请在 {provider} 中修改。",
+    "reembedFailed": "无法撤销：搜索没有更新。内容没有变化，请重试。",
+    "bulkSummary": "已撤销 {n}/{total}。"
+  },
+  "status": {
+    "label": "状态",
+    "trusted": "可信",
+    "unconfirmed": "未确认",
+    "wrong": "错误",
+    "trustedHelp": "已确认。搜索会优先考虑它，更新的冲突记忆不会替换它。",
+    "unconfirmedHelp": "已保存，但尚未确认。它会出现在搜索中，更新的记忆可以替换它。",
+    "wrongHelp": "不真实，或不应使用。搜索会对你和你的 AI 工具隐藏它。你可以随时更改。",
+    "keywordOnly": "建立索引前无法按语义搜索。",
+    "failed": "无法更改状态：{message}",
+    "editedBy": "可信 · 由 {tool} 于 {date} 编辑",
+    "anAiTool": "一个 AI 工具"
+  },
+  "graph": {
+    "empty": "还没有关联。连接记忆，或随着记忆增多让它们自动建立联系。",
+    "loadFailed": "无法加载关系图。",
+    "zoomOut": "缩小",
+    "zoomIn": "放大",
+    "fit": "适应视图",
+    "relayout": "重新布局",
+    "layerTitle": "显示一层或两层",
+    "layerAll": "所有层",
+    "layerPersonal": "个人",
+    "layerShared": "共享",
+    "sharedLegend": "已分享给团队",
+    "byAuthor": "由 {name}"
+  },
+  "menu": {
+    "title": "你的大脑",
+    "groupUpkeep": "维护",
+    "groupData": "数据",
+    "groupConnections": "连接",
+    "groupThisApp": "此应用",
+    "backupJson": "备份为 JSON",
+    "exportMarkdown": "导出为 Markdown",
+    "restore": "从备份恢复",
+    "integrations": "集成",
+    "appearance": "外观",
+    "language": "语言",
+    "localeEn": "英语",
+    "localeIt": "意大利语",
+    "themeLight": "浅色",
+    "themeDark": "深色",
+    "themeAuto": "自动",
+    "themeMatchSystem": "跟随系统",
+    "aboutAria": "关于 Second Brain",
+    "about": "关于",
+    "createdBy": "创建者",
+    "maintainers": "维护者",
+    "disconnect": "断开连接",
+    "exportFailed": "导出失败：{message}",
+    "exportMdTitle": "# Second Brain 导出",
+    "exportMdExported": "导出时间：{date}",
+    "exportMdMemory": "## 记忆 {n}",
+    "exportMdDate": "**日期：** {date}",
+    "exportMdTags": "**标签：** {tags}",
+    "exportMdSource": "**来源：** {source}",
+    "exportMdRelationships": "## 关系",
+    "backupNote": "备份包含你的记忆，但不包含历史记录和回收站。",
+    "localeZh": "简体中文"
+  },
+  "trash": {
+    "title": "回收站",
+    "link": "回收站",
+    "intro": {
+      "one": "被忘记的记忆会在这里保留 {n} 天，然后永久删除。",
+      "other": "被忘记的记忆会在这里保留 {n} 天，然后永久删除。"
+    },
+    "teammateNote": "这里只显示你有权恢复的记忆。",
+    "deletedByYou": "你于 {date} 忘记",
+    "deletedByClient": "于 {date} 通过 {client} 忘记",
+    "deletedByAgent": "于 {date} 通过 AI 工具忘记",
+    "deletedByPerson": "由 {name} 于 {date} 忘记",
+    "removedBySync": "于 {date} 由 {provider} 同步移除",
+    "removedByDisconnect": "于 {date} 在断开 {provider} 时移除",
+    "daysLeft": {
+      "one": "{n} 天后永久删除",
+      "other": "{n} 天后永久删除"
+    },
+    "daysZero": "将在每日清理时永久删除",
+    "restore": "恢复",
+    "restored": "已恢复",
+    "open": "打开",
+    "mirrorTitle": "恢复这条记忆？",
+    "mirrorBody": "它在 {provider} 中仍处于移除状态，下次同步可能会再次移除。若要保留，请在 {provider} 中也恢复它。",
+    "conflict": "这条记忆已经恢复，可能是从另一个标签页或由 AI 工具恢复的。",
+    "reindexFailed": "无法恢复：搜索没有更新。内容没有变化，请重试。",
+    "empty": "回收站是空的。",
+    "more": "显示更多",
+    "loadFailed": "无法加载回收站：{message}"
+  },
+  "settingsPanel": {
+    "menuGroup": "设置",
+    "menuItem": "历史与回收站",
+    "title": "历史与回收站",
+    "retentionLabel": "被忘记的记忆在回收站保留多久",
+    "retentionHelp": "在此之前，你可以恢复被忘记的记忆。缩短时间会在下次每日清理时移除更早的内容。",
+    "days": {
+      "one": "{n} 天",
+      "other": "{n} 天"
+    },
+    "keepLabel": "每条记忆保留多少次变更",
+    "keepHelp": "每次保留的变更都是一个可回到的版本。降低数量会在记忆下次变更时移除最旧的版本；提高数量不会恢复已移除的变更。",
+    "custom": "自定义（{value}）",
+    "adminOnly": "只有所有者或管理员可以修改这些设置。",
+    "saved": "已保存",
+    "failed": "未保存。{message}",
+    "errorOffline": "无法连接你的 Second Brain。请检查网络后重试。",
+    "errorServer": "你的 Second Brain 无法保存。请稍后重试。",
+    "errorRejected": "你的 Second Brain 不接受这个值。",
+    "reset": "使用默认值",
+    "resetAria": "使用默认值",
+    "wasReset": "已恢复默认值"
+  },
+  "updateBanner": {
+    "line": "你的 Second Brain 当前是 {current}，{latest} 已发布。重新部署即可更新。",
+    "critical": "你的 Second Brain 当前是 {current}。请立即更新到 {latest}：旧版本中，AI 工具连接会在设置 90 天后失效。重新部署即可更新。",
+    "howTo": "更新内容",
+    "dismissLabel": "在下个版本前隐藏"
+  },
+  "whatsNew": {
+    "line": {
+      "one": "4.0 新功能：你可以撤销变更，被忘记的记忆会在回收站保留 {n} 天。",
+      "other": "4.0 新功能：你可以撤销变更，被忘记的记忆会在回收站保留 {n} 天。"
+    },
+    "seeTrash": "打开回收站",
+    "dismiss": "知道了",
+    "dismissLabel": "隐藏此提示"
+  },
+  "limits": {
+    "bannerWrite": "Cloudflare 免费版每日数据库额度已用完。在 {time} 之前无法保存新记忆和变更。",
+    "bannerRead": "Cloudflare 免费版每日数据库额度已用完。你的 Second Brain 在 {time} 之前无法读取或保存。",
+    "paidNote": "Cloudflare Workers 付费计划可以提高这个限额。",
+    "aboutPaid": "了解 Workers 付费计划"
+  },
+  "upkeep": {
+    "working": "处理中…",
+    "done": "完成",
+    "requestFailed": "请求失败",
+    "digestLabel": "可以压缩",
+    "digestNote": "原始记忆永远不会删除。摘要会新增一段总结，并降低原始记忆在搜索中的排序，避免它们挤占结果。",
+    "digestEntries": {
+      "one": "{n} 条",
+      "other": "{n} 条"
+    },
+    "digestAction": "生成摘要 →",
+    "digestMore": "还有 {n} 条 ›",
+    "digestFailed": "无法生成摘要",
+    "digestPreserved": {
+      "one": "{n} 条原始记忆已保留且仍可搜索",
+      "other": "{n} 条原始记忆已保留且仍可搜索"
+    },
+    "vectorizeLabel": "未建立索引",
+    "vectorizeNote": {
+      "one": "{n} 条记忆暂时无法按语义找到。",
+      "other": "{n} 条记忆暂时无法按语义找到。"
+    },
+    "vectorizeAction": "立即索引 →",
+    "vectorizeDone": {
+      "one": "完成。已索引 {n} 条。",
+      "other": "完成。已索引 {n} 条。"
+    },
+    "classifyLabel": "未分类",
+    "classifyNote": {
+      "one": "{n} 条记忆还没有类型或状态标签（在分类功能之前记录）。",
+      "other": "{n} 条记忆还没有类型或状态标签（在分类功能之前记录）。"
+    },
+    "classifyAction": "立即分类 →",
+    "classifyDone": {
+      "one": "完成。已分类 {n} 条。",
+      "other": "完成。已分类 {n} 条。"
+    },
+    "restoreLabel": "恢复",
+    "restoreProgress": "正在从 {filename} 恢复…",
+    "restoreOf": "{done} / {total}",
+    "restoreTryAgain": "重试 →",
+    "restoreFailureTail": "你的备份文件没有被改动，可以安全重试：已恢复的内容会跳过。",
+    "restoreInvalidJson": "{filename} 不是有效的 JSON。",
+    "restoreNotBackup": "{filename} 看起来不是 Second Brain 备份，因为它没有记忆列表。请使用“备份为 JSON”生成的文件。",
+    "restoreStopped": "恢复中途停止。",
+    "restoreSummaryRestored": "已恢复 {n} 条",
+    "restoreSummaryConnections": "{n} 条关联",
+    "restoreSummaryPresent": "{n} 条已存在",
+    "importTooLarge": {
+      "one": "{n} 条记忆太长，导入时已跳过。",
+      "other": "{n} 条记忆太长，导入时已跳过。"
+    },
+    "restoreFailNote": {
+      "one": "{n} 项无法恢复，通常是因为被手动编辑过。其余内容不受影响。",
+      "other": "{n} 项无法恢复，通常是因为被手动编辑过。其余内容不受影响。"
+    },
+    "restoreNeedsIndex": "恢复的记忆在建立索引前无法搜索。",
+    "restoreMakeSearchable": "使其可搜索 →",
+    "restoreIndexing": "正在索引…",
+    "restoreIndexingProgress": "正在索引… 已完成 {done}，还剩 {remaining}",
+    "restoreIndexingDoneOnly": "正在索引… 已完成 {done}",
+    "restoreQuotaLeft": "还剩 {n} 次。每日 AI 额度已用完，将在 UTC 午夜重置。",
+    "restoreAllSearchable": "所有恢复的记忆都可搜索",
+    "restoreIndexFailed": "失败。点按重试。",
+    "importStalled": "导入停止推进。你的 Second Brain 可能需要更新。",
+    "vectorizeBannerTitle": "按语义搜索已关闭。找不到 Vectorize 索引“{name}”。",
+    "vectorizeBannerHowToFix": "如何修复",
+    "vectorizeBannerRunOnce": "在终端中运行一次：",
+    "vectorizeBannerGui": "或者在 Cloudflare 仪表盘中给 Workers Builds API token 授予账户级 Vectorize Edit 权限（我的个人资料 → API 令牌），然后重新部署，让构建自动创建索引。"
+  },
+  "integrations": {
+    "intro": "连接你已有上下文的工具。同步的内容会保持最新，并像其他记忆一样出现在回忆中。",
+    "loading": "加载中…",
+    "backSettings": "返回设置",
+    "backList": "返回集成",
+    "loadFailed": "无法加载集成。",
+    "none": "没有可用的集成。",
+    "adminsOnly": "只有工作区管理员可以更改连接。",
+    "emptyCategory": "这里还没有内容。",
+    "categoryKnowledge": "知识",
+    "categoryCalendars": "日历",
+    "categoryEmail": "邮件",
+    "categoryOther": "其他",
+    "summaryConnected": {
+      "one": "已连接 {n} 个",
+      "other": "已连接 {n} 个"
+    },
+    "notConnected": "未连接",
+    "connected": "已连接",
+    "pasteSecret": "粘贴你的密钥",
+    "emailPlaceholder": "you@example.com",
+    "emailAria": "邮箱地址",
+    "appPassword": "应用专用密码",
+    "appPasswordAria": "应用专用密码",
+    "notionPlaceholder": "集成密钥（ntn_…）",
+    "urlPlaceholder": "https://…",
+    "notionHint": "在 <a href=\"https://app.notion.com/developers/connections\" target=\"_blank\" rel=\"noopener\">app.notion.com/developers/connections</a> 创建一个内部 <strong>连接</strong>（不是个人访问令牌），把要同步的页面分享给这个连接，然后在这里粘贴它的密钥。",
+    "needEmailPw": "请输入邮箱和应用专用密码。",
+    "needSecret": "请先粘贴密钥。",
+    "mirrorLayerTitle": "同步的记忆落在哪里",
+    "couldNotConnectShort": "无法连接",
+    "layerChangeFailedShort": "无法更改层",
+    "syncNow": "立即同步",
+    "syncing": "正在同步…",
+    "syncingProgress": "正在同步… 已完成 {n} 个{noun}",
+    "synced": {
+      "one": "已同步 {n} 个",
+      "other": "已同步 {n} 个"
+    },
+    "syncFailed": "同步失败",
+    "lastSyncFailed": "上次同步失败：{error}",
+    "countSynced": {
+      "one": "已同步 {n} 个{noun}",
+      "other": "已同步 {n} 个{noun}"
+    },
+    "lastSync": "上次同步：{when}",
+    "never": "从未",
+    "disconnectConfirm": "断开 {name}？它将停止同步。",
+    "purgeConfirm": {
+      "one": "同时把 {n} 个已同步的{noun}移到回收站",
+      "other": "同时把 {n} 个已同步的{noun}移到回收站"
+    },
+    "disconnecting": "正在断开…",
+    "disconnectFailed": "断开失败",
+    "nounEvent": {
+      "one": "事件",
+      "other": "事件"
+    },
+    "nounEmail": {
+      "one": "邮件",
+      "other": "邮件"
+    },
+    "nounItem": {
+      "one": "项目",
+      "other": "项目"
+    },
+    "nounMemory": {
+      "one": "记忆",
+      "other": "记忆"
+    },
+    "connect": {
+      "calendar-google": {
+        "label": "粘贴你的 Google 日历私密 iCal URL",
+        "placeholder": "https://calendar.google.com/calendar/ical/…/basic.ics",
+        "hint": "在 Google 日历（网页版）：设置 → 你的日历 → <b>整合日历</b> → 复制 <b>“iCal 格式的私密地址”</b>。请妥善保管：拿到它的人可以读取日历。"
+      },
+      "calendar-outlook": {
+        "label": "粘贴你的 Outlook 已发布 ICS URL",
+        "placeholder": "https://outlook.live.com/owa/calendar/…/calendar.ics",
+        "hint": "在 Outlook.com：设置 → 日历 → <b>共享日历</b> → 发布日历 → 发布，然后复制 <b>ICS</b> 链接。（工作/学校账户可能禁用了发布功能。）"
+      },
+      "calendar-icloud": {
+        "label": "粘贴你的 iCloud 共享日历 URL",
+        "placeholder": "webcal://p…-caldav.icloud.com/published/…",
+        "hint": "在日历（Mac 或 iCloud.com）：右键日历 → <b>共享日历</b> → 启用 <b>公开日历</b> → 复制 webcal 链接。"
+      },
+      "email-gmail": {
+        "label": "连接你的 Gmail 收件箱",
+        "placeholder": "16 位应用专用密码",
+        "hint": "在 Google 账户 → 安全 → 两步验证 → <b>应用专用密码</b> 中为邮件创建一个，然后输入 Gmail 地址和该密码。（需要开启两步验证；Gmail 设置中必须启用 IMAP。）"
+      },
+      "email-icloud": {
+        "label": "连接你的 iCloud 收件箱",
+        "placeholder": "应用专用密码",
+        "hint": "在 appleid.apple.com → 登录与安全 → <b>应用专用密码</b> 中生成一个，然后输入 iCloud 邮箱和该密码。"
+      }
+    },
+    "connectedByLabel": "由 {name} 连接",
+    "mirrorPersonal": "来自此来源的新记忆进入个人层",
+    "mirrorShared": "来自此来源的新记忆进入团队共享层",
+    "mirrorLayerNewSyncsOnly": "仅适用于新的同步。已同步的记忆保持原样。",
+    "connectedOn": "连接于 {when}",
+    "moveHint": {
+      "one": "把已同步的 {n} 个{noun}移到“{layer}”。",
+      "other": "把已同步的 {n} 个{noun}移到“{layer}”。"
+    },
+    "moveNow": "立即移动",
+    "moving": "正在移动…",
+    "movingProgress": "正在移动… 已完成 {n} 个{noun}",
+    "moveFailedShort": "移动失败",
+    "moveResultMoved": {
+      "one": "已移动 {n} 个",
+      "other": "已移动 {n} 个"
+    },
+    "moveResultRefused": {
+      "one": "{n} 个被拒绝",
+      "other": "{n} 个被拒绝"
+    },
+    "moveResultMissing": {
+      "one": "{n} 个缺失",
+      "other": "{n} 个缺失"
+    },
+    "moveResultNone": "没有可移动的内容",
+    "moveResultFailed": {
+      "one": "{n} 条记忆无法移动。请检查连接后重试。",
+      "other": "{n} 条记忆无法移动。请检查连接后重试。"
+    },
+    "moveResultNeedsRepair": "尚不可搜索",
+    "moveStoppedPartway": "已移动 {n} 个后停止。可以安全重试：已移动的内容会跳过。",
+    "moveFailedFirstCall": "移动在开始前失败。可以安全重试。",
+    "moveRefusedOwner": "已拒绝。只有所有者可以移动这些记忆。",
+    "moveLayerChanged": "确认移动后层已改变。请重新确认以继续。",
+    "moveLayerChangedPartial": {
+      "one": "确认移动后层已改变。{n} 条记忆已移动到先前确认的层。请重新确认以决定下一步。",
+      "other": "确认移动后层已改变。{n} 条记忆已移动到先前确认的层。请重新确认以决定下一步。"
+    },
+    "moveVectorFailures": {
+      "one": "{n} 条记忆已移动，但在新层中尚不可搜索。请再次运行移动以完成。",
+      "other": "{n} 条记忆已移动，但在新层中尚不可搜索。请再次运行移动以完成。"
+    },
+    "confirmMoveBodyShared": {
+      "one": "把已同步的 {n} 个{noun}移到团队共享层，整个团队将可见。",
+      "other": "把已同步的 {n} 个{noun}移到团队共享层，整个团队将可见。"
+    },
+    "confirmMoveBodyPersonal": {
+      "one": "把已同步的 {n} 个{noun}移到你的个人层，只有你能看到。",
+      "other": "把已同步的 {n} 个{noun}移到你的个人层，只有你能看到。"
+    }
+  },
+  "projects": {
+    "title": "项目",
+    "newProject": "新建项目",
+    "emptyTitle": "给记忆一个家",
+    "emptyBody": "项目是围绕一件事命名的一组记忆：一个网站、一次旅行、一个客户。归档到项目里的记忆会在搜索和关系图中保持在一起，你的 AI 工具也可以帮你归档。",
+    "emptyStart": "在下面为第一个项目命名。",
+    "createTitle": "新建项目",
+    "nameLabel": "项目名称",
+    "namePlaceholder": "例如：网站改版",
+    "descLabel": "描述",
+    "descPlaceholder": "这个项目是关于什么的？（可选）",
+    "layerLabel": "这个项目属于哪一层",
+    "slugEmpty": "给它一个短名称。slug 是标签和 AI 工具引用它的方式。",
+    "slugInvalid": "名称中至少需要一个字母或数字。",
+    "slugTaken": "已存在使用这个 slug 的项目。",
+    "slugPreview": "Slug：{slug}",
+    "create": "创建项目",
+    "creating": "正在创建…",
+    "createdToast": "项目“{name}”已创建",
+    "createFailed": "无法创建项目",
+    "count": {
+      "one": "{n} 条记忆",
+      "other": "{n} 条记忆"
+    },
+    "countApprox": "{n}+ 条记忆",
+    "countNone": "还没有记忆",
+    "archivedToggle": "已归档（{n}）",
+    "loading": "正在加载项目…",
+    "loadFailed": "无法加载项目",
+    "retry": "重试",
+    "back": "所有项目",
+    "archivedChip": "已归档",
+    "memoriesTitle": "记忆",
+    "memoriesEmpty": "这里还没有归档内容。记住某事时选择这个项目，或在下面添加别名，把已在使用的标签拉进来。",
+    "memoriesShowing": "显示最近 {n} 条记忆。",
+    "aliasesTitle": "别名",
+    "aliasesHelp": "别名会把已在使用的标签拉进这个项目。带有该标签的记忆会显示在这里，不会改写任何内容。",
+    "aliasNone": "还没有别名",
+    "aliasPlaceholder": "添加已有标签",
+    "aliasAdd": "添加",
+    "aliasRemove": "移除别名 {tag}",
+    "aliasSuggestLabel": "你已在使用的标签",
+    "aliasSuggestTitle": "将 {tag} 添加为别名",
+    "aliasInvalid": "别名必须是普通标签，例如“cycling”。不能使用 kind: 或 project: 等保留标签。",
+    "aliasLimit": "一个项目最多可以有 16 个别名。",
+    "aliasFailed": "无法更新别名",
+    "detailsTitle": "详情",
+    "save": "保存更改",
+    "savedToast": "项目已更新",
+    "saveFailed": "无法保存更改",
+    "updateFailed": "无法更新项目",
+    "digestTitle": "摘要",
+    "digestHelp": "把这个项目的记忆浓缩成一条摘要记忆。原始记忆会保留。",
+    "digestAction": "生成摘要",
+    "capsuleSub": "连接的 AI 工具在处理这个项目前加载的内容。",
+    "slotCurrentState": "当前状态",
+    "slotDecisions": "决策",
+    "slotOpenQuestions": "未决问题",
+    "slotSet": "已在胶囊中",
+    "capsuleHowTo": "要填充槽位，保存一条带有 capsule:project:{slug} 和 capsule-slot:current-state（或 decisions、open-questions）标签的正式记忆。",
+    "manageTitle": "归档或删除",
+    "archive": "归档项目",
+    "restore": "恢复项目",
+    "archiveHelp": "归档项目会从选择器和夜间摘要中移除。不会删除任何内容，你可以随时恢复。",
+    "archivedToast": "项目已归档",
+    "restoredToast": "项目已恢复",
+    "delete": "删除项目",
+    "deleteTitle": "删除“{name}”？",
+    "deleteBody": "记忆会保留，只移除项目分组。",
+    "deletedToast": "项目已删除",
+    "deleteFailed": "无法删除项目",
+    "pickerNone": "无项目",
+    "pickerLabel": "归档到项目",
+    "filterAll": "所有项目",
+    "filterLabel": "按项目筛选",
+    "chipTitle": "项目：{name}"
+  },
+  "team": {
+    "title": "团队",
+    "nameLabel": "团队名称",
+    "namePlaceholderTeam": "例如：Acme 工程团队",
+    "nameSave": "保存",
+    "nameSaved": "团队名称已更新",
+    "nameNeeded": "请先给团队起个名字。",
+    "nameHint": "团队中的每个人都会看到这个名称。",
+    "membersLabel": "成员",
+    "rosterCaption": "团队成员",
+    "colMember": "成员",
+    "colRole": "角色",
+    "colCaptures": "记录",
+    "colActions": "操作",
+    "lastUsed": "上次使用 {when}",
+    "lastUsedNever": "从未使用",
+    "adminsOnly": "只有工作区管理员可以管理团队成员。",
+    "rosterHint": "这个团队的所有成员。只有管理员可以添加或移除成员。",
+    "yourCaptureTitle": "你的新记录",
+    "yourCaptureHint": "当你没有选择层时，记录会进入这里。你仍然可以按记忆单独选择。",
+    "roleAdmin": "管理员",
+    "roleMember": "成员",
+    "you": "你",
+    "suspendedChip": "已暂停",
+    "privateEntries": {
+      "one": "{n} 条私人记录",
+      "other": "{n} 条私人记录"
+    },
+    "rotateToken": "重置 token",
+    "remove": "移除",
+    "removeConfirm": "移除 {name}？其 {n} 条私人记忆会被永久删除。与团队共享的记忆会保留。",
+    "defaultShareLabel": "记录：",
+    "suspend": "暂停",
+    "restore": "恢复",
+    "rotateConfirm": "为 {name} 签发新的登录 token？新 token 使用后，当前 token 将失效。",
+    "suspendConfirm": "暂停 {name}？其访问权限会立即失效。",
+    "addTitle": "添加成员",
+    "namePlaceholder": "姓名",
+    "emailPlaceholder": "邮箱（可选）",
+    "addAction": "添加成员",
+    "adding": "正在添加…",
+    "needName": "请先填写成员姓名。",
+    "duplicateEmail": "该邮箱已属于某个成员。",
+    "actionFailed": "操作未成功，请重试。",
+    "tokenTitle": "一次性登录 token",
+    "tokenReady": "你的一次性 token 已生成，请立即复制。",
+    "tokenFor": "给 {name}",
+    "tokenWarning": "请立即复制。之后不会再显示。",
+    "copy": "复制",
+    "copied": "已复制",
+    "done": "完成",
+    "orgDefaultLabel": "新记录默认进入",
+    "defaultShareTitle": "当该成员没有指定时，新记录默认进入哪里",
+    "sharePersonal": "个人（私密）",
+    "shareCompany": "公司（共享）",
+    "shareInherit": "组织默认",
+    "sharedToast": "已分享给团队",
+    "unsharedToast": "已改回个人",
+    "undo": "撤销",
+    "profileTitle": "你的显示名称",
+    "profileSave": "保存姓名",
+    "profileSaved": "姓名已更新",
+    "rotateTitle": "重置该成员的 token？",
+    "suspendTitle": "暂停该成员？",
+    "removeTitle": "移除该成员？",
+    "restoredToast": "访问权限已恢复",
+    "rotating": "正在重置…",
+    "suspending": "正在暂停…",
+    "removing": "正在移除…",
+    "myDefaultLabel": "新记录：",
+    "myDefaultSaved": "记录默认值已更新",
+    "insightsLabel": "每周团队洞察",
+    "insightsOff": "关闭",
+    "insightsOn": "开启",
+    "insightsHint": "开启后，每周一次，大脑会寻找共享记忆之间的关联，并把发现放入每个人的待查看队列。",
+    "modeTitle": "团队模式",
+    "modeLabel": "共享团队层",
+    "modeHint": "开启后会增加一个团队所有人都能读取的共享层。你的个人记忆保持私密。",
+    "modeLocked": "这个团队有 {n} 个人，因此共享层保持开启。移除除你之外的所有人后才能关闭。",
+    "modeOnSaved": "团队模式已开启，共享层已生效。",
+    "modeOffSaved": "团队模式已关闭，这个 Second Brain 又变回个人使用。",
+    "orgDefaultTitle": "组织默认值；有个人覆盖设置的成员会忽略它"
+  },
+  "invite": {
+    "copy": "复制邀请消息",
+    "copied": "邀请已复制",
+    "email": "邮件邀请",
+    "subject": "你的 Second Brain 团队邀请",
+    "body": "你好 {name}，\n\n你已被加入我们的共享 Second Brain：整个团队可以搜索同一组记忆。\n\n1. 打开 {url}\n2. 粘贴你的团队登录 token：\n{token}\n3. 点击连接。\n\n除非你主动分享给团队，否则你记录的内容会保持私密。请妥善保存。如果以后在另一台电脑上设置，还会用到它。如果它失效，请让管理员重新签发。"
+  },
+  "brief": {
+    "eyebrow": "你的大脑，最近",
+    "lastDays": "最近 {n} 天",
+    "whereFrom": "来自哪里",
+    "activityTitle": {
+      "one": "{date}：{n} 条记忆",
+      "other": "{date}：{n} 条记忆"
+    },
+    "attentionUnindexed": "{n} 条无法搜索",
+    "attentionStale": "{n} 条可能已过时",
+    "attentionDue": "{n} 条到期",
+    "patternNoticed": "发现洞察",
+    "confirm": "确认",
+    "dismiss": "忽略",
+    "confirmed": "已确认。搜索现在能找到它。",
+    "dismissed": "已忽略",
+    "failedRetry": "失败。重试",
+    "worthRereading": "值得重读",
+    "fromDate": "· 来自 {date}",
+    "shapeSuffix": " · {shape}",
+    "moreInsights": {
+      "one": "还有 {n} 条洞察等待查看 →",
+      "other": "还有 {n} 条洞察等待查看 →"
+    },
+    "moreInsightsGeneric": "还有更多洞察等待查看 →"
+  },
+  "validity": {
+    "trueFromUntil": "从 {from} 到 {until} 为真",
+    "trueSince": "自 {from} 起为真",
+    "replacedBy": "被取代：{preview}",
+    "ended": "自 {until} 起不再为真",
+    "retractedSource": "基于一条后来被标记为错误的记忆",
+    "chipReplaced": "已被取代",
+    "chipEnded": "不再为真",
+    "chipCheck": "需要核实",
+    "restoredToast": "已标记为错误。“{preview}”重新成为当前版本。",
+    "restoredToastMany": "已标记为错误。{n} 条较早的记忆重新成为当前版本。",
+    "flaggedToast": {
+      "one": "基于它的 {n} 条记忆现在需要核实。",
+      "other": "基于它的 {n} 条记忆现在需要核实。"
+    },
+    "historyReplaced": "被 {preview} 取代（有效期至 {until}）",
+    "historyCurrentAgain": "重新成为当前版本：{preview} 被标记为错误",
+    "historyCurrentAgainDeleted": "重新成为当前版本：取代它的记忆已被忘记",
+    "historyReplacedAgain": "再次被 {preview} 取代",
+    "historyEndSet": "结束日期设为 {until}",
+    "historyEndMoved": "结束日期改为 {until}，以与 {preview} 一致",
+    "evSuperseded": "被更新的记忆取代",
+    "evChanged": "日期已更新",
+    "evFlagged": "已标记待核实"
+  },
+  "stale": {
+    "title": "可能已过时",
+    "intro": "这些内容在你写下时为真，但带有会随时间老化的声明。更新以确认、追加内容、保持为仍然有效，或忘记它。编辑、追加或保持都会清除标记，因为记忆刚刚被确认。",
+    "empty": "没有看起来过时的内容。",
+    "loadFailed": "无法加载可能过时的内容。",
+    "lastConfirmed": "上次确认于 {date}",
+    "reasonAge": {
+      "one": "已 {n} 天未确认",
+      "other": "已 {n} 天未确认"
+    },
+    "reasonDate": "日期已过",
+    "reasonRetracted": "基于一条后来被标记为错误的记忆",
+    "keep": "保持",
+    "keepFailed": "无法保留这条记忆：{message}",
+    "more": "还有 {n} 条"
+  },
+  "ledger": {
+    "title": "决策日志",
+    "sourceAll": "全部",
+    "sourceStated": "明确说出",
+    "sourceInferred": "估计",
+    "stateOpen": "待回顾",
+    "stateResolved": "已回顾",
+    "legendStated": "你说过",
+    "legendHit": "应验",
+    "notEnoughYet": "还太少（{n}）",
+    "tipStated": "你说过 {pct}%",
+    "tipHit": "{pct}% 的情况下应验",
+    "tipN": {
+      "one": "{n} 个决策（{stated} 个明确，{inferred} 个估计）",
+      "other": "{n} 个决策（{stated} 个明确，{inferred} 个估计）"
+    },
+    "openLog": "打开日志",
+    "empty": "还没有决策。告诉 AI 你做过什么选择、有多大把握，它就可以记录在这里。",
+    "emptyOpen": "没有等待回顾的决策。",
+    "loadFailed": "无法加载决策日志。",
+    "tryAgain": "重试",
+    "reviewAround": "回顾大约 {date} 的决策",
+    "outcomeRight": "判断正确",
+    "outcomeWrong": "判断错误",
+    "outcomeMixed": "好坏参半",
+    "confidenceStated": "{pct}% · 明确",
+    "confidenceInferred": "{pct}% · 估计",
+    "noConfidence": "未给出百分比",
+    "editedSince": "记录后被编辑过",
+    "tableColBucket": "把握程度",
+    "tableColN": "决策数",
+    "tableColStated": "你说过",
+    "tableColHit": "应验",
+    "tableColSplit": "明确 / 估计",
+    "tableCaption": "按把握程度对比你说过的和实际应验的比例",
+    "caption": "准确度分数：{brier}。越低越好：0 为完美，总是说 50% 会得 0.25。",
+    "chartScopeNote": "图表显示所有已回顾的决策，包括“待回顾”和“已回顾”两个标签页。",
+    "lineRate": "到目前为止，当你大约有 {stated}% 把握时，实际正确率为 {hit}%，基于 {n} 个决策。",
+    "lineInLine": "到目前为止，你的把握程度与实际结果大致相符，基于 {n} 个决策。",
+    "lineNoRange": "当有 5 个决策的把握程度相近时，你就能看到自己的正确率。目前有 {n} 个。",
+    "lineEstimated": {
+      "one": "其中 {k} 个的把握程度是根据你的措辞估计的。",
+      "other": "其中 {k} 个的把握程度是根据你的措辞估计的。"
+    },
+    "topicOver": "在“{topic}”上，到目前为止你的正确率低于预期，基于 {n} 个决策。",
+    "topicUnder": "在“{topic}”上，到目前为止你的正确率高于预期，基于 {n} 个决策。",
+    "lineNotReady": "在 {needed} 个已回顾决策之后，你就能看到把握程度与实际结果的对比。目前有 {n} 个。",
+    "sourceLabel": "把握程度来源",
+    "stateLabel": "决策状态"
+  },
+  "standing": {
+    "badge": "常驻",
+    "badgeTitle": "当问题与它高度匹配时，会展示给你的 AI 工具。",
+    "filterLabel": "常驻指令",
+    "filterEmpty": "还没有常驻指令。让 AI 在某个话题出现时提醒你。",
+    "filterLoadFailed": "无法加载常驻指令。",
+    "tryAgain": "重试",
+    "stateActive": "使用中",
+    "stateOverLimit": "未使用：最多只能有 {max} 条生效",
+    "stateNotIndexed": "尚未使用：仍在建立索引",
+    "stateHeld": "已暂扣",
+    "statePendingRefresh": "尚未使用：更新中",
+    "sheetLine": "常驻指令 · 相关话题出现时会浮现",
+    "stop": "停止",
+    "stopped": "已停止。记忆会保留。",
+    "stopFailed": "无法停止：{message}",
+    "recallCardTitle": "常驻指令",
+    "recallCardTitleBy": "常驻指令（由 {name} 设置于 {date}）",
+    "recallOpen": "打开",
+    "recallStop": "停止",
+    "notStanding": "不再是常驻指令"
+  },
+  "loops": {
+    "title": "未闭环事项",
+    "empty": "没有未闭环事项。",
+    "loadFailed": "无法加载未闭环事项。",
+    "done": "完成",
+    "notTask": "不是任务",
+    "doneFailed": "无法标记完成：{message}",
+    "notTaskFailed": "无法更新：{message}",
+    "more": "还有 {n} 条",
+    "seeAll": "查看全部",
+    "youOwe": "你欠别人",
+    "owedToYou": "别人欠你",
+    "received": "已收到",
+    "receivedFailed": "无法标记为已收到：{message}",
+    "doneToast": "已标记完成",
+    "notTaskToast": "不再是承诺",
+    "receivedToast": "已标记收到",
+    "fromName": "来自 {name}",
+    "dueDate": "到期 {date}",
+    "wasDueDate": "原定 {date}",
+    "tryAgain": "重试",
+    "directionLabel": "事项方向"
+  },
+  "due": {
+    "title": "到期",
+    "reviewCue": "回顾",
+    "empty": "没有到期事项。",
+    "loadFailed": "无法加载到期事项。",
+    "due": "到期 {date}",
+    "done": "完成",
+    "notCommitment": "不是承诺",
+    "snoozeTomorrow": "明天",
+    "snoozeNextWeek": "下周",
+    "doneFailed": "无法标记完成：{message}",
+    "clearFailed": "无法更新：{message}",
+    "snoozeFailed": "无法推迟：{message}",
+    "reviewLabel": "回顾：{label}",
+    "right": "判断正确",
+    "wrong": "判断错误",
+    "mixed": "好坏参半",
+    "cantTellYet": "还太早，无法判断",
+    "addNote": "添加备注",
+    "notePlaceholder": "添加细节（可选）",
+    "outcomeLabel": "结果如何？",
+    "outcomeFailed": "无法记录：{message}",
+    "outcomeToastRight": "已记录为正确判断",
+    "outcomeToastWrong": "已记录为错误判断",
+    "outcomeToastMixed": "已记录为好坏参半",
+    "outcomeToastLater": "好的。大约 {date} 再回顾",
+    "outcomeToastNoMore": "好的。这条不再回顾",
+    "undo": "撤销",
+    "undoFailed": "无法撤销：{message}",
+    "owedToYou": "别人欠你"
+  },
+  "notifications": {
+    "title": "通知",
+    "enable": "启用通知",
+    "disable": "关闭通知",
+    "enabled": "此设备的通知已开启。",
+    "disabledHint": "有事项到期时，在此设备上收到通知。",
+    "contentFree": "在通知中隐藏记忆内容",
+    "unsupported": "此浏览器不支持推送通知。",
+    "installToEnable": "安装应用以启用通知",
+    "installHint": "通知需要先把 Second Brain 安装到主屏幕。",
+    "permissionDenied": "此站点的通知已被阻止。请在浏览器设置中允许。",
+    "enableFailed": "无法启用通知：{message}",
+    "disableFailed": "无法关闭通知：{message}"
+  },
+  "installGuide": {
+    "title": "安装 Second Brain",
+    "why": "把 Second Brain 添加到主屏幕后，提醒就能推送到这台手机。",
+    "installButton": "安装",
+    "stepShareIcon": "点按分享图标",
+    "stepAddToHomeScreen": "然后点按“添加到主屏幕”",
+    "stepMenu": "打开菜单",
+    "stepInstallAndroid": "然后点按“安装”或“添加到主屏幕”",
+    "stepGeneric": "打开浏览器菜单，寻找“添加到主屏幕”或“安装应用”。",
+    "thenOpen": "然后从主屏幕打开它，并开启通知。",
+    "nudgeText": "安装 Second Brain，在这台手机上接收提醒。",
+    "nudgeAction": "了解方法",
+    "dismissAria": "关闭"
+  },
+  "patterns": {
+    "title": "发现的洞察",
+    "intro": "你的大脑通过连接相隔数月写下的两条记忆，得出了这些洞察。确认一条，它就会成为可信、可回忆的事实；忽略则丢弃。在你确认之前，这里的内容都不会被搜索到。",
+    "selectAll": "全选",
+    "nSelected": "已选 {n} 条",
+    "confirmN": "确认 {n} 条",
+    "dismissN": "忽略 {n} 条",
+    "loadFailed": "无法加载洞察。",
+    "emptyIntro": "没有等待你处理的内容。",
+    "emptyBody": "大脑得出的每条洞察都已处理。",
+    "noticedWhen": "发现于 {date}",
+    "sourceGone": "这条记忆已不在你的大脑中。",
+    "more": "还有 {n} 条 ›",
+    "failed": "失败",
+    "upkeepNote": {
+      "one": "{n} 条洞察等待决定。确认前不会进入回忆。",
+      "other": "{n} 条洞察等待决定。确认前不会进入回忆。"
+    },
+    "reviewOne": "查看 →",
+    "reviewAll": "查看全部 →",
+    "shapes": {
+      "contradiction": "矛盾",
+      "throughline": "主线",
+      "connection": "关联"
+    }
+  },
+  "download": {
+    "mac": "下载 Mac 版",
+    "windows": "下载 Windows 版",
+    "generic": "下载应用",
+    "withTag": "{label}（{tag}）"
+  },
+  "common": {
+    "justNow": "刚刚",
+    "minutesAgo": "{n} 分钟前",
+    "hoursAgo": "{n} 小时前",
+    "daysAgo": "{n} 天前",
+    "weeksAgo": "{n} 周前",
+    "monthsAgo": "{n} 个月前",
+    "yearsAgo": "{n} 年前",
+    "sourceManual": "手动",
+    "sourceCli": "CLI",
+    "sourceEmail": "邮件",
+    "sourceChat": "聊天",
+    "sourceBrowser": "浏览器",
+    "sourceDashboard": "仪表盘",
+    "sourcePhone": "手机",
+    "sourceVoice": "语音",
+    "sourceImport": "导入",
+    "sourceSystem": "系统",
+    "sourceClaudeCode": "Claude Code 会话",
+    "sourceCodexSession": "Codex 会话",
+    "sourceCursorSession": "Cursor 会话",
+    "invalidResponse": "响应无效"
+  },
+  "danger": {
+    "removeLinkTitle": "移除这个关联？",
+    "removeLinkAction": "移除关联",
+    "disconnectTitle": "断开这个集成？",
+    "confirmMoveTitle": "移动这些记忆？"
+  },
+  "coach": {
+    "dismiss": "知道了",
+    "dismissAria": "关闭此提示",
+    "sharedTitle": "共享意味着整个团队可见",
+    "sharedBody": "共享记忆可以被这个团队的每个人找到。个人记忆永远只属于你。你可以为每条记忆单独选择，也可以设置默认值。",
+    "autoTitle": "“自动”是什么意思",
+    "autoBody": "自动表示你还没有为这条记忆选择层。上面一行会说明它落在哪里，以及由谁的设置决定。你可以在团队页面的“你的新记录”中修改自己的设置。",
+    "lockTitle": "只有作者可以修改共享记忆",
+    "lockBody": "记忆一旦共享，只有分享它的人或管理员可以编辑或忘记它。其他人可以阅读并链接到它。"
+  },
+  "activity": {
+    "title": "最近动态",
+    "intro": "谁改了什么，最新的在前。这是保留的记录，因此这里的内容不能编辑。",
+    "loading": "加载中…",
+    "empty": "这个团队还没有任何动态。",
+    "loadFailed": "无法加载动态日志。",
+    "more": "显示更多",
+    "filterAll": "全部",
+    "filterShared": "共享",
+    "filterInsights": "洞察",
+    "filterMembers": "成员",
+    "unknownActor": "已移除的账户",
+    "memoryGone": "记忆已不可读",
+    "evMemberCreated": "添加了成员",
+    "evMemberRemoved": "移除了成员",
+    "evMemberSuspended": "暂停了成员",
+    "evMemberUnsuspended": "恢复了成员",
+    "evMemberTokenRotated": "签发了新的登录 token",
+    "evMemberDefaultShareSet": "更改了新记录的默认落点",
+    "evMemberProfileUpdated": "编辑了个人资料",
+    "evTeamRenamed": "重命名了团队",
+    "evIntegrationConnected": "连接了一个集成",
+    "evIntegrationDisconnected": "断开了一个集成",
+    "evIntegrationLayerChanged": "更改了集成记忆的落点",
+    "evIntegrationMemoriesMoved": "移动了集成已同步的记忆",
+    "evShared": "把一条记忆分享给团队",
+    "evUnshared": "把一条记忆改回个人",
+    "evInsightConfirmed": "确认了一条洞察",
+    "evInsightDismissed": "忽略了一条洞察",
+    "exportCsv": "导出 CSV",
+    "exportFailed": "无法导出动态日志。",
+    "filterLabel": "动态筛选"
+  },
+  "bulk": {
+    "select": "选择",
+    "exit": "完成",
+    "selectAll": "全选",
+    "clear": "清除",
+    "count": {
+      "one": "已选 {n} 条",
+      "other": "已选 {n} 条"
+    },
+    "shareAction": "分享给团队",
+    "privateAction": "设为私密",
+    "confirmShareTitle": {
+      "one": "把这条记忆分享给团队？",
+      "other": "把这 {n} 条记忆分享给团队？"
+    },
+    "confirmShareBody": "这个团队的每个人都能找到它们。之后你可以逐条改回个人。",
+    "confirmPrivateTitle": {
+      "one": "把这条记忆改回个人？",
+      "other": "把这 {n} 条记忆改回个人？"
+    },
+    "confirmPrivateBody": "它们会回到你的个人层。由别人编写的内容会被拒绝并保持共享。",
+    "working": "正在移动 {done}/{total}…",
+    "resultMoved": {
+      "one": "已移动 {n} 条",
+      "other": "已移动 {n} 条"
+    },
+    "resultRefused": {
+      "one": "{n} 条被拒绝，仍保持选中",
+      "other": "{n} 条被拒绝，仍保持选中"
+    },
+    "resultNone": "没有移动任何内容"
+  }
+}
+
+const I18N_CATALOGS = { en: I18N_EN, it: I18N_IT, zh: I18N_ZH }
 
 let currentLocale = 'en'
 
@@ -2767,7 +4148,9 @@ function getLocale() {
 }
 
 function localeTag() {
-  return currentLocale === 'it' ? 'it-IT' : 'en-US'
+  if (currentLocale === 'it') return 'it-IT'
+  if (currentLocale === 'zh') return 'zh-CN'
+  return 'en-US'
 }
 
 /**
@@ -2810,7 +4193,7 @@ function formatNumberUI(n) {
 function readStoredLocale() {
   try {
     const stored = localStorage.getItem(SB_LOCALE_KEY)
-    if (stored === 'en' || stored === 'it') return stored
+    if (stored === 'en' || stored === 'it' || stored === 'zh') return stored
   } catch (_) {
     /* private mode */
   }
@@ -2818,26 +4201,27 @@ function readStoredLocale() {
     ? navigator.language
     : ''
   ).toLowerCase()
+  if (nav.startsWith('zh')) return 'zh'
   if (nav.startsWith('it')) return 'it'
   return 'en'
 }
 
 function initI18n(forceLocale) {
   currentLocale =
-    forceLocale === 'en' || forceLocale === 'it' ? forceLocale : readStoredLocale()
+    forceLocale === 'en' || forceLocale === 'it' || forceLocale === 'zh' ? forceLocale : readStoredLocale()
   try {
     localStorage.setItem(SB_LOCALE_KEY, currentLocale)
   } catch (_) {
     /* ignore */
   }
   if (typeof document !== 'undefined' && document.documentElement) {
-    document.documentElement.lang = currentLocale
+    document.documentElement.lang = currentLocale === 'zh' ? 'zh-CN' : currentLocale
   }
   return currentLocale
 }
 
 function setLocale(loc) {
-  if (loc !== 'en' && loc !== 'it') return
+  if (loc !== 'en' && loc !== 'it' && loc !== 'zh') return
   try {
     localStorage.setItem(SB_LOCALE_KEY, loc)
   } catch (_) {
@@ -2880,4 +4264,26 @@ function applyI18nDom(root) {
       el.textContent = t(key)
     }
   })
+}
+
+// CommonJS export for the catalog parity test. A browser loads this file as a
+// classic script, where `module` is undefined; the guard keeps that path inert.
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    I18N_EN,
+    I18N_IT,
+    I18N_ZH,
+    I18N_CATALOGS,
+    t,
+    tPlural,
+    initI18n,
+    setLocale,
+    getLocale,
+    localeTag,
+    applyLocale,
+    applyI18nDom,
+    formatDateUI,
+    formatDateUTC,
+    formatNumberUI,
+  };
 }

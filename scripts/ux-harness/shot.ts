@@ -2,7 +2,7 @@
  * UX-I: capture one named screen or state on demand, for any lane to use for before/after shots.
  *
  * Usage: node scripts/ux-shot.mjs --name=<slug> --caption="<one line>" [--path=/] [--url=http://localhost:8788]
- *        [--brain=default] [--viewport=desktop|mobile] [--locale=en|it] [--theme=light|dark] [--run=<runId>]
+ *        [--brain=default] [--viewport=desktop|mobile] [--locale=en|it|zh] [--theme=light|dark] [--run=<runId>]
  *        [--wait=<selector>] [--script=<page.evaluate JS, e.g. to open a sheet before the shot>]
  *
  * With --url, attaches to an already-running `npm run dev:local` (or another UX-I server) instead
@@ -22,7 +22,7 @@ async function main() {
   const name = arg("name");
   const caption = arg("caption");
   if (!name || !caption) {
-    console.error('usage: node scripts/ux-shot.mjs --name=<slug> --caption="<one line>" [--path=/] [--url=...] [--brain=default] [--viewport=desktop|mobile] [--locale=en|it] [--theme=light|dark] [--run=<runId>]');
+    console.error('usage: node scripts/ux-shot.mjs --name=<slug> --caption="<one line>" [--path=/] [--url=...] [--brain=default] [--viewport=desktop|mobile] [--locale=en|it|zh] [--theme=light|dark] [--run=<runId>]');
     process.exit(2);
   }
   const path = arg("path", "/")!;

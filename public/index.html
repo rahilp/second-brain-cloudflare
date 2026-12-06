@@ -64,7 +64,7 @@
         <!-- Two destinations, not four. Recall and Remember were verbs and the
              home input does both; Recent and Graph were two projections of one
              corpus, so they are one place with a view toggle. -->
-        <nav class="sb-nav" aria-label="Screens">
+        <nav class="sb-nav" aria-label="Screens" data-i18n="nav.screens" data-i18n-attr="aria-label">
           <button class="sb-tab active" id="sb-tab-home" onclick="switchTab('home')"><i class="ti ti-home"></i><span data-i18n="nav.home">Home</span></button>
           <button class="sb-tab" id="sb-tab-memories" onclick="switchTab('memories')"><i class="ti ti-stack-2"></i><span data-i18n="nav.memories">Memories</span></button>
           <button class="sb-tab" id="sb-tab-projects" onclick="switchTab('projects')"><i class="ti ti-folders"></i><span data-i18n="nav.projects">Projects</span></button>
@@ -109,7 +109,7 @@
                   </h1>
                   <p class="home-sub num" id="home-sub"></p>
                 </div>
-                <section class="composer" aria-label="Ask, or tell me something to remember">
+                <section class="composer" aria-label="Ask, or tell me something to remember" data-i18n="home.placeholder" data-i18n-attr="aria-label">
                   <textarea
                     class="home-field"
                     id="home-field"
@@ -125,7 +125,7 @@
                        Auto defers to the member's configured default. -->
                   <span id="home-layer-wrap" style="display: none">
                     <span class="team-select-wrap">
-                      <select class="team-select" id="home-layer" onchange="onHomeLayerChange(this.value)" title="Default uses your team's configured policy; Personal and Shared pin it for this memory">
+                      <select class="team-select" id="home-layer" onchange="onHomeLayerChange(this.value)" title="Default uses your team's configured policy; Personal and Shared pin it for this memory" data-i18n="home.layerTitle" data-i18n-attr="title">
                         <option value="" data-i18n="home.layerAuto">Default</option>
                         <option value="personal" data-i18n="home.layerPersonal">Personal</option>
                         <option value="company" data-i18n="home.layerShared">Shared</option>
@@ -156,7 +156,7 @@
                      Repeated below the bar for widths where the inline hint
                      above hides. -->
                 <p class="home-hint-mobile" data-i18n="home.hintHtml" data-i18n-html>Add <span class="hashtag">#tags</span> anywhere to file it</p>
-                <div class="quick" role="group" aria-label="Quick questions">
+                <div class="quick" role="group" aria-label="Quick questions" data-i18n="home.quickQuestions" data-i18n-attr="aria-label">
                   <span class="quick-label" data-i18n="home.topicsLabel">Ask about</span>
                   <div class="home-topics" id="home-topics"></div>
                   <span class="quick-sep" aria-hidden="true"></span>
@@ -173,7 +173,7 @@
               </div>
               <!-- Stat tiles and the board panels, both rendered by board.js
                    from data the brief and small rollup endpoints return. -->
-              <section class="tiles" id="board-tiles" hidden aria-label="Brain at a glance"></section>
+              <section class="tiles" id="board-tiles" hidden aria-label="Brain at a glance" data-i18n="board.glanceLabel" data-i18n-attr="aria-label"></section>
               <div class="board" id="board"></div>
               <div class="brief" id="brief" style="display: none"></div>
               <!-- Answers append after this point. Home and the brief above
@@ -208,7 +208,7 @@
                   oninput="autoResize(this)"
                 ></textarea>
                 <span id="recall-layer-wrap" style="display: none">
-                  <span class="team-select-wrap"><select class="team-select" id="recall-layer" onchange="onRecallLayerChange(this.value)" title="Search everywhere, or just one layer">
+                  <span class="team-select-wrap"><select class="team-select" id="recall-layer" onchange="onRecallLayerChange(this.value)" title="Search everywhere, or just one layer" data-i18n="recall.layerTitle" data-i18n-attr="title">
                     <option value="" data-i18n="memories.allLayers">All layers</option>
                     <option value="personal" data-i18n="memories.personalLayer">Personal</option>
                     <option value="company" data-i18n="memories.sharedLayer">Shared</option>
@@ -549,7 +549,7 @@
                   <div class="team-open-row">
                     <i class="ti ti-eye"></i>
                     <span data-i18n="team.orgDefaultLabel">New captures default to</span>
-                    <span class="team-select-wrap"><select class="team-select" id="team-org-default" onchange="setTeamOrgDefault(this.value)" title="Org-wide default; members with their own override ignore this">
+                    <span class="team-select-wrap"><select class="team-select" id="team-org-default" onchange="setTeamOrgDefault(this.value)" title="Org-wide default; members with their own override ignore this" data-i18n="team.orgDefaultTitle" data-i18n-attr="title">
                       <option value="personal" data-i18n="team.sharePersonal">Personal (private)</option>
                       <option value="company" data-i18n="team.shareCompany">Company (shared)</option>
                     </select><i class="ti ti-chevron-down"></i></span>
@@ -605,7 +605,7 @@
                 <section id="team-activity" class="panel team-panel" style="display: none">
                   <h2 data-i18n="activity.title">Recent activity</h2>
                   <p class="digest-note" data-i18n="activity.intro">Who changed what, newest first. Kept as a record — nothing here can be edited.</p>
-                  <div class="activity-filters" role="radiogroup" aria-label="Activity filter">
+                  <div class="activity-filters" role="radiogroup" aria-label="Activity filter" data-i18n="activity.filterLabel" data-i18n-attr="aria-label">
                     <button class="btn btn-secondary btn-sm active" type="button" role="radio" aria-checked="true" onclick="setActivityFilter('all', this)" data-i18n="activity.filterAll">All</button>
                     <button class="btn btn-secondary btn-sm" type="button" role="radio" aria-checked="false" onclick="setActivityFilter('shared', this)" data-i18n="activity.filterShared">Shared</button>
                     <button class="btn btn-secondary btn-sm" type="button" role="radio" aria-checked="false" onclick="setActivityFilter('insights', this)" data-i18n="activity.filterInsights">Insights</button>
@@ -720,7 +720,7 @@
           </div>
           <div class="view-status" id="view-status-block">
             <div class="view-status-title" data-i18n="status.label">Status</div>
-            <div id="view-status" class="status-control" role="radiogroup" aria-label="Status">
+            <div id="view-status" class="status-control" role="radiogroup" aria-label="Status" data-i18n="status.label" data-i18n-attr="aria-label">
               <button type="button" class="status-option" data-status="canonical" role="radio" aria-checked="false" data-i18n="status.trusted">Trusted</button>
               <button type="button" class="status-option" data-status="draft" role="radio" aria-checked="false" data-i18n="status.unconfirmed">Unconfirmed</button>
               <button type="button" class="status-option" data-status="deprecated" role="radio" aria-checked="false" data-i18n="status.wrong">Wrong</button>
@@ -820,6 +820,7 @@
             <div class="theme-toggle" id="locale-toggle">
               <button data-locale-val="en" onclick="setLocale('en')" title="English" data-i18n="menu.localeEn" data-i18n-attr="title"><span data-i18n="menu.localeEn">English</span></button>
               <button data-locale-val="it" onclick="setLocale('it')" title="Italian" data-i18n="menu.localeIt" data-i18n-attr="title"><span data-i18n="menu.localeIt">Italian</span></button>
+              <button data-locale-val="zh" onclick="setLocale('zh')" title="中文" data-i18n="menu.localeZh" data-i18n-attr="title"><span data-i18n="menu.localeZh">中文</span></button>
             </div>
           </div>
           <div class="theme-row">
@@ -947,7 +948,7 @@
         </div>
         <!-- T7-E: "You owe" (outbound) / "Owed to you" (inbound), paging
              GET /loops?direction=out|in (Design 7.1). -->
-        <div class="loops-tabs" role="tablist" aria-label="Loops direction">
+        <div class="loops-tabs" role="tablist" aria-label="Loops direction" data-i18n="loops.directionLabel" data-i18n-attr="aria-label">
           <button type="button" class="loops-tab active" id="loops-tab-out" role="tab" aria-selected="true" onclick="setLoopsDirection('out')" data-i18n="loops.youOwe">You owe</button>
           <button type="button" class="loops-tab" id="loops-tab-in" role="tab" aria-selected="false" onclick="setLoopsDirection('in')" data-i18n="loops.owedToYou">Owed to you</button>
         </div>
@@ -977,12 +978,12 @@
           <h2 style="margin-bottom: 0" data-i18n="ledger.title">Decision log</h2>
           <button class="btn-close-icon" onclick="closeLedgerSheet()"><i class="ti ti-x"></i></button>
         </div>
-        <div class="loops-tabs" role="tablist" aria-label="Confidence source">
+        <div class="loops-tabs" role="tablist" aria-label="Confidence source" data-i18n="ledger.sourceLabel" data-i18n-attr="aria-label">
           <button type="button" class="loops-tab active" id="ledger-source-all" role="tab" aria-selected="true" onclick="setLedgerSource('all')" data-i18n="ledger.sourceAll">All</button>
           <button type="button" class="loops-tab" id="ledger-source-stated" role="tab" aria-selected="false" onclick="setLedgerSource('stated')" data-i18n="ledger.sourceStated">Stated</button>
           <button type="button" class="loops-tab" id="ledger-source-inferred" role="tab" aria-selected="false" onclick="setLedgerSource('inferred')" data-i18n="ledger.sourceInferred">Inferred</button>
         </div>
-        <div class="loops-tabs" role="tablist" aria-label="Decision state">
+        <div class="loops-tabs" role="tablist" aria-label="Decision state" data-i18n="ledger.stateLabel" data-i18n-attr="aria-label">
           <button type="button" class="loops-tab active" id="ledger-state-open" role="tab" aria-selected="true" onclick="setLedgerState('open')" data-i18n="ledger.stateOpen">Open</button>
           <button type="button" class="loops-tab" id="ledger-state-resolved" role="tab" aria-selected="false" onclick="setLedgerState('resolved')" data-i18n="ledger.stateResolved">Resolved</button>
         </div>

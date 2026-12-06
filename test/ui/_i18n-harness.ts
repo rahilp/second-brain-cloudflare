@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 
-export function installI18n(ctx: any, locale: "en" | "it" = "en") {
+export function installI18n(ctx: any, locale: "en" | "it" | "zh" = "en") {
   if (!ctx.localStorage) {
     const m = new Map<string, string>();
     ctx.localStorage = {

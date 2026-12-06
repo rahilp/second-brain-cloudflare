@@ -34,7 +34,7 @@ export const VIEWPORTS: Record<Viewport, { width: number; height: number }> = {
   mobile: { width: 390, height: 844 },
 };
 
-export type Locale = "en" | "it";
+export type Locale = "en" | "it" | "zh";
 export type Theme = "light" | "dark";
 
 export interface Session {

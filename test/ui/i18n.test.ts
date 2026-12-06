@@ -8,7 +8,7 @@ import { describe, it, expect } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 
-function loadI18n(locale?: "en" | "it") {
+function loadI18n(locale?: "en" | "it" | "zh") {
   const store = new Map<string, string>();
   const els: any[] = [];
   const makeEl = (attrs: Record<string, string> = {}) => {
@@ -450,6 +450,9 @@ describe("dashboard i18n", () => {
   const IDENTICAL_BY_DESIGN = [
     // PROPER NOUN
     "auth.brand",
+    // PROPER NOUN — the language's own name, shown beside English/Italian so a
+    // Chinese speaker recognizes it without reading the current locale.
+    "menu.localeZh",
     // ACCEPTED ITALIAN LOANWORD — used unchanged in everyday Italian, not a
     // proper noun.
     "nav.team",
