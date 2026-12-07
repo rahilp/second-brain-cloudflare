@@ -197,6 +197,41 @@ describe("readConfig", () => {
       else process.env.OPENCODE_CONFIG_DIR = previous;
     }
   });
+
+  it("warns on a malformed config file and falls back to defaults", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sb-opencode-config-"));
+    const file = join(dir, "second-brain.jsonc");
+    writeFileSync(file, '{ "recall": false, oops }');
+    const previous = process.env.OPENCODE_CONFIG_DIR;
+    process.env.OPENCODE_CONFIG_DIR = dir;
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const cfg = readConfig({}, undefined as any, {} as any);
+      expect(cfg.recall).toBe(true); // the file's false must not apply
+      expect(error).toHaveBeenCalledWith(expect.stringContaining(file));
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("using defaults"));
+    } finally {
+      error.mockRestore();
+      if (previous === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+      else process.env.OPENCODE_CONFIG_DIR = previous;
+    }
+  });
+
+  it("stays quiet when there is no config file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sb-opencode-config-"));
+    const previous = process.env.OPENCODE_CONFIG_DIR;
+    process.env.OPENCODE_CONFIG_DIR = dir;
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const cfg = readConfig({}, undefined as any, {} as any);
+      expect(cfg.recall).toBe(true);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      if (previous === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+      else process.env.OPENCODE_CONFIG_DIR = previous;
+    }
+  });
 });
 
 describe("parseJsonc", () => {

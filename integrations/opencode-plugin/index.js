@@ -274,12 +274,17 @@ function configDir() {
 
 function readConfigFile() {
   for (const name of ["second-brain.jsonc", "second-brain.json"]) {
+    const file = join(configDir(), name);
     try {
-      return JSON.parse(
-        parseJsonc(readFileSync(join(configDir(), name), "utf8")),
-      );
+      return JSON.parse(parseJsonc(readFileSync(file, "utf8")));
     } catch (e) {
-      if (e && e.code !== "ENOENT") return {};
+      if (e && e.code === "ENOENT") continue;
+      // A typo must not look like an empty config: the file is ignored, so say
+      // which one and why before the defaults take over.
+      console.error(
+        `[second-brain] ignoring ${file}: ${e?.message ?? e}; using defaults`,
+      );
+      return {};
     }
   }
   return {};
