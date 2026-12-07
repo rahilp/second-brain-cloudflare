@@ -351,6 +351,37 @@ describe("the plugin", () => {
     await cleanup();
   });
 
+  it("does not report a dropped recall as injected, and retries after the cooldown", async () => {
+    const runRecall = recallOk();
+    const warn = vi.fn();
+    const log = vi.fn();
+    const fake = makeCtx();
+    const plugin = createPlugin({ runRecall, runCapture: captureOk(), warn, log });
+    const cleanup = await plugin.setup(fake.ctx);
+    await vi.waitFor(() => expect(fake.ctx.event.subscribe).toHaveBeenCalled());
+
+    // No system array: the block cannot be injected.
+    const dropped = { sessionID: "s1", messages: [], tools: {}, options: {} };
+    await fake.hooks.get("context")!(dropped);
+    expect(runRecall).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("no system array"));
+    expect(log.mock.calls.map(([message]) => message).join("\n")).not.toContain("recalled");
+
+    // Within the cooldown, a context event does not retry.
+    await fake.hooks.get("context")!(contextEvent("s1"));
+    expect(runRecall).toHaveBeenCalledTimes(1);
+
+    // After the cooldown, a well-shaped event retries and injects.
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
+    const retry = contextEvent("s1");
+    await fake.hooks.get("context")!(retry);
+    expect(runRecall).toHaveBeenCalledTimes(2);
+    expect(runRecall.mock.calls[1][0]).toMatchObject({ source: "startup" });
+    expect(retry.system).toHaveLength(1);
+    expect(log.mock.calls.map(([message]) => message).join("\n")).toContain("recalled");
+    await cleanup();
+  });
+
   it("captures the user turns after the idle period, and a prompt cancels the timer", async () => {
     const runCapture = captureOk(true);
     const { hooks, stream, cleanup } = await boot({

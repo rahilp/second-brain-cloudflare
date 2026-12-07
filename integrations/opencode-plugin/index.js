@@ -643,8 +643,17 @@ class Runtime {
     });
 
     if (result?.ok && result.text) {
-      if (Array.isArray(event.system))
-        event.system.push({ type: "text", text: result.text });
+      if (!Array.isArray(event.system)) {
+        // A host that changed the context event shape must not look like a
+        // successful injection: warn, leave the session reclaimable, and let
+        // the cooldown above pace the retry.
+        this.warn(
+          `recall not injected: context event has no system array for ${sessionID}`,
+        );
+        this.recall.set(sessionID, { status: "failed", at: this.now() });
+        return;
+      }
+      event.system.push({ type: "text", text: result.text });
       this.recall.set(sessionID, "done");
       this.recalledOnce.add(sessionID);
       this.log(`recalled ${result.text.length} chars for ${sessionID}`);
