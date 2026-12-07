@@ -511,7 +511,7 @@ async fn ensure_account_subdomain<B: Backend>(
             base.clone()
         } else {
             let mut suffix = [0u8; 2];
-            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut suffix);
+            rand::Rng::fill_bytes(&mut rand::rng(), &mut suffix);
             format!("{base}-{:02}{:02}", suffix[0] % 100, suffix[1] % 100)
         };
         match backend.register_account_subdomain(&candidate).await {

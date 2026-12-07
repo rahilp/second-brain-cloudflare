@@ -2,6 +2,13 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.0.8] - 2026-12-07
+
+**Desktop app**
+
+- The desktop app's libraries are updated, including the window, the updater, and the checks used during sign-in and for passwords. Sign-in codes, generated passwords, breach checks, and the hashes used when uploading the dashboard stay in the same format. An existing brain and a saved password keep working.
+- Building the desktop app from source needs Rust 1.94 or newer.
+
 ## [4.0.7] - 2026-11-30
 
 **Fixes**

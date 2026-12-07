@@ -65,6 +65,12 @@ pub struct AssetFile {
     pub bytes: &'static [u8],
 }
 
+/// Lowercase hex, two digits per byte. sha2 0.11's digest no longer implements
+/// `LowerHex`; this is the same encoding `{:x}` produced on sha2 0.10.
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Cloudflare's asset hash: hex(sha256(base64(contents) + extension-without-dot))
 /// truncated to 32 chars — verified against the official direct-upload example.
 pub fn asset_hash(bytes: &[u8], ext: &str) -> String {
@@ -72,7 +78,7 @@ pub fn asset_hash(bytes: &[u8], ext: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b64.as_bytes());
     hasher.update(ext.as_bytes());
-    let hex = format!("{:x}", hasher.finalize());
+    let hex = hex_lower(hasher.finalize().as_slice());
     hex[..32].to_string()
 }
 
@@ -169,8 +175,19 @@ mod tests {
     fn asset_hash_matches_cloudflare_algorithm() {
         // Independently computed with node:
         //   createHash("sha256").update(Buffer.from("hello").toString("base64") + "html")
-        //     .digest("hex").slice(0, 32)
-        assert_eq!(asset_hash(b"hello", "html"), "5deeda9d2277e0ed541bfc03adafb3cf");
+        //     .digest("hex")
+        // The full digest is pinned so a hex-encoding change cannot hide in the
+        // truncated prefix the upload API stores.
+        let b64 = base64::engine::general_purpose::STANDARD.encode(b"hello");
+        let mut hasher = Sha256::new();
+        hasher.update(b64.as_bytes());
+        hasher.update(b"html");
+        let hex = hex_lower(hasher.finalize().as_slice());
+        assert_eq!(
+            hex,
+            "5deeda9d2277e0ed541bfc03adafb3cf6c4a3a430eca3ca0f25c2ad99947c154"
+        );
+        assert_eq!(asset_hash(b"hello", "html"), &hex[..32]);
     }
 
     #[test]
