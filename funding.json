@@ -1,0 +1,62 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.0.json",
+  "version": "v1.0.0",
+  "entity": {
+    "type": "individual",
+    "role": "owner",
+    "name": "Rahil Pirani",
+    "email": "rahil@piranifam.com",
+    "description": "I've been building software since 2009 and I lead data and AI work, helping organizations get their data ready for AI. I build and maintain Second Brain on my own time because the teams I work with keep losing context between AI tools, and that problem needs open infrastructure, not another hosted silo.",
+    "webpageUrl": {
+      "url": "https://www.thesecondbrain.dev"
+    }
+  },
+  "projects": [
+    {
+      "guid": "second-brain",
+      "name": "Second Brain",
+      "description": "Second Brain is open source (MIT) memory for AI tools. Save a decision, note or piece of context once, and Claude Code, Codex, Cursor and other MCP clients that support OAuth sign-in or a custom header can recall it. It runs as a Cloudflare Worker in your own Cloudflare account, so your data stays with you rather than in a hosted service. It exposes 20 MCP tools over a /mcp endpoint, runs within Cloudflare's free tier at personal scale, and sets up in a few minutes with the desktop app or the guide at thesecondbrain.dev.",
+      "webpageUrl": {
+        "url": "https://www.thesecondbrain.dev"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/rahilp/second-brain-cloudflare"
+      },
+      "licenses": [
+        "spdx:MIT"
+      ],
+      "tags": [
+        "ai",
+        "mcp",
+        "developer-tools",
+        "knowledge-management",
+        "self-hosted",
+        "privacy",
+        "cloudflare"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "bank",
+        "type": "bank",
+        "description": "US bank transfer. Details provided directly to the funder on request."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "maintenance-2027",
+        "status": "active",
+        "name": "Maintenance and development, 2027",
+        "description": "Funds dedicated time for security fixes, keeping pace with MCP spec changes across clients, better import and export, documentation, and support for the growing number of people self-hosting it. As of December 2026 it has about 890 GitHub stars, 130 forks and 2,400 desktop installer downloads, and the project site has had more than 8,000 users since May, about 4,000 of them in the last 90 days.",
+        "amount": 25000,
+        "currency": "USD",
+        "frequency": "yearly",
+        "channels": [
+          "bank"
+        ]
+      }
+    ]
+  }
+}
