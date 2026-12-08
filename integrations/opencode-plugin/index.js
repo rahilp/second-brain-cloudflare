@@ -44,6 +44,10 @@ const CHILD_GRACE_MS = 3000;
 // The core keeps the last three user turns. Six gives the digest a little more
 // context without letting a long session serialize its whole transcript.
 const CAPTURE_MAX_TURNS = 6;
+// A long-lived OpenCode server can see many sessions. Bound the per-session
+// bookkeeping so it does not hold every transcript slice forever; a session
+// that comes back is looked up again and re-tracked.
+const MAX_TRACKED_SESSIONS = 256;
 // Distinguishes a lookup that ran out of time from a real answer (including a
 // successful "no such session"), so a timeout is never cached as metadata.
 const SESSION_LOOKUP_TIMEOUT = Symbol("session lookup timed out");
@@ -468,6 +472,7 @@ class Runtime {
     this.ctx = ctx;
     this.config = config;
     this.now = deps.now ?? (() => Date.now());
+    this.maxTrackedSessions = deps.maxSessions ?? MAX_TRACKED_SESSIONS;
     this.warn =
       deps.warn ?? ((message) => console.error(`[second-brain] ${message}`));
     this.log =
@@ -492,6 +497,7 @@ class Runtime {
     this.lastCapturedDigest = new Map();
     this.lastCapturedTurnCount = new Map();
     this.lastTurns = new Map();
+    this.sessionOrder = new Map();
     this.disposed = false;
   }
 
@@ -548,7 +554,19 @@ class Runtime {
     }
   }
 
+  touchSession(sessionID) {
+    if (!sessionID) return;
+    this.sessionOrder.delete(sessionID);
+    this.sessionOrder.set(sessionID, true);
+    while (this.sessionOrder.size > this.maxTrackedSessions) {
+      const oldest = this.sessionOrder.keys().next().value;
+      if (oldest === undefined) break;
+      this.forget(oldest);
+    }
+  }
+
   async sessionMeta(sessionID) {
+    this.touchSession(sessionID);
     if (this.meta.has(sessionID)) return this.meta.get(sessionID);
     let raw;
     try {
@@ -656,6 +674,7 @@ class Runtime {
       source,
       timeoutMs: this.config.recallTimeoutMs,
     });
+    this.touchSession(sessionID);
 
     if (result?.ok && result.text) {
       if (!Array.isArray(event.system)) {
@@ -694,6 +713,7 @@ class Runtime {
       event.sessionID,
       (this.userTurns.get(event.sessionID) ?? 0) + 1,
     );
+    this.touchSession(event.sessionID);
   }
 
   onCompaction(event) {
@@ -722,6 +742,7 @@ class Runtime {
                 ? event.data.location.directory
                 : null,
           });
+          this.touchSession(sessionID);
         }
         break;
       }
@@ -841,6 +862,7 @@ class Runtime {
       );
       if (!userTurns.length) return;
       this.log(`capture read ${userTurns.length} user turns for ${sessionID}`);
+      this.touchSession(sessionID);
       this.lastTurns.set(sessionID, userTurns);
       const digest = digestTurns(userTurns);
       if (digest === this.lastCapturedDigest.get(sessionID)) return;
@@ -852,6 +874,7 @@ class Runtime {
         userTurns,
         timeoutMs: this.config.captureTimeoutMs,
       });
+      this.touchSession(sessionID);
       if (result?.ok && result.result?.sent) {
         this.lastCapturedDigest.set(sessionID, digest);
         this.lastCapturedTurnCount.set(
@@ -901,6 +924,8 @@ class Runtime {
   }
 
   forget(sessionID) {
+    this.cancelCapture(sessionID);
+    this.sessionOrder.delete(sessionID);
     this.meta.delete(sessionID);
     this.recall.delete(sessionID);
     this.recalledOnce.delete(sessionID);

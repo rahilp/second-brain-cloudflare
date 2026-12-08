@@ -130,6 +130,7 @@ async function boot(
     runCapture?: any;
     options?: any;
     fake?: FakeCtxOptions;
+    maxSessions?: number;
   } = {},
 ) {
   const fake = makeCtx(deps.fake);
@@ -137,6 +138,7 @@ async function boot(
   const plugin = createPlugin({
     runRecall: deps.runRecall ?? recallOk(),
     runCapture: deps.runCapture ?? captureOk(),
+    maxSessions: deps.maxSessions,
   });
   const cleanup = await plugin.setup(fake.ctx);
   await vi.waitFor(() => expect(fake.ctx.event.subscribe).toHaveBeenCalled());
@@ -571,6 +573,46 @@ describe("the plugin", () => {
     await vi.advanceTimersByTimeAsync(1);
     await cleanup();
     expect(runCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds per-session state on a long-lived server", async () => {
+    const runCapture = captureOk(true);
+    const { hooks, stream, cleanup } = await boot({
+      runCapture,
+      maxSessions: 1,
+      options: { captureIdleSeconds: 1 },
+      fake: {
+        messages: [
+          { type: "user", text: "This turn should survive session deletion." },
+        ],
+      },
+    });
+
+    // Capture s1; the local digest suppresses a repeat of the same turns.
+    await hooks.get("prompt")!({ sessionID: "s1", prompt: { text: "go" } });
+    stream.push({ type: "session.idle", data: { sessionID: "s1" } });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(runCapture).toHaveBeenCalledTimes(1));
+    stream.push({ type: "session.idle", data: { sessionID: "s1" } });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(runCapture).toHaveBeenCalledTimes(1);
+
+    // A second session evicts the first one's bookkeeping.
+    await hooks.get("prompt")!({ sessionID: "s2", prompt: { text: "go" } });
+
+    // s1 comes back; its digest is gone, so the same turns are captured again.
+    await hooks.get("prompt")!({ sessionID: "s1", prompt: { text: "go" } });
+    stream.push({ type: "session.idle", data: { sessionID: "s1" } });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(runCapture).toHaveBeenCalledTimes(2));
+
+    expect(runCapture.mock.calls.map(([payload]) => payload.sessionId)).toEqual(
+      ["s1", "s1"],
+    );
+    await cleanup();
   });
 
   it("captures cadence batches when captureEveryNTurns is set", async () => {
