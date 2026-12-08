@@ -44,6 +44,9 @@ const CHILD_GRACE_MS = 3000;
 // The core keeps the last three user turns. Six gives the digest a little more
 // context without letting a long session serialize its whole transcript.
 const CAPTURE_MAX_TURNS = 6;
+// Distinguishes a lookup that ran out of time from a real answer (including a
+// successful "no such session"), so a timeout is never cached as metadata.
+const SESSION_LOOKUP_TIMEOUT = Symbol("session lookup timed out");
 
 const EVENT_TYPES = [
   "session.created",
@@ -547,27 +550,34 @@ class Runtime {
 
   async sessionMeta(sessionID) {
     if (this.meta.has(sessionID)) return this.meta.get(sessionID);
-    let value = { parentID: null, directory: null };
+    let raw;
     try {
-      const raw = await withTimeout(
+      raw = await withTimeout(
         this.ctx.session.get({ sessionID }),
         2000,
-        null,
+        SESSION_LOOKUP_TIMEOUT,
       );
-      const session = raw?.data ?? raw;
-      value = {
-        parentID:
-          typeof session?.parentID === "string" ? session.parentID : null,
-        directory:
-          typeof session?.location?.directory === "string"
-            ? session.location.directory
-            : typeof session?.directory === "string"
-              ? session.directory
-              : null,
-      };
     } catch {
-      /* an unknown session is treated as top-level, never skipped silently */
+      // A synchronous failure has no metadata to cache either.
+      return { parentID: null, directory: null };
     }
+    if (raw === SESSION_LOOKUP_TIMEOUT) {
+      // A timeout is not an answer. Leave the session uncached so the next
+      // context event or capture retries the lookup instead of filing the
+      // session under the server's directory for the life of the process.
+      return { parentID: null, directory: null };
+    }
+    const session = raw?.data ?? raw;
+    const value = {
+      parentID:
+        typeof session?.parentID === "string" ? session.parentID : null,
+      directory:
+        typeof session?.location?.directory === "string"
+          ? session.location.directory
+          : typeof session?.directory === "string"
+            ? session.directory
+            : null,
+    };
     this.meta.set(sessionID, value);
     return value;
   }

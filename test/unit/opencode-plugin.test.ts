@@ -365,6 +365,41 @@ describe("the plugin", () => {
     await cleanup();
   });
 
+  it("does not cache a session lookup that times out", async () => {
+    const runRecall = recallOk();
+    const { hooks, ctx, cleanup } = await boot({ runRecall });
+    const context = hooks.get("context")!;
+    ctx.session.get.mockReturnValue(new Promise(() => {}));
+
+    // The lookup hits the two-second cap; the recall still runs with the
+    // server-level directory, but that empty metadata must not be cached.
+    const first = context(contextEvent("s1"));
+    await vi.advanceTimersByTimeAsync(2000);
+    await first;
+    expect(ctx.session.get).toHaveBeenCalledTimes(1);
+    expect(runRecall).toHaveBeenCalledTimes(1);
+
+    // The next context event asks again instead of reusing the timeout.
+    const second = context(contextEvent("s1"));
+    await vi.advanceTimersByTimeAsync(2000);
+    await second;
+    expect(ctx.session.get).toHaveBeenCalledTimes(2);
+    expect(runRecall).toHaveBeenCalledTimes(1);
+
+    // A successful answer is cached; later context events do not ask again.
+    ctx.session.get.mockResolvedValue({
+      id: "s1",
+      parentID: null,
+      location: { directory: PROJECT },
+    });
+    await context(contextEvent("s1"));
+    expect(ctx.session.get).toHaveBeenCalledTimes(3);
+    await context(contextEvent("s1"));
+    expect(ctx.session.get).toHaveBeenCalledTimes(3);
+
+    await cleanup();
+  });
+
   it("survives a failed recall and does not retry it on every model call", async () => {
     const runRecall = vi.fn(async () => ({
       ok: false,
