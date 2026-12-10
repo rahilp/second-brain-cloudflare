@@ -39,6 +39,7 @@ const RECALL_TIMEOUT_DEFAULT_MS = 3000;
 const CAPTURE_TIMEOUT_DEFAULT_MS = 25000;
 const CAPTURE_IDLE_DEFAULT_SECONDS = 90;
 const RECALL_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
+const SESSION_LOOKUP_COOLDOWN_MS = 5 * 60 * 1000;
 const SHUTDOWN_BUDGET_MS = 5000;
 const CHILD_GRACE_MS = 3000;
 // The core keeps the last three user turns. Six gives the digest a little more
@@ -489,6 +490,7 @@ class Runtime {
     this.controller = new AbortController();
     this.registrations = [];
     this.meta = new Map();
+    this.lookupRetryAt = new Map();
     this.recall = new Map();
     this.recalledOnce = new Set();
     this.userTurns = new Map();
@@ -568,6 +570,11 @@ class Runtime {
   async sessionMeta(sessionID) {
     this.touchSession(sessionID);
     if (this.meta.has(sessionID)) return this.meta.get(sessionID);
+    const retryAt = this.lookupRetryAt.get(sessionID);
+    if (retryAt !== undefined) {
+      if (this.now() < retryAt) return { parentID: null, directory: null };
+      this.lookupRetryAt.delete(sessionID);
+    }
     let raw;
     try {
       raw = await withTimeout(
@@ -580,9 +587,14 @@ class Runtime {
       return { parentID: null, directory: null };
     }
     if (raw === SESSION_LOOKUP_TIMEOUT) {
-      // A timeout is not an answer. Leave the session uncached so the next
-      // context event or capture retries the lookup instead of filing the
-      // session under the server's directory for the life of the process.
+      // A timeout is not an answer. Leave the session uncached so a later
+      // lookup can succeed, but back off before paying the full timeout again:
+      // a host whose session.get keeps hanging would otherwise add two seconds
+      // to every context event and every capture.
+      this.lookupRetryAt.set(
+        sessionID,
+        this.now() + SESSION_LOOKUP_COOLDOWN_MS,
+      );
       return { parentID: null, directory: null };
     }
     const session = raw?.data ?? raw;
@@ -596,6 +608,7 @@ class Runtime {
             ? session.directory
             : null,
     };
+    this.lookupRetryAt.delete(sessionID);
     this.meta.set(sessionID, value);
     return value;
   }
@@ -927,6 +940,7 @@ class Runtime {
     this.cancelCapture(sessionID);
     this.sessionOrder.delete(sessionID);
     this.meta.delete(sessionID);
+    this.lookupRetryAt.delete(sessionID);
     this.recall.delete(sessionID);
     this.recalledOnce.delete(sessionID);
     this.userTurns.delete(sessionID);

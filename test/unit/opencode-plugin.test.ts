@@ -367,7 +367,7 @@ describe("the plugin", () => {
     await cleanup();
   });
 
-  it("does not cache a session lookup that times out", async () => {
+  it("does not cache a timed-out session lookup and backs off before retrying", async () => {
     const runRecall = recallOk();
     const { hooks, ctx, cleanup } = await boot({ runRecall });
     const context = hooks.get("context")!;
@@ -381,23 +381,25 @@ describe("the plugin", () => {
     expect(ctx.session.get).toHaveBeenCalledTimes(1);
     expect(runRecall).toHaveBeenCalledTimes(1);
 
-    // The next context event asks again instead of reusing the timeout.
-    const second = context(contextEvent("s1"));
-    await vi.advanceTimersByTimeAsync(2000);
-    await second;
-    expect(ctx.session.get).toHaveBeenCalledTimes(2);
+    // Within the cooldown another event returns immediately instead of paying
+    // the timeout again. The metadata is still not cached.
+    await context(contextEvent("s1"));
+    expect(ctx.session.get).toHaveBeenCalledTimes(1);
     expect(runRecall).toHaveBeenCalledTimes(1);
 
-    // A successful answer is cached; later context events do not ask again.
+    // After the cooldown the lookup is retried.
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
     ctx.session.get.mockResolvedValue({
       id: "s1",
       parentID: null,
       location: { directory: PROJECT },
     });
     await context(contextEvent("s1"));
-    expect(ctx.session.get).toHaveBeenCalledTimes(3);
+    expect(ctx.session.get).toHaveBeenCalledTimes(2);
+
+    // A successful answer is cached; later context events do not ask again.
     await context(contextEvent("s1"));
-    expect(ctx.session.get).toHaveBeenCalledTimes(3);
+    expect(ctx.session.get).toHaveBeenCalledTimes(2);
 
     await cleanup();
   });
