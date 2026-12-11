@@ -2,11 +2,21 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
-## [Unreleased]
+## [4.1.0] - 2026-12-11
 
 **New**
 
 - OpenCode support: a native V2 plugin recalls project context before a session's first model call, re-injects it after compaction, and saves the conversation after a quiet period or when the session ends. It installs into OpenCode's automatic plugin directory and leaves `opencode.json(c)` untouched. See [`integrations/opencode-plugin/`](integrations/opencode-plugin/).
+
+**Fixes**
+
+- The desktop app's CLI setup installed the wrong npm package. It ran `npm install -g second-brain-cli`, which is an unrelated package from another author, instead of ours, `second-brain-cf-cli`. The `brain` command never appeared, and the app still reported the CLI as installed. It now installs `second-brain-cf-cli`, and reports success only once `brain` is available. If you used CLI setup in an earlier version, remove the other package with `npm uninstall -g second-brain-cli`, then install ours with `npm i -g second-brain-cf-cli`.
+- OpenCode: if OpenCode doesn't answer a session lookup, the plugin no longer saves that conversation under the wrong project or saves a subagent's conversation. It tries the lookup once more, and skips the save if there's still no answer. The conversation is saved on the next attempt.
+
+**Other**
+
+- Windows builds are now signed with the SignPath Foundation release certificate.
+- The desktop app's About section now credits Alan Shan (@AlanVane), @vchaindz, @wtfashwin and @therealfreddied, and links Vincenzo Fabiano's GitHub profile (@FaberVi).
 
 ## [4.0.7] - 2026-11-30
 

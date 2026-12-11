@@ -40,6 +40,11 @@ const CAPTURE_TIMEOUT_DEFAULT_MS = 25000;
 const CAPTURE_IDLE_DEFAULT_SECONDS = 90;
 const RECALL_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 const SESSION_LOOKUP_COOLDOWN_MS = 5 * 60 * 1000;
+const UNKNOWN_SESSION_META = Object.freeze({
+  parentID: null,
+  directory: null,
+  unknown: true,
+});
 const SHUTDOWN_BUDGET_MS = 5000;
 const CHILD_GRACE_MS = 3000;
 // The core keeps the last three user turns. Six gives the digest a little more
@@ -567,12 +572,21 @@ class Runtime {
     }
   }
 
-  async sessionMeta(sessionID) {
+  /**
+   * Session metadata, cached once OpenCode answers. A lookup that times out,
+   * throws, or is inside its cooldown returns `unknown: true`: no directory and
+   * no parent are KNOWN, which is different from a top-level session at the
+   * server's location. Recall may proceed on that guess (read-only); capture
+   * must not, or it files memories under the wrong project and captures
+   * subagents. `force` skips the cooldown for the rare caller that would
+   * otherwise drop work.
+   */
+  async sessionMeta(sessionID, { force = false } = {}) {
     this.touchSession(sessionID);
     if (this.meta.has(sessionID)) return this.meta.get(sessionID);
     const retryAt = this.lookupRetryAt.get(sessionID);
     if (retryAt !== undefined) {
-      if (this.now() < retryAt) return { parentID: null, directory: null };
+      if (!force && this.now() < retryAt) return UNKNOWN_SESSION_META;
       this.lookupRetryAt.delete(sessionID);
     }
     let raw;
@@ -584,7 +598,7 @@ class Runtime {
       );
     } catch {
       // A synchronous failure has no metadata to cache either.
-      return { parentID: null, directory: null };
+      return UNKNOWN_SESSION_META;
     }
     if (raw === SESSION_LOOKUP_TIMEOUT) {
       // A timeout is not an answer. Leave the session uncached so a later
@@ -595,7 +609,7 @@ class Runtime {
         sessionID,
         this.now() + SESSION_LOOKUP_COOLDOWN_MS,
       );
-      return { parentID: null, directory: null };
+      return UNKNOWN_SESSION_META;
     }
     const session = raw?.data ?? raw;
     const value = {
@@ -868,7 +882,16 @@ class Runtime {
 
     const promise = (async () => {
       this.log(`capture start for ${sessionID}`);
-      const meta = await this.sessionMeta(sessionID);
+      let meta = await this.sessionMeta(sessionID);
+      // Inside the lookup cooldown the directory and parent are unknown. A
+      // capture is rare and runs off the prompt path, so pay for one fresh
+      // lookup rather than guess; if OpenCode still does not answer, skip.
+      // The turns stay in the session and the next capture picks them up.
+      if (meta.unknown) meta = await this.sessionMeta(sessionID, { force: true });
+      if (meta.unknown) {
+        this.log(`capture skipped for ${sessionID}: session lookup unavailable`);
+        return;
+      }
       if (meta.parentID && !this.config.captureSubagents) return;
       const userTurns = (turns ?? (await this.readUserTurns(sessionID))).slice(
         -CAPTURE_MAX_TURNS,

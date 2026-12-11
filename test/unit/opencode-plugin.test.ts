@@ -404,6 +404,47 @@ describe("the plugin", () => {
     await cleanup();
   });
 
+  it("skips a capture while the session lookup is unavailable instead of guessing its project", async () => {
+    const runCapture = captureOk(true);
+    const { stream, ctx, cleanup } = await boot({
+      runCapture,
+      fake: { messages: [{ type: "user", text: "A turn that must not be filed under the server directory." }] },
+    });
+    ctx.session.get.mockReturnValue(new Promise(() => {}));
+
+    stream.push({ type: "session.execution.interrupted", data: { sessionID: "s1", reason: "shutdown" } });
+    // The first lookup times out, the capture forces one fresh lookup past the
+    // cooldown, and that one times out too: nothing is captured.
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctx.session.get).toHaveBeenCalledTimes(2);
+    expect(runCapture).not.toHaveBeenCalled();
+    await cleanup();
+  });
+
+  it("forces a fresh lookup for a capture inside the cooldown and honours its answer", async () => {
+    const runCapture = captureOk(true);
+    const runRecall = recallOk();
+    const { hooks, stream, ctx, cleanup } = await boot({
+      runCapture,
+      runRecall,
+      fake: { messages: [{ type: "user", text: "A turn from a subagent that must stay out of the brain." }] },
+    });
+    ctx.session.get.mockReturnValueOnce(new Promise(() => {}));
+    const first = hooks.get("context")!(contextEvent("child-1"));
+    await vi.advanceTimersByTimeAsync(2000);
+    await first;
+
+    // Inside the cooldown the capture still asks once, and learns it is a subagent.
+    ctx.session.get.mockResolvedValue({ id: "child-1", parentID: "parent-1", location: { directory: PROJECT } });
+    stream.push({ type: "session.execution.interrupted", data: { sessionID: "child-1", reason: "shutdown" } });
+    await vi.waitFor(() => expect(ctx.session.get).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runCapture).not.toHaveBeenCalled();
+    await cleanup();
+  });
+
   it("survives a failed recall and does not retry it on every model call", async () => {
     const runRecall = vi.fn(async () => ({
       ok: false,
