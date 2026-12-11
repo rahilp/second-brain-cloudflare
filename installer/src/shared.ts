@@ -36,6 +36,11 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 }
 
 import { ICON_PATHS, type IconName } from "./icons";
+
+/** Installs the `brain` CLI. Must match CLI_PACKAGE in src-tauri/src/cli_config.rs
+ *  (pinned by test/unit/cli-package-name.test.ts). `second-brain-cli` on npm is an
+ *  unrelated package from another author. */
+const CLI_INSTALL_COMMAND = "npm i -g second-brain-cf-cli";
 // Re-exported: `shared.ts` stays the import site for everything icon-related.
 export type { IconName };
 
@@ -266,7 +271,7 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
             setupBtn.textContent = t("tools.configSaved");
             sub.replaceChildren(
               t("tools.configSavedInstallFailed"),
-              h("code", {}, ["npm i -g second-brain-cli"]),
+              h("code", {}, [CLI_INSTALL_COMMAND]),
             );
           }
           return;
@@ -275,10 +280,10 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
         setupBtn.textContent = t("tools.configSaved");
         sub.replaceChildren(
           t("tools.configSavedNoNpm"),
-          h("code", {}, ["npm i -g second-brain-cli"]),
+          h("code", {}, [CLI_INSTALL_COMMAND]),
         );
         const copy = h("button", { class: "btn-ghost" }, [t("common.copyCommand")]);
-        copy.addEventListener("click", () => void copyText("npm i -g second-brain-cli", copy));
+        copy.addEventListener("click", () => void copyText(CLI_INSTALL_COMMAND, copy));
         actions.replaceChildren(copy);
       });
     })();

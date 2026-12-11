@@ -14,8 +14,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The npm package that provides the `brain` command.
-pub const CLI_PACKAGE: &str = "second-brain-cli";
+/// The npm package that provides the `brain` command. Not `second-brain-cli`:
+/// that name on npm is an unrelated package from another author, and installing
+/// it gives no `brain` command. test/unit/cli-package-name.test.ts pins this.
+pub const CLI_PACKAGE: &str = "second-brain-cf-cli";
 
 /// The CLI reads this file: `{ "workerUrl": …, "authToken": … }`.
 pub fn config_path(home: &Path) -> PathBuf {
@@ -107,6 +109,13 @@ pub fn install() -> Result<String, String> {
     let output = login_shell_output(&format!("npm install -g {CLI_PACKAGE}"))
         .map_err(|e| format!("Couldn't start the install: {e}"))?;
     if output.status.success() {
+        // npm exiting 0 is not proof: report success only once `brain` resolves,
+        // which is the same check that decides "already installed" next launch.
+        if !cli_installed() {
+            return Err(format!(
+                "npm finished, but the `brain` command isn't available yet. Open a new terminal, or run: npm i -g {CLI_PACKAGE}"
+            ));
+        }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -135,6 +144,11 @@ mod tests {
 
     const URL: &str = "https://second-brain.demo.workers.dev";
     const TOKEN: &str = "hunter2hunter2";
+
+    #[test]
+    fn installs_our_cli_package() {
+        assert_eq!(CLI_PACKAGE, "second-brain-cf-cli");
+    }
 
     #[test]
     fn writes_fresh_config_with_both_keys() {
