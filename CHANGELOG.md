@@ -2,6 +2,12 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [Unreleased]
+
+**New**
+
+- OpenCode support: a native V2 plugin recalls project context before a session's first model call, re-injects it after compaction, and saves the conversation after a quiet period or when the session ends. It installs into OpenCode's automatic plugin directory and leaves `opencode.json(c)` untouched. See [`integrations/opencode-plugin/`](integrations/opencode-plugin/).
+
 ## [4.0.7] - 2026-11-30
 
 **Fixes**
