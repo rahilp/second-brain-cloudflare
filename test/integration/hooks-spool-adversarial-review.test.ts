@@ -152,7 +152,7 @@ describe('spool, session identity, and transcript validation', () => {
     const stdout = execFileSync(process.execPath, ['-e', preload], {
       cwd: hooksDir,
       input: JSON.stringify({ conversation_id: 'conversation-123', workspace_roots: [project], transcript_path: transcriptPath }),
-      env: { ...process.env, ...creds, HOME: scratch, SECOND_BRAIN_DRY_RUN: '1', XDG_CACHE_HOME: join(scratch, 'cache') },
+      env: { ...process.env, ...creds, HOME: scratch, USERPROFILE: scratch, SECOND_BRAIN_DRY_RUN: '1', XDG_CACHE_HOME: join(scratch, 'cache') },
       encoding: 'utf8',
     });
     expect(JSON.parse(stdout).project).toBe('active-project');

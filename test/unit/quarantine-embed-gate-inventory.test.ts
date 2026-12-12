@@ -31,7 +31,7 @@ function scanDirectCalls(): Site[] {
   const sites: Site[] = [];
   const CALL = /\benv\.VECTORIZE\.(?:upsert|insert)\s*\(/g;
   for (const path of walk(join(ROOT, "src"))) {
-    const file = relative(ROOT, path);
+    const file = relative(ROOT, path).replace(/\\/g, "/");
     const text = readFileSync(path, "utf8");
     for (const m of text.matchAll(CALL)) {
       const line = text.slice(0, m.index).split("\n").length;

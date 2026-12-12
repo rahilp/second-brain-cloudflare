@@ -169,7 +169,7 @@ function scan(): Hit[] {
     for (const span of spanList) {
       const sql = text.slice(span.start + 1, span.end);
       const line = text.slice(0, span.start).split("\n").length;
-      for (const h of hitsIn(sql, consts)) hits.push({ file: relative(ROOT, path), line, sql: h.sql.replace(/\s+/g, " ").trim(), table: h.table });
+      for (const h of hitsIn(sql, consts)) hits.push({ file: relative(ROOT, path).replace(/\\/g, "/"), line, sql: h.sql.replace(/\s+/g, " ").trim(), table: h.table });
     }
   }
   return hits;

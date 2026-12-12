@@ -37,7 +37,7 @@ interface Site { file: string; line: number; sql: string; markerKind: string | n
 function scanInventory(): Site[] {
   const sites: Site[] = [];
   for (const path of walk(join(ROOT, "src"))) {
-    const file = relative(ROOT, path);
+    const file = relative(ROOT, path).replace(/\\/g, "/");
     const text = readFileSync(path, "utf8");
     const lines = text.split("\n");
     const spans = writerSpans(text) as { start: number; end: number }[];

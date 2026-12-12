@@ -50,7 +50,7 @@ export function isChatCallSite(lines: string[], i: number): boolean {
 function scanChatCalls(): Site[] {
   const sites: Site[] = [];
   for (const path of walk(join(ROOT, "src"))) {
-    const file = relative(ROOT, path);
+    const file = relative(ROOT, path).replace(/\\/g, "/");
     if (file === "lib/ai.ts") continue; // embed/embedMany only -- no chat prompt
     const lines = readFileSync(path, "utf8").split("\n");
     for (let i = 0; i < lines.length; i++) {

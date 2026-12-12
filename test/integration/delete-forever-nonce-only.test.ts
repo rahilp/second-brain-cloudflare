@@ -100,7 +100,7 @@ describe("structural: no Delete forever path accepts an id without a nonce", () 
     const p = join(dir, f);
     return statSync(p).isDirectory() ? files(p) : p.endsWith(".ts") ? [p] : [];
   });
-  const all = files(SRC).map((p) => ({ p: p.slice(SRC.length + 1), src: readFileSync(p, "utf8") }));
+  const all = files(SRC).map((p) => ({ p: p.slice(SRC.length + 1).replace(/\\/g, "/"), src: readFileSync(p, "utf8") }));
 
   it("deleteForever is called only by POST /forget, passing the request's nonce", () => {
     const callers = all.filter((f) => /\bdeleteForever\(/.test(f.src) && f.p !== "memory/trash.ts");

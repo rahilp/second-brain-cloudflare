@@ -104,7 +104,7 @@ describe("structural: every insert into entries or entries_trash keeps ids uniqu
   });
   const sites = files(SRC).flatMap((p) => {
     const src = readFileSync(p, "utf8");
-    const rel = p.slice(SRC.length + 1);
+    const rel = p.slice(SRC.length + 1).replace(/\\/g, "/");
     return [...src.matchAll(/`((?:WITH[^`]*?)?INSERT(?:\s+OR\s+\w+)?\s+INTO\s+(entries|entries_trash)\b[^`]*)`/g)]
       .map((m) => ({ file: rel, table: m[2], sql: m[1], src }));
   });

@@ -103,7 +103,7 @@ afterEach(() => sqlite?.close());
 function baseEnv(extraEnv: Record<string, string>) {
   return {
     PATH: process.env.PATH,
-    HOME: scratch, XDG_CACHE_HOME: join(scratch, "cache"),
+    HOME: scratch, USERPROFILE: scratch, XDG_CACHE_HOME: join(scratch, "cache"),
     SECOND_BRAIN_URL: origin, SECOND_BRAIN_TOKEN: "test-token",
     ...extraEnv,
   } as unknown as NodeJS.ProcessEnv; // wrangler's types make AUTH_TOKEN required; the hook must not inherit it

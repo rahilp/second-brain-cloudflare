@@ -42,8 +42,8 @@ function lineOf(text: string, idx: number): number {
 function scanReaders(): Hit[] {
   const hits: Hit[] = [];
   for (const path of walk(join(ROOT, "src"))) {
-    if (path.includes(`${join("src", "db")}${"/"}`) || path.includes(`${join("src", "migration")}${"/"}`)) continue;
-    const file = relative(ROOT, path);
+    const file = relative(ROOT, path).replace(/\\/g, "/");
+    if (file.startsWith("src/db/") || file.startsWith("src/migration/")) continue;
     const text = readFileSync(path, "utf8");
     const spans = templateSpans(text) as unknown as { start: number; end: number }[] & { balanced: boolean };
     if (!spans.balanced) continue;

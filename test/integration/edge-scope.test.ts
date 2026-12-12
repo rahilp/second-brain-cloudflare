@@ -115,7 +115,7 @@ describe("structural: every edge insert checks endpoint readability in the same 
   });
   const sites = files(SRC).flatMap((p) => {
     const src = readFileSync(p, "utf8");
-    return [...src.matchAll(/`(INSERT(?:\s+OR\s+\w+)?\s+INTO\s+edges\b[^`]*)`/g)].map((m) => ({ file: p.slice(SRC.length + 1), sql: m[1] }));
+    return [...src.matchAll(/`(INSERT(?:\s+OR\s+\w+)?\s+INTO\s+edges\b[^`]*)`/g)].map((m) => ({ file: p.slice(SRC.length + 1).replace(/\\/g, "/"), sql: m[1] }));
   });
 
   it("finds the reviewed edge-insert sites", () => {
@@ -128,7 +128,7 @@ describe("structural: every edge insert checks endpoint readability in the same 
 
   it("automatic edge writers go through sameWorkspaceEdge; only the explicit link surfaces pass a reader's workspaces", () => {
     const calls: { file: string; args: string }[] = [];
-    for (const f of files(SRC).map((p) => ({ file: p.slice(SRC.length + 1), src: readFileSync(p, "utf8") }))) {
+    for (const f of files(SRC).map((p) => ({ file: p.slice(SRC.length + 1).replace(/\\/g, "/"), src: readFileSync(p, "utf8") }))) {
       for (const m of f.src.matchAll(/(?<!function )\b(?:createEdge|edgeInsertStatement)\(([^;]*?)\},\s*env\s*,?\s*\)/g)) calls.push({ file: f.file, args: m[1] });
     }
     const explicit = new Set(["routes/graph.ts", "mcp/server.ts"]);

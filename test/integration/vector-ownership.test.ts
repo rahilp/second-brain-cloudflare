@@ -189,7 +189,7 @@ describe("structural", () => {
     const p = join(dir, f);
     return statSync(p).isDirectory() ? files(p) : p.endsWith(".ts") ? [p] : [];
   });
-  const all = files(SRC).map((p) => ({ file: p.slice(SRC.length + 1), src: readFileSync(p, "utf8") }));
+  const all = files(SRC).map((p) => ({ file: p.slice(SRC.length + 1).replace(/\\/g, "/"), src: readFileSync(p, "utf8") }));
 
   it("every Vectorize delete goes through the parentId-checked helper", () => {
     for (const f of all) {
