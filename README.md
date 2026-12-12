@@ -285,6 +285,7 @@ Follow the [Setup Guide](https://github.com/rahilp/second-brain-cloudflare/wiki/
 ```bash
 npm run dev      # start the Worker locally
 npm test         # run the test suite (fast: the golden-set eval replays are opt-in)
+npm run smoke    # run the deploy bundle in workerd and use it like an AI client (no Cloudflare account needed)
 npm run test:eval:full   # the full eval (golden-set replays, workerd lock); run by hand before merging a ranking change
 ```
 

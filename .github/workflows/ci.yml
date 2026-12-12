@@ -64,6 +64,64 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: davelosert/vitest-coverage-report-action@v2
 
+  # Runs the Worker the way it runs in production and uses it the way an AI
+  # client does. The unit suite above replaces `agents/mcp` and the OAuth
+  # provider with stand-ins (vitest.setup.ts), so a dependency upgrade can pass
+  # every test there and still break every AI connection; nothing here is
+  # mocked except Workers AI and Vectorize, which exist only on Cloudflare.
+  # scripts/smoke/worker-smoke.mjs builds exactly what `wrangler deploy` would
+  # upload, runs it in workerd with a fresh local D1 and KV, and checks the MCP
+  # tool list, a full session of tool calls, the OAuth sign-in, the REST
+  # endpoints and every cron.
+  #
+  # No Cloudflare account, token or secret is involved, and none may be: this
+  # is a public repository, and it runs on pull requests from forks.
+  #
+  # On a pull request it also runs the same check on the base branch and
+  # compares the answers (scripts/smoke/compare.mjs, shown in the job summary).
+  # When the pull request changes no Worker code (src/, db/, public/,
+  # wrangler.jsonc), any changed answer can only have come from its dependency
+  # changes, so the job fails on it.
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      - name: Smoke check
+        run: node scripts/smoke/worker-smoke.mjs --out "$RUNNER_TEMP/smoke-head.json"
+      - name: Smoke check on the base branch
+        id: base
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/base" && npm ci --legacy-peer-deps)
+          node scripts/smoke/worker-smoke.mjs --repo "$RUNNER_TEMP/base" --out "$RUNNER_TEMP/smoke-base.json"
+      - name: Compare with the base branch
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.base.outcome != 'skipped' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          for f in smoke-base smoke-head; do
+            if [ ! -f "$RUNNER_TEMP/$f.json" ]; then
+              echo "No $f report (that run crashed; see its step log), so there is nothing to compare." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
+          flag=""
+          if git diff --quiet "$BASE_SHA" HEAD -- src db public wrangler.jsonc; then flag="--fail-on-change"; fi
+          node scripts/smoke/compare.mjs "$RUNNER_TEMP/smoke-base.json" "$RUNNER_TEMP/smoke-head.json" $flag | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+
   # The full eval replays the golden set (1,751 queries on core-1k) in sqlite and on workerd (wrangler's local miniflare, the
   # only source of a real rows_read), and takes well over an hour on a runner. It does not run on pull requests: the default
   # suite above carries only a fast synthetic smoke check of the harness (test/eval/smoke.test.ts). Run it here by hand
