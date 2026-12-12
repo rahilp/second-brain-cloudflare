@@ -1,0 +1,11 @@
+{
+  "name": "second-brain-opencode",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Second Brain recall and session capture for OpenCode",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  }
+}
