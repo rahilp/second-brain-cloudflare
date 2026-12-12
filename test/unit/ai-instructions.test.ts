@@ -22,10 +22,11 @@ const ALL_FILES = {
   CLAUDE: readInstructions("CLAUDE_INSTRUCTIONS.md"),
   CODEX: readInstructions("CODEX_INSTRUCTIONS.md"),
   CURSOR: readInstructions("CURSOR_INSTRUCTIONS.md"),
+  DEVIN: readInstructions("DEVIN_INSTRUCTIONS.md"),
   CHATGPT: readInstructions("CHATGPT_INSTRUCTIONS.md"),
 } as const;
 
-const FULL_PROVIDERS = ["CLAUDE", "CODEX", "CURSOR"] as const;
+const FULL_PROVIDERS = ["CLAUDE", "CODEX", "CURSOR", "DEVIN"] as const;
 
 /** Every MCP tool a team-aware client should know about. */
 let MCP_TOOLS: string[];
@@ -72,7 +73,7 @@ describe("AI instruction files (#223 lazy MCP contract)", () => {
     });
   }
 
-  it("keeps CLAUDE, CODEX, and CURSOR availability guidance aligned on core rules", () => {
+  it("keeps full-provider availability guidance aligned on core rules", () => {
     const coreRules = [
       /Never conclude the tools are unavailable from the tool list alone/i,
       /Verify by actually calling recall/i,
@@ -128,7 +129,7 @@ describe("AI instruction files — team workspace coverage", () => {
     });
   }
 
-  it("keeps CLAUDE, CODEX, and CURSOR team guidance aligned on core rules", () => {
+  it("keeps full-provider team guidance aligned on core rules", () => {
     const teamRules = [
       /v3\.0\.0.*one shared team/i,
       /Call \*\*list_teams\*\* before writing to company/i,

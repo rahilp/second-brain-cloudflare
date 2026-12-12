@@ -312,12 +312,13 @@ A successful response looks like `{"ok":true,"id":"..."}`.
 - **Claude Code:** session hooks that recall project context on start and save the conversation on exit — [`integrations/claude-code-hooks/`](integrations/claude-code-hooks/)
 - **Codex CLI:** session-start recall plus session-end capture ([`integrations/codex-cli-hooks/`](integrations/codex-cli-hooks/))
 - **Cursor:** session-start recall plus session-end capture; pair it with the MCP `recall` tool for reliable recall ([`integrations/cursor-hooks/`](integrations/cursor-hooks/))
+- **Devin CLI / Devin Desktop:** session-start recall plus session-end capture for local sessions (cloud sessions can use the MCP `recall` tool) ([`integrations/devin-hooks/`](integrations/devin-hooks/))
 - **OpenCode:** a native V2 plugin that recalls project context before the first model call and saves the conversation when a session goes quiet or ends ([`integrations/opencode-plugin/`](integrations/opencode-plugin/))
 - **VS Code Copilot (Local harness):** session-start recall ([`integrations/vscode-copilot-hooks/`](integrations/vscode-copilot-hooks/))
 - **Gemini CLI:** session-start recall ([`integrations/gemini-cli-hooks/`](integrations/gemini-cli-hooks/))
 - **Dashboard:** Capture, recall, browse, graph, share, back up, and restore from the built-in web interface
 
-Not yet supported, revisit later: **Windsurf** (no documented session-start context injection event, only a post-response hook); **Oh My Pi** (a plugin/event-callback API, not stdin/stdout scripts, so it needs its own integration model rather than an adapter like the ones above).
+Not yet supported, revisit later: **Windsurf** (the Cascade editor — no documented session-start context injection event, only a post-response hook; this assessment predates and does not apply to the current Devin CLI/Desktop, which is supported above); **Oh My Pi** (a plugin/event-callback API, not stdin/stdout scripts, so it needs its own integration model rather than an adapter like the ones above).
 
 See [Capture from Anywhere](https://github.com/rahilp/second-brain-cloudflare/wiki/Capture-from-Anywhere) for setup and usage instructions.
 

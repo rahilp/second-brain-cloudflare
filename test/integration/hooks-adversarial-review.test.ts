@@ -180,3 +180,50 @@ describe('hook contract and trust boundary repros', () => {
     expect(claudeCurrent.sessionCacheFile('s1', scratch)).toBe(claudeGolden.sessionCacheFile('s1', scratch));
   });
 });
+
+describe('devin hooks trust boundaries', () => {
+  const merge = require('../../integrations/devin-hooks/merge-config.js');
+  const store = require('../../integrations/devin-hooks/prompt-store.js');
+  const devinHooksDir = join(root, 'integrations/devin-hooks');
+
+  it('the Devin merge gives every event an empty matcher and a timeout in seconds within documented caps', () => {
+    const merged = merge.mergeConfig({}, devinHooksDir, 'install');
+    expect(merged.hooks.SessionStart[0].matcher).toBe('');
+    expect(merged.hooks.UserPromptSubmit[0].matcher).toBe('');
+    expect(merged.hooks.SessionEnd[0].matcher).toBe('');
+    // SessionStart recall has its own internal 3 s network cap; the 10 s hook
+    // timeout is headroom, not budget. UserPromptSubmit is local-only, so 2 s
+    // is already generous. SessionEnd's 30 s covers one 20 s capture attempt.
+    expect(merged.hooks.SessionStart[0].hooks[0].timeout).toBe(10);
+    expect(merged.hooks.UserPromptSubmit[0].hooks[0].timeout).toBe(2);
+    expect(merged.hooks.SessionEnd[0].hooks[0].timeout).toBe(30);
+  });
+
+  it('the merge never writes anything but object hook arrays, even from a hostile starting config', () => {
+    const hostile = {
+      hooks: {
+        SessionStart: [{ matcher: '', hooks: [{ type: 'command', command: 'echo user' }] }, 'garbage', null],
+        PreToolUse: [{ matcher: 'exec', hooks: [{ type: 'command', command: 'echo guard' }] }],
+      },
+    };
+    const merged = merge.mergeConfig(hostile, devinHooksDir, 'install');
+    expect(merged.hooks.PreToolUse[0].hooks[0].command).toBe('echo guard');
+    const commands = merged.hooks.SessionStart.flatMap((entry: any) => Array.isArray(entry?.hooks) ? entry.hooks.map((h: any) => h.command) : []);
+    expect(commands).toContain('echo user');
+    expect(commands.filter((c: string) => c.includes('/devin-hooks/session-start.js'))).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === 'win32')('the prompt store refuses a symlinked session directory', () => {
+    const { symlinkSync, readdirSync } = require('node:fs');
+    const scratch = mkdtempSync(join(tmpdir(), 'sb-devin-symlink-review-'));
+    const cache = join(scratch, 'cache');
+    const outside = join(scratch, 'outside');
+    mkdirSync(join(cache, 'devin-prompts'), { recursive: true });
+    mkdirSync(outside);
+    const realDir = store.sessionDir('s1', cache) as string;
+    symlinkSync(outside, realDir, 'dir');
+    const result = store.appendPrompt({ sessionId: 's1', promptId: 'p1', text: 'a substantial user prompt worth keeping', token: 't', cacheDir: cache });
+    expect(result.stored).toBe(false);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+});

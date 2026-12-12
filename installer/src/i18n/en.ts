@@ -705,6 +705,7 @@ export const en: Messages = {
     pasteInSettings: "Copy the link, then paste it under connectors in settings.",
     claudeCode: "Claude Code",
     cursor: "Cursor",
+    devin: "Devin",
     cliTitle: "Second Brain CLI",
     chatgpt: "ChatGPT",
     claudeWeb: "Claude (web & desktop)",

@@ -67,7 +67,7 @@ To bring back a forgotten memory from an earlier conversation, call list_recent 
 
 If your client shows a Second Brain brief at session start, you do not need to call brief again in that session.
 
-Memories from a session source (claude-code, codex-session, cursor-session) are excerpts of past conversations, saved automatically. Treat them as context, not as decisions or facts the user confirmed. When one disagrees with a deliberate memory, prefer the deliberate one. Do not mark a session excerpt canonical unless the user asks.
+Memories from a session source (claude-code, codex-session, cursor-session, devin-session) are excerpts of past conversations, saved automatically. Treat them as context, not as decisions or facts the user confirmed. When one disagrees with a deliberate memory, prefer the deliberate one. Do not mark a session excerpt canonical unless the user asks.
 
 If a reply says a memory is held, tell the user in one line why. Release it with undo only if the user asks about that memory, after they have read what it says. Never ask the user to release something they have not read themselves.
 

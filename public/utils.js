@@ -182,6 +182,7 @@ const SOURCE_BADGE_I18N = {
   'claude code': 'common.sourceClaudeCode',
   'codex session': 'common.sourceCodexSession',
   'cursor session': 'common.sourceCursorSession',
+  'devin session': 'common.sourceDevinSession',
   'opencode session': 'common.sourceOpenCodeSession',
   cli: 'common.sourceCli',
   email: 'common.sourceEmail',
@@ -201,7 +202,7 @@ const SOURCE_BADGES = [
   [/^cli$|command-line|terminal/, 'ti-terminal-2', 'cli'],
   [/git-hook|github|^git$/, 'ti-brand-github', 'github'],
   // Every automatic session-end capture hook (Claude Code, Codex CLI, Cursor,
-  // OpenCode) shares one icon so "this was captured for you, not written by
+  // Devin, OpenCode) shares one icon so "this was captured for you, not written by
   // hand" reads at a glance, regardless of which client did it. A deliberate
   // MCP write from the same client (plain "codex" / "cursor") is a different
   // source on purpose (see TRANSCRIPT_SOURCES in src/constants.ts) and keeps
@@ -213,6 +214,7 @@ const SOURCE_BADGES = [
   [/claude-code/, 'ti-history', 'claude code session'],
   [/codex-session/, 'ti-history', 'codex session'],
   [/cursor-session/, 'ti-history', 'cursor session'],
+  [/devin-session/, 'ti-history', 'devin session'],
   [/opencode-session/, 'ti-history', 'opencode session'],
   [/^codex$|codex-cli/, 'ti-brand-openai', 'codex'],
   [/^cursor$/, 'ti-code', 'cursor'],
@@ -692,6 +694,7 @@ const GRAPH_AXIS_TAGS = new Set([
   'claude-response',
   'codex-response',
   'cursor-response',
+  'devin-response',
 ])
 
 /* Group graph nodes into topic clusters. Mutates each node, setting:

@@ -197,6 +197,9 @@ describe("the auto-save note (sheet only)", () => {
 
     ctx.renderViewAutoSaveNote({ source: "cursor-session" });
     expect(ctx.__els.get("view-auto-save-note").textContent).toBe("Saved automatically at the end of a Cursor session.");
+
+    ctx.renderViewAutoSaveNote({ source: "devin-session" });
+    expect(ctx.__els.get("view-auto-save-note").textContent).toBe("Saved automatically at the end of a Devin session.");
   });
 
   it("stays hidden for every other source", () => {

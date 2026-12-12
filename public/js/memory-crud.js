@@ -520,11 +520,12 @@ function renderViewMeta(entry) {
   el.innerHTML = parts.join('')
 }
 
-/** claude-code, codex-session, cursor-session: an AI coding session's own capture, not the user typing. */
+/** claude-code, codex-session, cursor-session, devin-session: an AI coding session's own capture, not the user typing. */
 const AUTO_SAVE_SESSION_SOURCES = {
   'claude-code': 'Claude Code',
   'codex-session': 'Codex',
   'cursor-session': 'Cursor',
+  'devin-session': 'Devin',
 }
 
 /**

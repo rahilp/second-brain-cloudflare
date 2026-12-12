@@ -82,7 +82,7 @@ describe("GET /loops", () => {
     expect(data.entries).toEqual([]);
   });
 
-  it.each(["claude-response", "codex-response", "build-log", "resume-playbook"])(
+  it.each(["claude-response", "codex-response", "devin-response", "build-log", "resume-playbook"])(
     "excludes agent-log tag %s so build notes don't drown real commitments",
     async (tag) => {
       sq = await migrated();

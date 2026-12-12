@@ -54,3 +54,34 @@ describe("no hook runs a request per prompt or per turn", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("devin hooks: UserPromptSubmit is local-only", () => {
+  it("the Devin hook merge registers exactly SessionStart, UserPromptSubmit and SessionEnd", () => {
+    const merge = require("../../integrations/devin-hooks/merge-config.js");
+    const merged = merge.mergeConfig({}, join(root, "integrations/devin-hooks"), "install");
+    expect(Object.keys(merged.hooks).sort()).toEqual(["SessionEnd", "SessionStart", "UserPromptSubmit"]);
+  });
+
+  it("user-prompt.js makes no request across 25 prompts, even when its cache dir is unwritable", () => {
+    const promptHook = require("../../integrations/devin-hooks/user-prompt.js");
+    const dir = tmp();
+    const cache = join(dir, "cache");
+    mkdirSync(cache);
+    chmodSync(cache, 0o500);
+    const calls: string[] = [];
+    const real = global.fetch;
+    global.fetch = (async (url: string) => { calls.push(String(url)); return new Response("{}", { status: 200 }); }) as typeof fetch;
+    try {
+      for (let i = 0; i < 25; i++) {
+        promptHook.runUserPrompt(
+          { session_id: "s-1", prompt_id: `p-${i}`, prompt: `turn ${i} ${"x".repeat(60)}` },
+          { env: { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t" }, cacheDir: cache },
+        );
+      }
+    } catch { /* an unwritable cache may throw inside the hook; the point is it never reaches the network */ } finally {
+      global.fetch = real;
+      chmodSync(cache, 0o700);
+    }
+    expect(calls).toEqual([]);
+  });
+});
