@@ -10,10 +10,14 @@ beforeAll(() => {
   if (!runRoot) return;
   fileRoot = mkdtempSync(join(runRoot, "f-"));
   process.env.TMPDIR = fileRoot;
+  process.env.TEMP = fileRoot;
+  process.env.TMP = fileRoot;
 });
 afterAll(() => {
   if (!runRoot || !fileRoot) return;
   process.env.TMPDIR = runRoot;
+  process.env.TEMP = runRoot;
+  process.env.TMP = runRoot;
   const left = readdirSync(fileRoot);
   rmSync(fileRoot, { recursive: true, force: true });
   if (left.length) throw new Error(`this file leaked ${left.length} temp entries (first: ${left.slice(0, 10).join(", ")}); remove what a test creates in afterEach/afterAll or a finally`);
