@@ -54,10 +54,14 @@ The store is deliberately small and self-cleaning:
   the capture path uses, plus your configured token;
 - text that looks like injected context rather than typing (tag-like markup
   such as `<user_query>`, instruction-file headers) is dropped whole;
-- directories older than 7 days are swept as orphaned — a session that never
-  fired `SessionEnd` cannot accumulate plaintext forever;
+- directories older than 7 days are swept as orphaned, both at session start
+  and on each prompt — a session that never fired `SessionEnd` cannot
+  accumulate plaintext forever, even with capture disabled;
 - `SessionEnd` deletes the store after the capture attempt, because a spooled
-  capture body already contains everything a retry needs.
+  capture body already contains everything a retry needs;
+- uninstalling removes the whole store outright (the capture spool is left
+  alone instead: those are sessions you already chose to save, waiting for a
+  retry).
 
 `UserPromptSubmit` fires for every keystroke-submitted prompt, so it makes
 **no network request and prints nothing** — this is pinned by

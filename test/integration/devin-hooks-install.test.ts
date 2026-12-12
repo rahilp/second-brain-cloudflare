@@ -148,6 +148,16 @@ describe.skipIf(!hasBash)("integrations/devin-hooks/install.sh", () => {
     expect(config.hooks.Stop[0].hooks[0].command).toBe("echo keep-stop");
   });
 
+  it("--uninstall removes the plaintext prompt store", () => {
+    expect(run(["https://w.example", "tok"]).status).toBe(0);
+    const storeDir = join(home, ".cache", "second-brain", "devin-prompts", "session-x");
+    mkdirSync(storeDir, { recursive: true });
+    writeFileSync(join(storeDir, "1-0-p1.json"), JSON.stringify({ text: "plaintext user turn" }));
+    const result = run(["--uninstall"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(join(home, ".cache", "second-brain", "devin-prompts"))).toBe(false);
+  });
+
   it("backs up the previous file before writing", () => {
     mkdirSync(join(home, ".config", "devin"), { recursive: true });
     writeFileSync(devinConfig, JSON.stringify({ hooks: {} }));
@@ -249,5 +259,15 @@ describe.skipIf(!hasPowerShell)("integrations/devin-hooks/install.ps1", () => {
     const result = run(["-WorkerUrl", "https://w.example", "-Token", "tok"]);
     expect(result.status, result.stderr + result.stdout).toBe(0);
     expect(JSON.parse(readFileSync(sharedConfig, "utf8"))).toEqual({ workerUrl: "https://w.example", authToken: "tok" });
+  });
+
+  it("uninstall removes the plaintext prompt store", () => {
+    expect(run(["-WorkerUrl", "https://w.example", "-Token", "tok"]).status).toBe(0);
+    const storeDir = join(home, ".cache", "second-brain", "devin-prompts", "session-x");
+    mkdirSync(storeDir, { recursive: true });
+    writeFileSync(join(storeDir, "1-0-p1.json"), JSON.stringify({ text: "plaintext user turn" }));
+    const result = run(["-Uninstall"]);
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+    expect(existsSync(join(home, ".cache", "second-brain", "devin-prompts"))).toBe(false);
   });
 });

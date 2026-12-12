@@ -78,6 +78,11 @@ fi
 node "$HOOKS_DIR/merge-config.js" "${MERGE_ARGS[@]}"
 
 if [[ "$MODE" == "uninstall" ]]; then
+  # Plaintext prompts staged for capture must not outlive the integration.
+  # The capture spool is left alone instead: those are sessions the user
+  # already chose to save, waiting for a retry — deleting them would lose data.
+  # A failure prints its own warning with the path; uninstall still succeeds.
+  node "$HOOKS_DIR/prompt-store.js" --remove-store || true
   echo "Done. Credentials in $CONFIG_FILE were left in place."
   exit 0
 fi

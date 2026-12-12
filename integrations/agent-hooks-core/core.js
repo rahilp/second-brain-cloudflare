@@ -1091,9 +1091,13 @@ async function performCapture({
     noticeOncePerDay(`capture-needs-v3-${namespace}`, `session capture needs Worker 3.0+ (this brain reports ${major}.x); recall still works.`, Date.now(), cacheDir);
     return { sent: false, reason: 'worker-too-old' };
   }
-  // Gate on the same window the body renders: a turn too old to be uploaded
-  // must not be what pushes the session past the threshold.
-  if (!shouldCaptureSession(userTurns.slice(-CAPTURE_WANT_USER_TURNS))) return { sent: false, reason: 'below-threshold' };
+  // The gate measures exactly the turns the caller passes, while the body
+  // always renders only the last few of them. An adapter whose transcript is
+  // the whole session passes it whole — a long conversation must not be
+  // dropped because its tail is a few short messages. An adapter with a
+  // documented capture window passes exactly that window instead, so nothing
+  // older can push a session past the threshold that would not be uploaded.
+  if (!shouldCaptureSession(userTurns)) return { sent: false, reason: 'below-threshold' };
 
   const body = buildSessionCaptureBody(userTurns, { ...meta, token: creds.token });
   if (env.SECOND_BRAIN_DRY_RUN === '1') {

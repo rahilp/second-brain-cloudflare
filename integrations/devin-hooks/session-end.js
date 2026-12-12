@@ -17,6 +17,7 @@ const {
   resolveWorkspace,
   fail,
   CACHE_DIR,
+  CAPTURE_WANT_USER_TURNS,
 } = require('../agent-hooks-core/core');
 const { readPrompts, clearPrompts } = require('./prompt-store');
 const { NAMESPACE, PER_CLIENT_ENV_VAR } = require('./user-prompt');
@@ -69,7 +70,11 @@ async function runSessionEnd(payload, overrides = {}) {
     deadline: Date.now() + SPOOL_FLUSH_BUDGET_MS,
   });
   const result = await performCapture({
-    userTurns,
+    // Devin's documented capture contract is the last few user turns, so the
+    // gate and the body measure the same window: the store can hold one or two
+    // older turns beyond it, and those must not push a thin-tailed session
+    // past the capture threshold they would never be uploaded with.
+    userTurns: userTurns.slice(-CAPTURE_WANT_USER_TURNS),
     meta,
     namespace: NAMESPACE,
     sessionId,

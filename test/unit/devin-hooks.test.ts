@@ -197,6 +197,29 @@ describe("prompt-store persistence", () => {
   });
 });
 
+describe("prompt-store lifecycle beyond the per-turn hook", () => {
+  it("session start sweeps orphans even when capture is disabled", async () => {
+    const cacheDir = tmp();
+    store.appendPrompt({ sessionId: "old", promptId: "p", text: "hello", token: "token", cacheDir, now: 1 });
+    const dir = store.sessionDir("old", cacheDir);
+    const oldTime = new Date(Date.now() - store.ORPHAN_TTL_MS - 1000);
+    utimesSync(dir, oldTime, oldTime);
+    await start.runSessionStart({ session_id: "s-new" }, {
+      env: { SECOND_BRAIN_HOOK_CAPTURE_DEVIN: "0", SECOND_BRAIN_URL: "", SECOND_BRAIN_TOKEN: "" },
+      cacheDir,
+    });
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("removeStoreTree deletes the whole store and tolerates its absence", () => {
+    const cacheDir = tmp();
+    expect(store.removeStoreTree(cacheDir)).toEqual({ removed: false, reason: "absent" });
+    store.appendPrompt({ sessionId: "s1", promptId: "p", text: "hello", token: "token", cacheDir, now: 1 });
+    expect(store.removeStoreTree(cacheDir)).toEqual({ removed: true });
+    expect(existsSync(store.storeRoot(cacheDir))).toBe(false);
+  });
+});
+
 describe("session-end capture flow", () => {
   const turnA = "Please move the nightly digest onto its own cron trigger and keep a log line whenever it stops early on a busy day.";
   const turnB = "Also cap it at twenty entries per run so it never runs away, and cover that cap with a quick regression test.";
@@ -232,6 +255,34 @@ describe("session-end capture flow", () => {
     stageTurns(cacheDir, "s-no-creds");
     await end.runSessionEnd({ session_id: "s-no-creds" }, { env: {}, configPath: join(cacheDir, "missing.json"), cacheDir });
     expect(store.readPrompts("s-no-creds", cacheDir)).toEqual([]);
+  });
+
+  it("does not capture when only turns too old for the documented window are substantial", async () => {
+    const cacheDir = tmp();
+    // Four substantial turns followed by a thin tail. The store keeps them
+    // all, but Devin's documented capture is the last few user turns, and
+    // inside that window there is not enough conversation — so nothing may be
+    // uploaded even though the full list would pass the shared gate.
+    const substantial = "x".repeat(120);
+    for (let i = 1; i <= 4; i++) {
+      store.appendPrompt({ sessionId: "s-thin", promptId: `p${i}`, text: substantial, token: "test-token", cacheDir, now: i });
+    }
+    store.appendPrompt({ sessionId: "s-thin", promptId: "p5", text: "ok", token: "test-token", cacheDir, now: 5 });
+    store.appendPrompt({ sessionId: "s-thin", promptId: "p6", text: "ok", token: "test-token", cacheDir, now: 6 });
+    let capturePosts = 0;
+    const realFetch = global.fetch;
+    // @ts-expect-error test stub
+    global.fetch = async (url: string) => {
+      const u = new URL(String(url));
+      if (u.pathname === "/health") return new Response(JSON.stringify({ ok: true, version: "4.0.0" }), { status: 200 });
+      if (u.pathname === "/capture") { capturePosts++; return new Response(JSON.stringify({ ok: true }), { status: 200 }); }
+      throw new Error("unreachable");
+    };
+    let result;
+    try { result = await end.runSessionEnd({ session_id: "s-thin" }, { env: credsEnv, cacheDir }); }
+    finally { global.fetch = realFetch; }
+    expect(result).toMatchObject({ sent: false, reason: "below-threshold" });
+    expect(capturePosts).toBe(0);
   });
 });
 
@@ -373,6 +424,20 @@ describe("merge-config", () => {
     }
     // Whatever the platform, the whole path is inside quotes.
     expect(command.endsWith("'") || command.endsWith('"')).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("writeMergedConfig keeps the original file's owner-only permissions", () => {
+    const { chmodSync } = require("node:fs");
+    const dir = tmp();
+    const file = join(dir, "devin", "config.json");
+    mkdirSync(join(dir, "devin"), { recursive: true });
+    writeFileSync(file, JSON.stringify({ hooks: {} }));
+    chmodSync(file, 0o600);
+    merge.writeMergedConfig({ file, hooksDir: HOOKS_DIR, mode: "install" });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // Uninstall rewrites the file too, and the bits survive that as well.
+    merge.writeMergedConfig({ file, hooksDir: HOOKS_DIR, mode: "uninstall" });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   it.skipIf(process.platform === "win32")("writeMergedConfig writes through a symlinked config to its real target", () => {

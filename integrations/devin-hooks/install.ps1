@@ -126,6 +126,11 @@ $ErrorActionPreference = "Stop"
 if ($mergeCode -ne 0) { exit $mergeCode }
 
 if ($Mode -eq "uninstall") {
+  # Plaintext prompts staged for capture must not outlive the integration.
+  # The capture spool is left alone instead: those are sessions the user
+  # already chose to save, waiting for a retry — deleting them would lose data.
+  # A failure prints its own warning with the path; uninstall still succeeds.
+  & node (Join-Path $HooksDir "prompt-store.js") --remove-store
   Write-Host "Done. Credentials in $ConfigFile were left in place."
   exit 0
 }

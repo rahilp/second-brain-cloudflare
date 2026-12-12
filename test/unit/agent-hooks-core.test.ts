@@ -555,21 +555,32 @@ describe("core.performCapture", () => {
     expect(out).toEqual({ sent: false, reason: "worker-too-old" });
   });
 
-  it("gates on the same window the body renders, so turns too old to upload cannot pass the threshold", async () => {
+  it("gates on every turn the caller passes, so a long session with a thin tail is still captured", async () => {
     const dir = tmp();
-    // Four older substantial turns plus a thin tail: the window of three the
-    // body would actually render is below the gate, so nothing may be sent —
-    // even though the full six-turn list would pass it.
+    // The whole-transcript contract Cursor relies on: four older substantial
+    // turns pass the gate even though the tail is two short messages and the
+    // rendered body only ever shows the last few turns. Cutting these sessions
+    // was the regression this pin guards.
     const substantial = "x".repeat(120);
     const turns = [substantial, substantial, substantial, substantial, "ok", "ok"];
+    let posted: any = null;
     const out = await withStub(
-      (u) => (u.pathname === "/health" ? { status: 200, body: { ok: true, version: "3.1.0" } } : u.pathname === "/capture" ? { status: 200, body: { ok: true } } : null),
+      (u, init) => {
+        if (u.pathname === "/health") return { status: 200, body: { ok: true, version: "3.1.0" } };
+        if (u.pathname === "/capture") { posted = JSON.parse(String(init?.body)); return { status: 200, body: { ok: true } }; }
+        return null;
+      },
       () => core.performCapture({
         env: { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t" },
-        userTurns: turns, meta, namespace: "codex", sessionId: "s-window", cacheDir: dir,
+        userTurns: turns, meta, namespace: "cursor", sessionId: "s-window", cacheDir: dir,
       }),
     );
-    expect(out).toEqual({ sent: false, reason: "below-threshold" });
+    expect(out).toMatchObject({ sent: true });
+    // The body still renders only the last few turns — exactly one of the four
+    // substantial ones is inside that window — because the gate measures the
+    // session while the upload shows its tail.
+    expect(posted.content).toContain("ok");
+    expect((posted.content.match(/x{120}/g) ?? []).length).toBe(1);
   });
 
   it("skips capture below the gate", async () => {

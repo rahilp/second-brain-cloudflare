@@ -13,7 +13,9 @@ const {
   performRecall,
   flushCaptureSpool,
   fail,
+  CACHE_DIR,
 } = require('../agent-hooks-core/core');
+const { sweepOrphans } = require('./prompt-store');
 
 const NAMESPACE = 'devin';
 const CAP_MS = 3000;
@@ -48,6 +50,10 @@ function emitAdditionalContext(text) {
 async function runSessionStart(payload, overrides = {}) {
   const started = Date.now();
   const env = overrides.env ?? process.env;
+  // Orphaned prompt stores are swept here as well as in the per-turn hook:
+  // that one only runs when capture is enabled, and plaintext prompts must
+  // age out either way. Local filesystem work, so it costs no network budget.
+  sweepOrphans(overrides.cacheDir ?? CACHE_DIR);
   const { sessionId, cwd, source } = normalizeStartEvent(payload, env);
   const capMs = Number.isFinite(overrides.capMs) && overrides.capMs > 0 ? overrides.capMs : CAP_MS;
   const text = await performRecall({

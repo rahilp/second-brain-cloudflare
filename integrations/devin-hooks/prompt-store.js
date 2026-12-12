@@ -277,6 +277,17 @@ function clearPrompts(sessionId, cacheDir = core.CACHE_DIR) {
   return removePath(dir);
 }
 
+/**
+ * Removes the whole prompt store, for uninstall. A symlinked root is removed
+ * as a link — never traversed — matching the rest of the module's contract.
+ * Returns what happened instead of throwing: uninstall must report, not die.
+ */
+function removeStoreTree(cacheDir = core.CACHE_DIR) {
+  const root = storeRoot(cacheDir);
+  try { fs.lstatSync(root); } catch { return { removed: false, reason: 'absent' }; }
+  return removePath(root) ? { removed: true } : { removed: false, reason: 'error' };
+}
+
 module.exports = {
   STORE_DIR_NAME,
   MAX_TURNS_PER_SESSION,
@@ -291,6 +302,23 @@ module.exports = {
   readPrompts,
   clearPrompts,
   sweepOrphans,
+  removeStoreTree,
   sessionDir,
   storeRoot,
 };
+
+// `node prompt-store.js --remove-store` is the uninstall path shared by both
+// installers: plaintext prompts must not outlive the integration they were
+// staged for. The exit code tells the installer whether to warn.
+if (require.main === module) {
+  if (process.argv[2] === '--remove-store') {
+    const result = removeStoreTree();
+    if (!result.removed && result.reason !== 'absent') {
+      console.error(`[Second Brain] could not remove the local prompt store; delete ${storeRoot()} manually.`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+  console.error('usage: node prompt-store.js --remove-store');
+  process.exit(2);
+}

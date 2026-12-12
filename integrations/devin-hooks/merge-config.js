@@ -152,8 +152,18 @@ function writeMergedConfig({ file, hooksDir, mode }) {
   const next = mergeConfig(config, hooksDir, mode);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   if (fs.existsSync(target)) fs.copyFileSync(target, `${target}.bak-${Date.now()}`);
+  // The rename replaces the file wholesale, so the temporary one must carry
+  // the original's permissions: a config the user keeps owner-only (0600)
+  // would otherwise come back world-readable (0644) after every install.
+  let originalMode;
+  try { originalMode = fs.statSync(target).mode & 0o777; } catch { /* a new config gets the umask default */ }
   const tmp = `${target}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', originalMode !== undefined ? { mode: originalMode } : undefined);
+  // The mode in the write options only applies at creation; a leftover temp
+  // from an interrupted earlier run of this same process would keep its bits.
+  if (originalMode !== undefined) {
+    try { fs.chmodSync(tmp, originalMode); } catch { /* modes do not exist on every filesystem */ }
+  }
   fs.renameSync(tmp, target);
   return next;
 }
