@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   isMcpToolsListRequest,
+  normalizeNullableTypes,
   removeToolExecutionMetadata,
   sanitizeToolsListResponse,
 } from "../../src/mcp/sanitize";
@@ -138,5 +139,32 @@ describe("sanitizeToolsListResponse()", () => {
     const sanitized = await sanitizeToolsListResponse(response);
     const payload = await sanitized.json() as { result: { tools: { execution?: unknown }[] } };
     expect(payload.result.tools[0].execution).toBeUndefined();
+  });
+});
+
+describe("normalizeNullableTypes()", () => {
+  it("rewrites zod 4.6's type array to the anyOf form, keeping key order", () => {
+    const zod46 = { description: "d", type: ["string", "null"] };
+    const out = normalizeNullableTypes(zod46);
+    expect(JSON.stringify(out)).toBe(JSON.stringify({ description: "d", anyOf: [{ type: "string" }, { type: "null" }] }));
+  });
+
+  it("walks nested properties and leaves everything else alone", () => {
+    const schema = {
+      type: "object",
+      properties: { a: { type: ["number", "null"] }, b: { type: "string" }, c: { type: ["string", "number"] } },
+      required: ["b"],
+    };
+    expect(normalizeNullableTypes(schema)).toEqual({
+      type: "object",
+      properties: { a: { anyOf: [{ type: "number" }, { type: "null" }] }, b: { type: "string" }, c: { type: ["string", "number"] } },
+      required: ["b"],
+    });
+  });
+
+  it("is applied to every tool's inputSchema in a tools/list result", () => {
+    const payload = toolsListPayload([{ name: "update", inputSchema: { type: "object", properties: { v: { type: ["string", "null"] } } } }]);
+    const out = removeToolExecutionMetadata(payload) as { result: { tools: Array<{ inputSchema: unknown }> } };
+    expect(out.result.tools[0].inputSchema).toEqual({ type: "object", properties: { v: { anyOf: [{ type: "string" }, { type: "null" }] } } });
   });
 });

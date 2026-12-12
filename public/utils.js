@@ -182,6 +182,7 @@ const SOURCE_BADGE_I18N = {
   'claude code': 'common.sourceClaudeCode',
   'codex session': 'common.sourceCodexSession',
   'cursor session': 'common.sourceCursorSession',
+  'opencode session': 'common.sourceOpenCodeSession',
   cli: 'common.sourceCli',
   email: 'common.sourceEmail',
   chat: 'common.sourceChat',
@@ -199,18 +200,20 @@ const SOURCE_BADGES = [
   // of this table matched it to GitHub, which was simply wrong.
   [/^cli$|command-line|terminal/, 'ti-terminal-2', 'cli'],
   [/git-hook|github|^git$/, 'ti-brand-github', 'github'],
-  // Every automatic session-end capture hook (Claude Code, Codex CLI, Cursor)
-  // shares one icon so "this was captured for you, not written by hand" reads
-  // at a glance, regardless of which client did it. A deliberate MCP write
-  // from the same client (plain "codex" / "cursor") is a different source on
-  // purpose (see TRANSCRIPT_SOURCES in src/constants.ts) and keeps its own
-  // brand icon below — the two must never collide, which is why each pair
-  // gets its own row rather than one shared pattern. These rows must stay
-  // ahead of the generic chatgpt/openai/codex row further down, which would
-  // otherwise catch every one of them and badge them all "chatgpt".
+  // Every automatic session-end capture hook (Claude Code, Codex CLI, Cursor,
+  // OpenCode) shares one icon so "this was captured for you, not written by
+  // hand" reads at a glance, regardless of which client did it. A deliberate
+  // MCP write from the same client (plain "codex" / "cursor") is a different
+  // source on purpose (see TRANSCRIPT_SOURCES in src/constants.ts) and keeps
+  // its own brand icon below — the two must never collide, which is why the
+  // branded clients get their own rows rather than one shared pattern. These
+  // rows must stay ahead of the generic chatgpt/openai/codex row further down,
+  // which would otherwise catch every one of them and badge them all
+  // "chatgpt".
   [/claude-code/, 'ti-history', 'claude code session'],
   [/codex-session/, 'ti-history', 'codex session'],
   [/cursor-session/, 'ti-history', 'cursor session'],
+  [/opencode-session/, 'ti-history', 'opencode session'],
   [/^codex$|codex-cli/, 'ti-brand-openai', 'codex'],
   [/^cursor$/, 'ti-code', 'cursor'],
   // Mail, branded by provider where we know it.

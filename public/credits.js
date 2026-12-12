@@ -2,13 +2,17 @@
 window.SB_CREDITS = {
   creator: { name: "Rahil Pirani", github: "rahilp" },
   maintainers: [
-    { name: "Vincenzo Fabiano" },
+    { name: "Vincenzo Fabiano", github: "FaberVi" },
     { name: "Aneesh Grover", github: "Aneesh-382005" },
     { name: "Mike Stanley", github: "mikestanley00" },
     { name: "Mochammad Fadhlan Al-Ghiffari", github: "MFA-G" },
     { name: "Phillip Smith", github: "phillipadsmith" },
     { name: "Robert Brandin", github: "tumes" },
     { name: "oudouusa", github: "oudouusa" },
+    { name: "Alan Shan", github: "AlanVane" },
+    { name: "vchaindz", github: "vchaindz" },
+    { name: "wtfashwin", github: "wtfashwin" },
+    { name: "therealfreddied", github: "therealfreddied" },
   ],
 };
 

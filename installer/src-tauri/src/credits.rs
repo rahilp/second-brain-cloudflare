@@ -18,7 +18,7 @@ pub const CREATOR: Person = Person {
 pub const MAINTAINERS: &[Person] = &[
     Person {
         name: "Vincenzo Fabiano",
-        github: None,
+        github: Some("FaberVi"),
     },
     Person {
         name: "Aneesh Grover",
@@ -43,6 +43,22 @@ pub const MAINTAINERS: &[Person] = &[
     Person {
         name: "oudouusa",
         github: Some("oudouusa"),
+    },
+    Person {
+        name: "Alan Shan",
+        github: Some("AlanVane"),
+    },
+    Person {
+        name: "vchaindz",
+        github: Some("vchaindz"),
+    },
+    Person {
+        name: "wtfashwin",
+        github: Some("wtfashwin"),
+    },
+    Person {
+        name: "therealfreddied",
+        github: Some("therealfreddied"),
     },
 ];
 
