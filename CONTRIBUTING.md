@@ -29,6 +29,7 @@ Every pull request also runs:
 - `npm run test:coverage`
 - CPU-budget tests without coverage: `npx vitest run test/unit/quarantine-cold-cpu.test.ts test/unit/quarantine-score.test.ts test/unit/versions-chain.test.ts`
 - `npx wrangler deploy --dry-run`
+- the Worker smoke check, `npm run smoke`: builds the deploy bundle, runs it in workerd with a fresh local D1 and KV (Workers AI and Vectorize are stand-ins), and checks the MCP tools, the OAuth sign-in, the REST endpoints and every cron. No Cloudflare account is involved. On a pull request CI also runs it on the base branch and compares the answers; when the pull request changes no Worker code (`src/`, `db/`, `public/`, `wrangler.jsonc`), a changed answer fails the job, because it can only have come from a dependency change.
 - from `installer/`: `npm ci` and `npm run bundle-worker`
 - on macOS and Windows: `npx tsc --noEmit` in `installer/`, then `cargo test --manifest-path installer/src-tauri/Cargo.toml`
 

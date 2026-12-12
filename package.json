@@ -11,6 +11,7 @@
     "ux:chat": "node scripts/ux-chat.mjs",
     "predeploy": "node scripts/predeploy-guard.mjs",
     "check:scope": "node scripts/check-scope.mjs",
+    "smoke": "node scripts/smoke/worker-smoke.mjs",
     "deploy": "wrangler deploy",
     "deploy:worker": "node scripts/release.mjs worker",
     "deploy:app": "node scripts/release.mjs app",
