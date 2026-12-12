@@ -100,9 +100,9 @@ const UNREACHABLE: &str = "http://127.0.0.1:1";
 /// non-empty, so nothing breaks if a caller uses a different string.
 pub const DEFAULT_TOKEN: &str = "demo";
 
-/// AI tools a demo brain starts out believing are connected — the two the app
-/// can connect, Claude Code and Cursor.
-const OAUTH_CONNECTIONS: u32 = 2;
+/// AI tools a demo brain starts out believing are connected — the three the
+/// app can connect: Claude Code, Cursor and Devin.
+const OAUTH_CONNECTIONS: u32 = 3;
 
 const THREADS: usize = 3;
 
@@ -126,8 +126,8 @@ pub struct Options {
     /// How many AI tools this brain believes are connected through the browser
     /// OAuth flow, before anything disconnects them.
     ///
-    /// Two, because that is what the app can connect: Claude Code and Cursor.
-    /// A count rather than a fixed reply so the route can report what it
+    /// Three, because that is what the app can connect: Claude Code, Cursor
+    /// and Devin. A count rather than a fixed reply so the route can report what it
     /// actually closed and then report nothing left, which is the sequence a
     /// user sees when they press the button twice.
     pub oauth_connections: u32,
@@ -1000,9 +1000,9 @@ mod tests {
         // A literal, not `OAUTH_CONNECTIONS`. Comparing the constant to itself
         // would pass whatever the demo brain claimed to hold — set it to 0 and
         // this stays green while the screen reports "0 connections closed" for a
-        // brain the app says has two connected tools. The number is the point:
-        // it is what the app can connect, Claude Code and Cursor.
-        assert_eq!(body["revoked"], 2);
+        // brain the app says has three connected tools. The number is the point:
+        // it is what the app can connect: Claude Code, Cursor and Devin.
+        assert_eq!(body["revoked"], 3);
         assert_eq!(body["failed"], 0);
 
         let (status, body) = post(&url, "/oauth/revoke-all").await;

@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Installs, upgrades, checks or removes the Second Brain hooks in Devin's user
+# configuration (($XDG_CONFIG_HOME or ~/.config)/devin/config.json).
+#
+#   bash install.sh https://your-worker.workers.dev your-token   install or upgrade
+#   bash install.sh                                              reuse ~/.config/second-brain/config.json, or prompt
+#   bash install.sh --check                                      prove the hooks reach the Worker
+#   bash install.sh --uninstall                                  remove only our entries
+#
+# Credentials go to ~/.config/second-brain/config.json (the same file the CLI,
+# the desktop app and every other adapter already use), never into Devin's
+# config or the hook command line. The merge is strict-JSON only: Devin accepts
+# JSONC, but this installer refuses a commented/trailing-comma config rather
+# than discarding the user's comments. On Windows use install.ps1, which reads
+# %APPDATA%\devin\config.json.
+
+set -euo pipefail
+
+HOOKS_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_DIR="$HOME/.config/second-brain"
+CONFIG_FILE="$CONFIG_DIR/config.json"
+if [[ -n "${DEVIN_CONFIG_FILE:-}" ]]; then
+  DEVIN_CONFIG="$DEVIN_CONFIG_FILE"
+else
+  XDG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+  DEVIN_CONFIG="$XDG_BASE/devin/config.json"
+fi
+
+MODE="install"
+case "${1:-}" in
+  --check) MODE="check"; shift ;;
+  --uninstall) MODE="uninstall"; shift ;;
+  -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+esac
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "Error: Node.js is required to run the hook scripts." >&2
+  exit 1
+fi
+
+if [[ "$MODE" == "check" ]]; then
+  NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}" exec node "$HOOKS_DIR/check.js"
+fi
+
+if [[ "$MODE" == "install" ]]; then
+  WORKER_URL="${1:-}"
+  TOKEN="${2:-}"
+  if [[ -z "$WORKER_URL" && -z "$TOKEN" && -f "$CONFIG_FILE" ]]; then
+    echo "Using credentials from $CONFIG_FILE"
+  else
+    if [[ -z "$WORKER_URL" || -z "$TOKEN" ]]; then
+      if [[ ! -t 0 ]]; then
+        echo "Usage: bash install.sh <worker-url> <auth-token>   (no TTY to prompt on)" >&2
+        exit 2
+      fi
+      [[ -z "$WORKER_URL" ]] && read -rp "Enter your Second Brain worker URL (e.g. https://your-worker.workers.dev): " WORKER_URL
+      [[ -z "$TOKEN" ]] && { read -rsp "Enter your AUTH_TOKEN: " TOKEN; echo; }
+    fi
+    while [[ "$WORKER_URL" == */ ]]; do WORKER_URL="${WORKER_URL%/}"; done
+    if [[ ! "$WORKER_URL" =~ ^https?:// ]]; then
+      echo "Error: worker URL must start with http:// or https://" >&2
+      exit 1
+    fi
+    mkdir -p "$CONFIG_DIR"
+    WORKER_URL="$WORKER_URL" TOKEN="$TOKEN" CONFIG_FILE="$CONFIG_FILE" node "$HOOKS_DIR/write-credentials.js"
+    chmod 600 "$CONFIG_FILE" 2>/dev/null || true
+    echo "Wrote $CONFIG_FILE (mode 600)"
+  fi
+fi
+
+node "$HOOKS_DIR/merge-config.js" --file "$DEVIN_CONFIG" --hooks-dir "$HOOKS_DIR" --mode "$MODE"
+
+if [[ "$MODE" == "uninstall" ]]; then
+  echo "Done. Credentials in $CONFIG_FILE were left in place."
+  exit 0
+fi
+
+echo
+echo "Done. Second Brain hooks installed for Devin CLI/Desktop."
+echo "  SessionStart:      recalls project context before the first local turn"
+echo "  UserPromptSubmit:  stores sanitized user turns locally (no network)"
+echo "  SessionEnd:        saves the session excerpt (needs Worker 3.0+)"
+echo
+echo "Restart open Devin sessions so they load the new hooks."
+echo "Verify with: bash $HOOKS_DIR/install.sh --check"
+echo "Connect MCP tools with: devin mcp add -s user second-brain <your-worker>/mcp && devin mcp login second-brain"
