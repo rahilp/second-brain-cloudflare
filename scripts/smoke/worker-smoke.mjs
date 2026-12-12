@@ -65,6 +65,9 @@ function normalize(text, origin) {
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z?/g, "<time>")
     .replace(/\d{4}-\d{2}-\d{2}/g, "<date>")
     .replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}/g, "<date>")
+    // History lines keep a clock after the date ("<date> 07:39 UTC"). Two
+    // healthy runs a minute apart must still compare equal.
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*UTC)?\b/g, "<time>")
     .replace(/\b1[6-9]\d{11}\b/g, "<ms>")
     .replace(/\b1[6-9]\d{8}\b/g, "<s>")
     .replace(/"pcv1-[^"]*"/g, '"pcv1-<etag>"')
