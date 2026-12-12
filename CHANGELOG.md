@@ -2,6 +2,20 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.1.1] - 2026-12-12
+
+**Security**
+
+- Dependency updates clear every advisory `npm audit` reports, from 23 findings to 0, including a critical one in `cross-spawn` and high-severity ones in `undici`, `ws`, `sharp` and `zod`. The zod advisory let oversized input exhaust the Worker's memory. The Worker's AI tool connection libraries move to `agents` 0.36 and MCP SDK 2.4.
+
+**Fixes**
+
+- The tool list AI clients read is unchanged by the zod update. The new zod writes the `update` tool's `valid_from` and `valid_until` fields in a form some strict clients reject, and a client that rejects one tool can drop the whole list. The Worker now writes them in the form clients already accept.
+
+**Other**
+
+- Every pull request now runs the real Worker bundle in Cloudflare's runtime and uses it like an AI client: the tool list, a full session of tool calls, OAuth sign-in, the REST endpoints and every cron. It needs no Cloudflare account. Run it locally with `npm run smoke`.
+
 ## [4.1.0] - 2026-12-11
 
 **New**
