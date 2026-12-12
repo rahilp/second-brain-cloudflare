@@ -136,6 +136,33 @@ describe("prompt-store persistence", () => {
     expect(store.readPrompts("s1", cacheDir)).toEqual(["good turn"]);
   });
 
+  it("reads back a long non-ASCII prompt it accepted at write time", () => {
+    const cacheDir = tmp();
+    // 4500 CJK characters serialize to ~13.5 KB of UTF-8 — legitimate input
+    // under the 8000-character turn cap that a byte-mismatched read ceiling
+    // used to drop silently.
+    const cjk = "夜".repeat(4500);
+    const stored = store.appendPrompt({ sessionId: "s1", promptId: "p1", text: cjk, token: "token", cacheDir, now: 1 });
+    expect(stored.stored).toBe(true);
+    expect(store.readPrompts("s1", cacheDir)).toEqual([cjk]);
+    // Non-BMP characters (surrogate pairs) must round-trip too.
+    const emoji = "🧠".repeat(3000);
+    store.appendPrompt({ sessionId: "s1", promptId: "p2", text: emoji, token: "token", cacheDir, now: 2 });
+    expect(store.readPrompts("s1", cacheDir)).toEqual([cjk, emoji]);
+  });
+
+  it("pruning removes corrupt files instead of leaving them invisible to every cap", () => {
+    const cacheDir = tmp();
+    store.appendPrompt({ sessionId: "s1", promptId: "p1", text: "good turn", token: "token", cacheDir, now: 1 });
+    const dir = store.sessionDir("s1", cacheDir);
+    const corrupt = join(dir, "999999999999999-0-corrupt.json");
+    writeFileSync(corrupt, "not json");
+    // A second append prunes the session; the corrupt file must not survive it.
+    store.appendPrompt({ sessionId: "s1", promptId: "p2", text: "another turn", token: "token", cacheDir, now: 2 });
+    expect(existsSync(corrupt)).toBe(false);
+    expect(store.readPrompts("s1", cacheDir)).toEqual(["good turn", "another turn"]);
+  });
+
   it("rejects missing session ids and empty/stripped prompts", () => {
     const cacheDir = tmp();
     expect(store.appendPrompt({ sessionId: "", promptId: "p", text: "hello", token: "token", cacheDir }).reason).toBe("missing-session");
@@ -167,6 +194,44 @@ describe("prompt-store persistence", () => {
     const result = store.appendPrompt({ sessionId: "s1", promptId: "p", text: "hello", token: "token", cacheDir });
     expect(statSync(store.storeRoot(cacheDir)).mode & 0o777).toBe(0o700);
     expect(statSync(result.file).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("session-end capture flow", () => {
+  const turnA = "Please move the nightly digest onto its own cron trigger and keep a log line whenever it stops early on a busy day.";
+  const turnB = "Also cap it at twenty entries per run so it never runs away, and cover that cap with a quick regression test.";
+  const stageTurns = (cacheDir: string, sessionId: string) => {
+    store.appendPrompt({ sessionId, promptId: "p1", text: turnA, token: "test-token", cacheDir, now: 1 });
+    store.appendPrompt({ sessionId, promptId: "p2", text: turnB, token: "test-token", cacheDir, now: 2 });
+  };
+  const withStubFetch = async <T,>(run: () => Promise<T>): Promise<T> => {
+    const realFetch = global.fetch;
+    // @ts-expect-error test stub
+    global.fetch = async (url: string) => {
+      const u = new URL(String(url));
+      if (u.pathname === "/health") return new Response(JSON.stringify({ ok: true, version: "4.0.0" }), { status: 200 });
+      if (u.pathname === "/capture") return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      throw new Error("unreachable");
+    };
+    try { return await run(); } finally { global.fetch = realFetch; }
+  };
+
+  it("removes the local prompt store after a successful capture", async () => {
+    const cacheDir = tmp();
+    stageTurns(cacheDir, "s-cap");
+    const dir = store.sessionDir("s-cap", cacheDir) as string;
+    expect(existsSync(dir)).toBe(true);
+    const result = await withStubFetch(() => end.runSessionEnd({ session_id: "s-cap" }, { env: credsEnv, cacheDir }));
+    expect(result).toMatchObject({ sent: true });
+    expect(store.readPrompts("s-cap", cacheDir)).toEqual([]);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("removes the store even when the capture never leaves the machine", async () => {
+    const cacheDir = tmp();
+    stageTurns(cacheDir, "s-no-creds");
+    await end.runSessionEnd({ session_id: "s-no-creds" }, { env: {}, configPath: join(cacheDir, "missing.json"), cacheDir });
+    expect(store.readPrompts("s-no-creds", cacheDir)).toEqual([]);
   });
 });
 
@@ -213,7 +278,7 @@ describe("merge-config", () => {
     }
     expect(merged.hooks.SessionStart[0].hooks[0].timeout).toBe(10);
     expect(merged.hooks.UserPromptSubmit[0].hooks[0].timeout).toBe(2);
-    expect(merged.hooks.SessionEnd[0].hooks[0].timeout).toBe(30);
+    expect(merged.hooks.SessionEnd[0].hooks[0].timeout).toBe(45);
     expect(entryCommands(merged, "SessionStart")[0]).toMatch(/node ".*\/devin-hooks\/session-start\.js"$/);
   });
 
@@ -287,5 +352,39 @@ describe("merge-config", () => {
     expect(merge.resolveUserConfigFile({}, "win32", "C:/Home")).toBe(join("C:/Home", "AppData", "Roaming", "devin", "config.json"));
     expect(merge.resolveUserConfigFile({ XDG_CONFIG_HOME: "/xdg" }, "linux", "/home/u")).toBe(join("/xdg", "devin", "config.json"));
     expect(merge.resolveUserConfigFile({}, "linux", "/home/u")).toBe(join("/home/u", ".config", "devin", "config.json"));
+  });
+
+  it("defaults --file to the platform user config instead of erroring out", () => {
+    const args = merge.parseArgs(["--hooks-dir", "/hooks"]);
+    expect(args.file).toBe(merge.resolveUserConfigFile());
+    expect(() => merge.parseArgs([])).toThrow(/usage/);
+  });
+
+  it("quotes the hook command for the shell of the machine it runs on", () => {
+    const command = merge.hookCommand("/tmp/my hooks", "session-start.js");
+    if (process.platform === "win32") {
+      expect(command).toBe('node "/tmp/my hooks/session-start.js"');
+    } else {
+      // POSIX single quotes: nothing inside them expands, and a single quote
+      // in the path itself is closed, escaped and reopened.
+      expect(command).toBe("node '/tmp/my hooks/session-start.js'");
+      expect(merge.hookCommand("/it's/hooks", "session-start.js"))
+        .toBe("node '/it'\\''s/hooks/session-start.js'");
+    }
+    // Whatever the platform, the whole path is inside quotes.
+    expect(command.endsWith("'") || command.endsWith('"')).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("writeMergedConfig writes through a symlinked config to its real target", () => {
+    const { symlinkSync, lstatSync } = require("node:fs");
+    const dir = tmp();
+    const real = join(dir, "real-config.json");
+    const link = join(dir, "link-config.json");
+    writeFileSync(real, JSON.stringify({ hooks: {} }));
+    symlinkSync(real, link);
+    merge.writeMergedConfig({ file: link, hooksDir: HOOKS_DIR, mode: "install" });
+    // The symlink itself survives as a symlink, and the target got the merge.
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(real, "utf8")).hooks.SessionStart).toHaveLength(1);
   });
 });

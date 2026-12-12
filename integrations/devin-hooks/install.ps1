@@ -48,8 +48,9 @@ function Stop-WithError {
 
 $HooksDir = $PSScriptRoot
 $HomeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-$AppData = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $HomeDir "AppData\Roaming" }
-$DevinConfig = if ($env:DEVIN_CONFIG_FILE) { $env:DEVIN_CONFIG_FILE } else { Join-Path $AppData "devin\config.json" }
+# The platform default config path is merge-config.js's own job; only an
+# explicit override is passed down.
+$DevinConfig = if ($env:DEVIN_CONFIG_FILE) { $env:DEVIN_CONFIG_FILE } else { "" }
 $ConfigDir = Join-Path $HomeDir ".config\second-brain"
 $ConfigFile = Join-Path $ConfigDir "config.json"
 $Mode = "install"
@@ -68,7 +69,15 @@ if ($Check) {
 }
 
 if ($Mode -eq "install") {
-  if ([string]::IsNullOrWhiteSpace($WorkerUrl) -and [string]::IsNullOrWhiteSpace($Token) -and (Test-Path $ConfigFile)) {
+  $CredentialsUsable = $false
+  if (Test-Path $ConfigFile) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $ErrorActionPreference = "Continue"
+    & node (Join-Path $HooksDir "write-credentials.js") --validate $ConfigFile 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $CredentialsUsable = $true }
+    $ErrorActionPreference = "Stop"
+  }
+  if ([string]::IsNullOrWhiteSpace($WorkerUrl) -and [string]::IsNullOrWhiteSpace($Token) -and $CredentialsUsable) {
     Write-Host "Using credentials from $ConfigFile"
   } else {
     if ([string]::IsNullOrWhiteSpace($WorkerUrl) -or [string]::IsNullOrWhiteSpace($Token)) {
@@ -107,9 +116,11 @@ if ($Mode -eq "install") {
   }
 }
 
+$MergeArgs = @((Join-Path $HooksDir "merge-config.js"), "--hooks-dir", $HooksDir, "--mode", $Mode)
+if ($DevinConfig) { $MergeArgs = @((Join-Path $HooksDir "merge-config.js"), "--file", $DevinConfig, "--hooks-dir", $HooksDir, "--mode", $Mode) }
 $PSNativeCommandUseErrorActionPreference = $false
 $ErrorActionPreference = "Continue"
-& node (Join-Path $HooksDir "merge-config.js") --file $DevinConfig --hooks-dir $HooksDir --mode $Mode
+& node @MergeArgs
 $mergeCode = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
 if ($mergeCode -ne 0) { exit $mergeCode }

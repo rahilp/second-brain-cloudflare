@@ -19,18 +19,15 @@ set -euo pipefail
 HOOKS_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="$HOME/.config/second-brain"
 CONFIG_FILE="$CONFIG_DIR/config.json"
-if [[ -n "${DEVIN_CONFIG_FILE:-}" ]]; then
-  DEVIN_CONFIG="$DEVIN_CONFIG_FILE"
-else
-  XDG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
-  DEVIN_CONFIG="$XDG_BASE/devin/config.json"
-fi
+# The platform default config path is merge-config.js's own job; only an
+# explicit override is passed down.
+DEVIN_CONFIG="${DEVIN_CONFIG_FILE:-}"
 
 MODE="install"
 case "${1:-}" in
   --check) MODE="check"; shift ;;
   --uninstall) MODE="uninstall"; shift ;;
-  -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
 esac
 
 if ! command -v node >/dev/null 2>&1; then
@@ -45,7 +42,11 @@ fi
 if [[ "$MODE" == "install" ]]; then
   WORKER_URL="${1:-}"
   TOKEN="${2:-}"
-  if [[ -z "$WORKER_URL" && -z "$TOKEN" && -f "$CONFIG_FILE" ]]; then
+  CREDENTIALS_USABLE=""
+  if [[ -f "$CONFIG_FILE" ]] && node "$HOOKS_DIR/write-credentials.js" --validate "$CONFIG_FILE" 2>/dev/null; then
+    CREDENTIALS_USABLE=1
+  fi
+  if [[ -z "$WORKER_URL" && -z "$TOKEN" && -n "$CREDENTIALS_USABLE" ]]; then
     echo "Using credentials from $CONFIG_FILE"
   else
     if [[ -z "$WORKER_URL" || -z "$TOKEN" ]]; then
@@ -68,7 +69,13 @@ if [[ "$MODE" == "install" ]]; then
   fi
 fi
 
-node "$HOOKS_DIR/merge-config.js" --file "$DEVIN_CONFIG" --hooks-dir "$HOOKS_DIR" --mode "$MODE"
+# Without an explicit DEVIN_CONFIG_FILE the platform default is resolved by
+# merge-config.js itself, so the path logic lives in exactly one place.
+MERGE_ARGS=(--hooks-dir "$HOOKS_DIR" --mode "$MODE")
+if [[ -n "${DEVIN_CONFIG_FILE:-}" ]]; then
+  MERGE_ARGS=(--file "$DEVIN_CONFIG" "${MERGE_ARGS[@]}")
+fi
+node "$HOOKS_DIR/merge-config.js" "${MERGE_ARGS[@]}"
 
 if [[ "$MODE" == "uninstall" ]]; then
   echo "Done. Credentials in $CONFIG_FILE were left in place."

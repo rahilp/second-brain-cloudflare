@@ -193,13 +193,15 @@ describe('devin hooks trust boundaries', () => {
     expect(merged.hooks.SessionEnd[0].matcher).toBe('');
     // SessionStart recall has its own internal 3 s network cap; the 10 s hook
     // timeout is headroom, not budget. UserPromptSubmit is local-only, so 2 s
-    // is already generous. SessionEnd's 30 s covers one 20 s capture attempt.
+    // is already generous. SessionEnd's worst case is sequential — git lookup,
+    // spool flush, the rare uncached health check, then the 20 s capture POST —
+    // so 45 s leaves headroom over that sum plus startup.
     expect(merged.hooks.SessionStart[0].hooks[0].timeout).toBe(10);
     expect(merged.hooks.UserPromptSubmit[0].hooks[0].timeout).toBe(2);
-    expect(merged.hooks.SessionEnd[0].hooks[0].timeout).toBe(30);
+    expect(merged.hooks.SessionEnd[0].hooks[0].timeout).toBe(45);
   });
 
-  it('the merge never writes anything but object hook arrays, even from a hostile starting config', () => {
+  it('the merge preserves foreign entries verbatim — even malformed ones — and adds exactly one command of ours', () => {
     const hostile = {
       hooks: {
         SessionStart: [{ matcher: '', hooks: [{ type: 'command', command: 'echo user' }] }, 'garbage', null],
@@ -208,6 +210,10 @@ describe('devin hooks trust boundaries', () => {
     };
     const merged = merge.mergeConfig(hostile, devinHooksDir, 'install');
     expect(merged.hooks.PreToolUse[0].hooks[0].command).toBe('echo guard');
+    // Not the installer's business to clean the user's own config: entries it
+    // does not recognize survive untouched, garbage included.
+    expect(merged.hooks.SessionStart).toContain('garbage');
+    expect(merged.hooks.SessionStart).toContain(null);
     const commands = merged.hooks.SessionStart.flatMap((entry: any) => Array.isArray(entry?.hooks) ? entry.hooks.map((h: any) => h.command) : []);
     expect(commands).toContain('echo user');
     expect(commands.filter((c: string) => c.includes('/devin-hooks/session-start.js'))).toHaveLength(1);

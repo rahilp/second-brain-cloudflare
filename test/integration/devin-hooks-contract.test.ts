@@ -173,9 +173,13 @@ describe("session-start.js", () => {
     behaviour.recallDelayMs = 6000;
     const started = Date.now();
     const result = await runHook("session-start.js", startPayload());
-    expect(Date.now() - started).toBeLessThan(6000);
+    // The failure line reports the step's share of the deadline — always a
+    // little under the nominal 3 s cap because startup time is already spent,
+    // never the 6 s the server would have taken. The elapsed bound is the real
+    // proof, with room for node startup and shutdown on a loaded machine.
+    expect(result.stderr).toMatch(/^\[Second Brain\] recall failed: no reply within [123]\.\ds/);
+    expect(Date.now() - started).toBeLessThan(4500);
     expect(result.code).toBe(1);
-    expect(result.stderr).toMatch(/^\[Second Brain\] recall failed: no reply within [0-3]\.\ds/);
   }, 10000);
 
   it("does nothing without credentials and honours the recall opt-out", async () => {

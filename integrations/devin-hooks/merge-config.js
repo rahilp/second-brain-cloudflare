@@ -16,7 +16,11 @@ const MANAGED_EVENTS = ['SessionStart', 'UserPromptSubmit', 'SessionEnd'];
 const SCRIPT_TIMEOUTS = {
   'session-start.js': 10,
   'user-prompt.js': 2,
-  'session-end.js': 30,
+  // SessionEnd's own worst case is sequential: git remote lookup (2 s), spool
+  // flush (3 s), the rare uncached /health check (5 s) and the capture POST
+  // (20 s) — 30 s before Node startup and stdin parsing, so a 30 s timeout
+  // could kill a slow-but-successful upload before it is even spooled.
+  'session-end.js': 45,
 };
 const SCRIPT_NAMES = Object.keys(SCRIPT_TIMEOUTS);
 
@@ -34,7 +38,17 @@ function normalizePathForCommand(file) {
 }
 
 function quoteCommandPath(file) {
-  return `"${normalizePathForCommand(file).replace(/"/g, '\\"')}"`;
+  const normalized = normalizePathForCommand(file);
+  if (process.platform === 'win32') {
+    // cmd.exe offers no way to escape a double quote inside a quoted string,
+    // but no Windows path may contain one — so double quotes alone are correct
+    // for every legal path. (A `%` in the path remains significant to cmd.exe;
+    // no quoting style can prevent that, so it is not handled here.)
+    return `"${normalized}"`;
+  }
+  // POSIX shells: single quotes are the only quoting with no expansion at
+  // all — inside double quotes `$`, backticks and `\` would stay significant.
+  return `'${normalized.replace(/'/g, "'\\''")}'`;
 }
 
 function hookCommand(hooksDir, script) {
@@ -128,13 +142,19 @@ function readStrictConfig(file) {
 }
 
 function writeMergedConfig({ file, hooksDir, mode }) {
-  const config = readStrictConfig(file);
+  // Dotfiles-style symlinks are resolved to their target: a rename over the
+  // symlink itself would silently replace the link with a regular file.
+  let target = file;
+  try {
+    if (fs.lstatSync(file).isSymbolicLink()) target = fs.realpathSync(file);
+  } catch { /* a missing config is fine — it is created below */ }
+  const config = readStrictConfig(target);
   const next = mergeConfig(config, hooksDir, mode);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak-${Date.now()}`);
-  const tmp = `${file}.tmp-${process.pid}`;
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  if (fs.existsSync(target)) fs.copyFileSync(target, `${target}.bak-${Date.now()}`);
+  const tmp = `${target}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
-  fs.renameSync(tmp, file);
+  fs.renameSync(tmp, target);
   return next;
 }
 
@@ -149,7 +169,8 @@ function parseArgs(argv) {
     else if (arg === '--install') out.mode = 'install';
     else throw new MergeConfigError(`unknown argument: ${arg}`, 'usage');
   }
-  if (!out.file || !out.hooksDir) throw new MergeConfigError('usage: node merge-config.js --file <config.json> --hooks-dir <dir> [--mode install|uninstall]', 'usage');
+  if (!out.hooksDir) throw new MergeConfigError('usage: node merge-config.js --hooks-dir <dir> [--file <config.json>] [--mode install|uninstall]', 'usage');
+  if (!out.file) out.file = resolveUserConfigFile();
   if (out.mode !== 'install' && out.mode !== 'uninstall') throw new MergeConfigError('--mode must be install or uninstall', 'usage');
   return out;
 }

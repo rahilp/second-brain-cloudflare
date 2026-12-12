@@ -359,10 +359,10 @@ impl Demo {
     /// to close a door has to be demonstrable, or the one screen that must not
     /// lie is the one nobody ever sees.
     ///
-    /// Counts down rather than replying with a fixed number: pressing the button
-    /// twice reports two connections closed and then none left, which is the
-    /// real sequence. A constant `{ ok: true, revoked: 2 }` would report closing
-    /// connections that were already closed.
+    /// Counts down rather than replying with a fixed number: the first press
+    /// reports every live connection closed and the next one none left, which
+    /// is the real sequence. A constant count would report closing connections
+    /// that were already closed.
     fn revoke_all(&self) -> Value {
         let mut state = self.state.lock().unwrap();
         let live = state.oauth_connections.unwrap_or(self.options.oauth_connections);
@@ -987,7 +987,7 @@ mod tests {
     /// Disconnecting reports what it closed, then reports nothing left.
     ///
     /// The second call is the point of the test. A demo route that always
-    /// answered `{ revoked: 2 }` would tell a user it had just closed two
+    /// answered with a fixed count would tell a user it had just closed
     /// connections that were already closed — and this is the one action whose
     /// entire value is that its report can be believed.
     #[tokio::test]

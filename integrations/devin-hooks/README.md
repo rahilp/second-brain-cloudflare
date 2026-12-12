@@ -7,7 +7,7 @@ user config and hooks.
 
 They are independent of the MCP server. **For recall you can rely on, also
 connect the MCP server and let the model call its `recall` tool** (see
-[Devin Instructions](https://github.com/rahilp/second-brain-cloudflare/wiki/Devin-Instructions)).
+[Devin Instructions](../../AI_Instructions/DEVIN_INSTRUCTIONS.md)).
 The session-start hook is a head start, not a guarantee.
 
 ## What the hooks do
@@ -39,8 +39,11 @@ carries only a `reason` plus the common ids, and the on-disk session database
 is private and undocumented. So `UserPromptSubmit` — which does carry the
 typed `prompt` — keeps a sanitized copy of each user turn in
 `~/.cache/second-brain/devin-prompts/<session>/` (0600 files in 0700
-directories, written to a temporary name and renamed into place, symlinks
-refused), and `SessionEnd` sends one capture built from the last few of them.
+directories on POSIX — on Windows the mode bits do not exist and privacy comes
+from the user-profile ACL on the cache directory instead — written to a
+temporary name and renamed into place, symlinks refused), and `SessionEnd`
+sends one capture built from the last few of them. With `$XDG_CACHE_HOME` set
+the store follows it; on Windows the default is `%USERPROFILE%\.cache`.
 
 The store is deliberately small and self-cleaning:
 
@@ -121,7 +124,7 @@ project:
       { "matcher": "", "hooks": [{ "type": "command", "command": "node \"/absolute/path/to/devin-hooks/user-prompt.js\"", "timeout": 2 }] }
     ],
     "SessionEnd": [
-      { "matcher": "", "hooks": [{ "type": "command", "command": "node \"/absolute/path/to/devin-hooks/session-end.js\"", "timeout": 30 }] }
+      { "matcher": "", "hooks": [{ "type": "command", "command": "node \"/absolute/path/to/devin-hooks/session-end.js\"", "timeout": 45 }] }
     ]
   }
 }
@@ -211,7 +214,11 @@ not a session worth keeping.
 
 Capture also requires **Worker 3.0 or newer** (`GET /health` reports the
 version, cached for 24 h). Against an older brain, recall still works and the
-capture is skipped with one notice per day.
+capture is skipped with one notice per day. One more distinction matters here:
+3.0 is when the `/capture` endpoint appeared, but the `devin-session` source
+and its transcript treatment on the dashboard arrive with the Worker release
+that ships this integration — until your brain is redeployed to it, a capture
+is still stored but without the Devin transcript semantics.
 
 ## Opt out
 
@@ -222,7 +229,8 @@ SECOND_BRAIN_HOOK_CAPTURE_DEVIN=0     # no capture from Devin specifically, reca
 ```
 
 The per-client switch is checked at `UserPromptSubmit` time too, so opting
-out means nothing is even staged locally.
+out means nothing is even staged locally. Captures already spooled for retry
+are held back as well — not deleted, so they resume if you opt back in.
 
 ## Failure lines you will see
 

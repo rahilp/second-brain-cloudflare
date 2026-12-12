@@ -5,6 +5,20 @@
 // and install.ps1 invoke the same code instead of drifting apart.
 const fs = require('node:fs');
 
+// `--validate <file>` exits 0 only when the file is JSON with a usable
+// workerUrl and authToken, so the installers can tell real credentials apart
+// from an empty or malformed leftover before deciding to reuse them.
+if (process.argv[2] === '--validate') {
+  const target = process.argv[3];
+  let ok = false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(target, 'utf8'));
+    ok = Boolean(parsed && typeof parsed.workerUrl === 'string' && parsed.workerUrl.trim()
+      && typeof parsed.authToken === 'string' && parsed.authToken.trim());
+  } catch { /* unreadable or malformed */ }
+  process.exit(ok ? 0 : 1);
+}
+
 const { WORKER_URL, TOKEN, CONFIG_FILE } = process.env;
 if (!WORKER_URL || !TOKEN || !CONFIG_FILE) {
   console.error('WORKER_URL, TOKEN and CONFIG_FILE are required');

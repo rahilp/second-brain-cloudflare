@@ -19,6 +19,13 @@ const core = require('../agent-hooks-core/core');
 const STORE_DIR_NAME = 'devin-prompts';
 const MAX_TURNS_PER_SESSION = 6;
 const MAX_TURN_CHARS = 8000;
+// Read-side size ceiling for one serialized prompt record, in bytes. It must
+// accept everything appendPrompt can legitimately write: a turn is capped in
+// UTF-16 units, but the file is UTF-8 JSON, so the same turn costs up to 6
+// bytes per unit (a control character serialized as XXXX). Anything less
+// would make a valid long non-ASCII prompt write successfully and then be
+// unreadable — and invisible to pruning too.
+const MAX_RECORD_BYTES = MAX_TURN_CHARS * 6 + 512;
 const MAX_SESSION_BYTES = 64 * 1024;
 const MAX_SESSIONS = 64;
 const MAX_TOTAL_BYTES = 1024 * 1024;
@@ -93,7 +100,7 @@ function readRecord(file) {
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW);
     const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.size > MAX_TURN_CHARS + 4096) return null;
+    if (!st.isFile() || st.size > MAX_RECORD_BYTES) return null;
     const parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || typeof parsed.text !== 'string' || !parsed.text) return null;
     return {
@@ -125,9 +132,20 @@ function removePath(target) {
   }
 }
 
-/** Oldest prompt files beyond the per-session count/byte caps are removed. */
+/** Oldest prompt files beyond the per-session count/byte caps are removed. Corrupt files go first: a record readRecord cannot parse would otherwise sit invisible to every cap forever. */
 function pruneSession(dir) {
-  const records = readRecords(dir);
+  const valid = new Set();
+  const records = [];
+  for (const file of promptFiles(dir)) {
+    const record = readRecord(file);
+    if (record) {
+      valid.add(file);
+      records.push(record);
+    }
+  }
+  for (const file of promptFiles(dir)) {
+    if (!valid.has(file)) removePath(file);
+  }
   let total = records.reduce((n, record) => n + record.size, 0);
   let excess = records.length - MAX_TURNS_PER_SESSION;
   for (const record of records) {
@@ -263,6 +281,7 @@ module.exports = {
   STORE_DIR_NAME,
   MAX_TURNS_PER_SESSION,
   MAX_TURN_CHARS,
+  MAX_RECORD_BYTES,
   MAX_SESSION_BYTES,
   MAX_SESSIONS,
   MAX_TOTAL_BYTES,

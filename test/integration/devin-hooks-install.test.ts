@@ -23,7 +23,7 @@ function expectShape(config: any) {
   }
   expect(config.hooks.SessionStart[0].hooks[0].timeout).toBe(10);
   expect(config.hooks.UserPromptSubmit[0].hooks[0].timeout).toBe(2);
-  expect(config.hooks.SessionEnd[0].hooks[0].timeout).toBe(30);
+  expect(config.hooks.SessionEnd[0].hooks[0].timeout).toBe(45);
 }
 
 function mixedExistingConfig() {
@@ -110,6 +110,24 @@ describe.skipIf(!hasBash)("integrations/devin-hooks/install.sh", () => {
     const result = run([]);
     expect(result.status, result.stderr).toBe(0);
     expectShape(read());
+  });
+
+  it("does not silently reuse a malformed credentials file", () => {
+    mkdirSync(join(home, ".config", "second-brain"), { recursive: true });
+    writeFileSync(sharedConfig, "{ not json");
+    // No arguments, no TTY: the installer must not report success on hooks
+    // that would never have credentials — it fails the same as a missing file.
+    expect(run([]).status).toBe(2);
+    // Explicit arguments replace the malformed file instead of merging into it.
+    const result = run(["https://w.example", "tok"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(sharedConfig, "utf8"))).toEqual({ workerUrl: "https://w.example", authToken: "tok" });
+  });
+
+  it("does not silently reuse a credentials file missing the token", () => {
+    mkdirSync(join(home, ".config", "second-brain"), { recursive: true });
+    writeFileSync(sharedConfig, JSON.stringify({ workerUrl: "https://w.example" }));
+    expect(run([]).status).toBe(2);
   });
 
   it("exits 2 instead of prompting when there is no TTY and no credentials", () => {
@@ -219,5 +237,17 @@ describe.skipIf(!hasPowerShell)("integrations/devin-hooks/install.ps1", () => {
     expect(result.status).toBe(1);
     expect(result.stderr + result.stdout).toContain("not valid strict JSON");
     expect(readFileSync(devinConfig, "utf8")).toBe(broken);
+  });
+
+  it("does not silently reuse a malformed credentials file", () => {
+    mkdirSync(join(home, ".config", "second-brain"), { recursive: true });
+    writeFileSync(sharedConfig, "{ not json");
+    // No parameters, no console: failing closed beats reporting success on
+    // hooks that would never have credentials.
+    expect(run([]).status).toBe(2);
+    // Explicit parameters replace the malformed file.
+    const result = run(["-WorkerUrl", "https://w.example", "-Token", "tok"]);
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+    expect(JSON.parse(readFileSync(sharedConfig, "utf8"))).toEqual({ workerUrl: "https://w.example", authToken: "tok" });
   });
 });
