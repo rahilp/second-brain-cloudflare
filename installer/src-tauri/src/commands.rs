@@ -760,6 +760,10 @@ pub struct ToolStatus {
     /// Size of that one-time download in MB, for the note under the checkbox.
     /// `None` when a usable runtime is already there or this platform has none.
     pub node_download_mb: Option<u64>,
+    /// Set when there is no usable `node` and the private one cannot be set up
+    /// here (a system that is too old, or a runtime that was tried and does not
+    /// run). The checkbox is turned off and says why; nothing is downloaded.
+    pub node_blocked: Option<node_runtime::CantRun>,
 }
 
 /// Demo-only switch that shows the private Node.js download on a machine that
@@ -769,9 +773,26 @@ fn demo_hides_node(dry_run: bool) -> bool {
     dry_run && std::env::var_os("SECOND_BRAIN_DEMO_NO_NODE").is_some()
 }
 
+/// Demo-only: pretend this Mac is too old for the private Node.js, to show the
+/// note under the checkbox. Ignored outside dry-run.
+fn demo_old_mac(dry_run: bool) -> bool {
+    dry_run && std::env::var_os("SECOND_BRAIN_DEMO_OLD_MAC").is_some()
+}
+
+/// Demo-only: the hooks result a dry-run Connect reports, by its serialized
+/// name (`runtimeOffline`, `needsAttention`, ...), so every message can be
+/// looked at. Ignored outside dry-run.
+fn demo_hooks_outcome(dry_run: bool) -> Option<HooksOutcome> {
+    if !dry_run {
+        return None;
+    }
+    let name = std::env::var("SECOND_BRAIN_DEMO_HOOKS").ok()?;
+    serde_json::from_value(serde_json::Value::String(name)).ok()
+}
+
 /// The download note is only worth showing when Connect would download.
-fn download_mb_if_needed(system_usable: bool, private_installed: bool) -> Option<u64> {
-    if system_usable || private_installed {
+fn download_mb_if_needed(system_usable: bool, private_installed: bool, blocked: bool) -> Option<u64> {
+    if system_usable || private_installed || blocked {
         None
     } else {
         node_runtime::download_megabytes()
@@ -781,11 +802,20 @@ fn download_mb_if_needed(system_usable: bool, private_installed: bool) -> Option
 #[tauri::command]
 pub async fn detect_tools(session: State<'_, SetupSession>) -> Result<ToolStatus, String> {
     let hide_node = demo_hides_node(session.dry_run);
+    let old_mac = demo_old_mac(session.dry_run);
     // Resolving `node` goes through a login shell; keep it off the main thread.
     Ok(tauri::async_runtime::spawn_blocking(move || {
         let home = dirs::home_dir().unwrap_or_default();
         let node_available = !hide_node && node_runtime::system_is_usable(node_runtime::system_node_major());
-        let private_installed = !hide_node && node_runtime::runtime_root().is_some_and(|r| node_runtime::installed(&r).is_some());
+        let root = node_runtime::runtime_root();
+        let private_installed = !hide_node && root.as_deref().is_some_and(|r| node_runtime::installed(r).is_some());
+        let blocked = if node_available || private_installed {
+            None
+        } else if old_mac {
+            Some(node_runtime::CantRun::MacTooOld)
+        } else {
+            root.as_deref().and_then(|r| node_runtime::cant_run_here(&node_runtime::Machine::current(), r))
+        };
         ToolStatus {
             claude_code: mcp_config::detect(mcp_config::Tool::ClaudeCode, &home),
             cursor: mcp_config::detect(mcp_config::Tool::Cursor, &home),
@@ -793,7 +823,8 @@ pub async fn detect_tools(session: State<'_, SetupSession>) -> Result<ToolStatus
             codex: mcp_config::detect(mcp_config::Tool::Codex, &home),
             opencode: mcp_config::detect(mcp_config::Tool::OpenCode, &home),
             node_available,
-            node_download_mb: download_mb_if_needed(node_available, private_installed),
+            node_download_mb: download_mb_if_needed(node_available, private_installed, blocked.is_some()),
+            node_blocked: blocked,
         }
     })
     .await
@@ -805,25 +836,69 @@ pub async fn detect_tools(session: State<'_, SetupSession>) -> Result<ToolStatus
         opencode: false,
         node_available: false,
         node_download_mb: None,
+        node_blocked: None,
     }))
 }
 
 /// What happened to the session hooks on a Connect. MCP itself either worked
 /// (this is returned) or failed (the command returns an error).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+///
+/// The failures are told apart by whether trying again can help, because the
+/// message under the row says so: [`RuntimeOffline`](Self::RuntimeOffline) and
+/// [`Failed`](Self::Failed) are worth another click; the rest are not, and say
+/// what is true instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HooksOutcome {
     /// The "Save my sessions automatically" box was not checked.
     NotRequested,
     Installed,
-    /// MCP is connected, but the one-time Node.js download did not finish
-    /// (offline, a proxy, a checksum mismatch). Connect again retries it.
-    RuntimeFailed,
-    /// MCP is connected, but the hook installer did not finish.
+    /// MCP is connected, but the one-time Node.js download did not get
+    /// through (offline, a proxy, a stalled connection). Connect again retries.
+    RuntimeOffline,
+    /// MCP is connected, but this Mac is too old for the Node.js the hooks
+    /// need (macOS 13.5 or later). Nothing was downloaded.
+    RuntimeNeedsNewerMac,
+    /// The same for Linux (an older C library).
+    RuntimeNeedsNewerLinux,
+    /// MCP is connected, but the Node.js the hooks need cannot run on this
+    /// computer: it failed its checksum or did not start. Not fetched again.
+    RuntimeCantRun,
+    /// MCP is connected, but the hook installer did not finish (a timeout, a
+    /// full disk). Connect again may work.
     Failed,
+    /// MCP is connected, but a settings file the hooks must change is one the
+    /// app will not touch (a Claude Code settings file with comments in it, a
+    /// credentials file that is damaged or unreadable). It was left as it is,
+    /// and Connect again would stop at the same place.
+    NeedsAttention,
     /// This computer's shared settings file belongs to a different Second
     /// Brain, so the hooks were not set up rather than repoint it.
     OtherBrain,
+}
+
+impl HooksOutcome {
+    /// A failed [`node_runtime::ensure`], as the person is told about it.
+    fn from_runtime_failure(failure: node_runtime::Failure) -> Self {
+        use node_runtime::{CantRun, Failure};
+        match failure {
+            Failure::Offline => HooksOutcome::RuntimeOffline,
+            Failure::CantRun(CantRun::MacTooOld) => HooksOutcome::RuntimeNeedsNewerMac,
+            Failure::CantRun(CantRun::LinuxTooOld) => HooksOutcome::RuntimeNeedsNewerLinux,
+            Failure::CantRun(CantRun::Other) => HooksOutcome::RuntimeCantRun,
+            Failure::Other => HooksOutcome::Failed,
+        }
+    }
+
+    /// A shared credentials file that could not be checked or written.
+    fn from_config_error(e: &cli_config::CliConfigError) -> Self {
+        match e {
+            cli_config::CliConfigError::Malformed | cli_config::CliConfigError::Unreadable(_) => {
+                HooksOutcome::NeedsAttention
+            }
+            cli_config::CliConfigError::Io(_) => HooksOutcome::Failed,
+        }
+    }
 }
 
 /// Progress of the one-time Node.js download, for the row being connected.
@@ -899,20 +974,53 @@ fn connect_codex(home: &std::path::Path, mcp_url: &str) -> Result<(), mcp_config
     })
 }
 
-/// Which node the hooks should run with: `None` for the person's own (new
-/// enough) `node`, or the private runtime, downloaded on first use.
-async fn hooks_node(app: &AppHandle, tool_id: &str) -> Result<Option<std::path::PathBuf>, node_runtime::RuntimeError> {
-    let system_usable = tauri::async_runtime::spawn_blocking(|| {
-        node_runtime::system_is_usable(node_runtime::system_node_major())
-    })
-    .await
-    .unwrap_or(false);
-    if system_usable {
-        return Ok(None);
+/// The node the session hooks are registered with.
+enum NodeChoice {
+    /// The person's own `node`, new enough. Its absolute path when the login
+    /// shell gave one, so the hooks do not depend on the PATH a tool starts
+    /// them with; `None` falls back to `node` on PATH.
+    System(Option<std::path::PathBuf>),
+    /// The app's private copy, downloaded on first use.
+    Private(std::path::PathBuf),
+}
+
+impl NodeChoice {
+    /// What the installer is told to register.
+    fn path(&self) -> Option<&std::path::Path> {
+        match self {
+            NodeChoice::System(path) => path.as_deref(),
+            NodeChoice::Private(path) => Some(path),
+        }
+    }
+
+    /// Only the private copy is something clean-up has to know about.
+    fn private(&self) -> Option<&std::path::Path> {
+        match self {
+            NodeChoice::System(_) => None,
+            NodeChoice::Private(path) => Some(path),
+        }
+    }
+}
+
+/// Which node the hooks should run with: the person's own when it is new
+/// enough, else the private runtime, downloaded on first use (and refused,
+/// without downloading, where it cannot run: see [`node_runtime::ensure_at`]).
+async fn hooks_node(app: &AppHandle, tool_id: &str) -> Result<NodeChoice, node_runtime::RuntimeError> {
+    let system = tauri::async_runtime::spawn_blocking(node_runtime::system_node).await.unwrap_or(None);
+    if let Some(node) = system.filter(|n| node_runtime::system_is_usable(Some(n.major))) {
+        return Ok(NodeChoice::System(node.path));
     }
     node_runtime::ensure(progress_emitter(app.clone(), tool_id.to_string()))
         .await
-        .map(Some)
+        .map(NodeChoice::Private)
+}
+
+/// Whether to delete old runtime versions after a hooks Connect: only when it
+/// finished, and only when it also wrote down which node it used. Clean-up
+/// works from that record, so a Connect that could not update it never
+/// triggers a deletion.
+fn should_clean_up_runtime(outcome: HooksOutcome, recorded: bool) -> bool {
+    outcome == HooksOutcome::Installed && recorded
 }
 
 /// Picks (or downloads) the node for the hooks, writes the shared credentials
@@ -941,8 +1049,9 @@ async fn install_hooks(app: &AppHandle, tool: mcp_config::Tool, tool_id: &str, h
             return HooksOutcome::OtherBrain;
         }
         Ok(Some((_, Err(e)))) => {
-            log::warn!("hook install: credentials file unreadable: {e}");
-            return HooksOutcome::Failed;
+            // Damaged or unreadable: left exactly as it is, and no download.
+            log::warn!("hook install: credentials file cannot be used: {e}");
+            return HooksOutcome::from_config_error(&e);
         }
         Ok(None) => {
             log::warn!("hook install skipped: no stored connection on this computer");
@@ -960,39 +1069,45 @@ async fn install_hooks(app: &AppHandle, tool: mcp_config::Tool, tool_id: &str, h
         Ok(node) => node,
         Err(e) => {
             log::warn!("private Node.js setup failed: {e}");
-            return HooksOutcome::RuntimeFailed;
+            return HooksOutcome::from_runtime_failure(e.failure());
         }
     };
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
+    let (outcome, recorded) = tauri::async_runtime::spawn_blocking(move || {
         match cli_config::write_config_for_hooks(&home, &info.worker_url, &info.auth_token) {
             Ok(cli_config::SharedConfig::Written) => {}
             Ok(cli_config::SharedConfig::OtherBrain) => {
                 log::info!("hook install skipped: config.json points at a different Second Brain");
-                return HooksOutcome::OtherBrain;
+                return (HooksOutcome::OtherBrain, false);
             }
             Err(e) => {
                 log::warn!("hook install: credentials file write failed: {e}");
-                return HooksOutcome::Failed;
+                return (HooksOutcome::from_config_error(&e), false);
             }
         }
-        if let Err(e) = hook_install::install(tool, &info.auth_token, node.as_deref()) {
+        if let Err(e) = hook_install::install(tool, &info.auth_token, node.path()) {
             log::warn!("hook install for {tool:?} failed: {e}");
-            return HooksOutcome::Failed;
+            let outcome = if e.needs_attention() { HooksOutcome::NeedsAttention } else { HooksOutcome::Failed };
+            return (outcome, false);
         }
-        if let Some(root) = node_runtime::runtime_root() {
-            if let Err(e) = node_runtime::record_hooks(&root, hook_install::folder_for(tool), node.as_deref()) {
-                log::warn!("could not record which Node.js the hooks use: {e}");
-            }
-        }
-        HooksOutcome::Installed
+        let recorded = match node_runtime::runtime_root() {
+            Some(root) => match node_runtime::record_hooks(&root, hook_install::folder_for(tool), node.private()) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("could not record which Node.js the hooks use: {e}");
+                    false
+                }
+            },
+            None => false,
+        };
+        (HooksOutcome::Installed, recorded)
     })
     .await
-    .unwrap_or(HooksOutcome::Failed);
+    .unwrap_or((HooksOutcome::Failed, false));
     drop(lease);
     // Old runtime versions go only once every tool that used one has been
     // re-registered with the current one (see node_runtime's module docs),
     // and only when no other Connect is mid-way.
-    if outcome == HooksOutcome::Installed {
+    if should_clean_up_runtime(outcome, recorded) {
         let _ = tauri::async_runtime::spawn_blocking(|| {
             if let Some(root) = node_runtime::runtime_root() {
                 for removed in node_runtime::remove_unused_if_idle(&root) {
@@ -1018,14 +1133,21 @@ pub async fn connect_tool(
     let outcome = details_from_anywhere(&session)
         .ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
     let home = dirs::home_dir().ok_or_else(|| user_err(locale, Key::ErrorNoHomeFolder))?;
-    // "Save my sessions automatically" is checked by default in the UI.
-    let want_hooks = install_hooks.unwrap_or(true);
+    // Session hooks send conversation text to the brain, so they are only set
+    // up when the webview says so (it passes the checkbox, which starts
+    // checked). A call that leaves it out gets no hooks.
+    let want_hooks = install_hooks.unwrap_or(false);
     if session.dry_run {
         // Demo mode must not touch real tool configs, the credentials file,
         // the hook folder or the runtime folder. It still shows what the
         // person would see, including the one-time download.
         let hooks = if !want_hooks {
             HooksOutcome::NotRequested
+        } else if let Some(forced) = demo_hooks_outcome(true) {
+            if forced == HooksOutcome::RuntimeOffline {
+                simulate_runtime_download(&app, &tool_id).await;
+            }
+            forced
         } else {
             if demo_hides_node(true) {
                 simulate_runtime_download(&app, &tool_id).await;
@@ -5210,5 +5332,111 @@ mod tests {
         assert_eq!(url, crate::demo_brain::base_url());
         assert!(url.starts_with("http://127.0.0.1:"), "got {url}");
         assert_eq!(token, "demo");
+    }
+}
+
+#[cfg(test)]
+mod hooks_tests {
+    use super::*;
+
+    #[test]
+    fn hooks_outcomes_say_whether_trying_again_helps() {
+        use node_runtime::{CantRun, Failure};
+        // Worth another click: offline, or a failure that was not about this computer.
+        assert_eq!(HooksOutcome::from_runtime_failure(Failure::Offline), HooksOutcome::RuntimeOffline);
+        assert_eq!(HooksOutcome::from_runtime_failure(Failure::Other), HooksOutcome::Failed);
+        // Not worth it: each says what is true instead.
+        assert_eq!(
+            HooksOutcome::from_runtime_failure(Failure::CantRun(CantRun::MacTooOld)),
+            HooksOutcome::RuntimeNeedsNewerMac
+        );
+        assert_eq!(
+            HooksOutcome::from_runtime_failure(Failure::CantRun(CantRun::LinuxTooOld)),
+            HooksOutcome::RuntimeNeedsNewerLinux
+        );
+        assert_eq!(
+            HooksOutcome::from_runtime_failure(Failure::CantRun(CantRun::Other)),
+            HooksOutcome::RuntimeCantRun
+        );
+        // A damaged or unreadable credentials file is permanent; a failed write is not.
+        let unreadable = cli_config::CliConfigError::Unreadable(std::io::Error::other("x"));
+        assert_eq!(HooksOutcome::from_config_error(&unreadable), HooksOutcome::NeedsAttention);
+        assert_eq!(
+            HooksOutcome::from_config_error(&cli_config::CliConfigError::Malformed),
+            HooksOutcome::NeedsAttention
+        );
+        let write = cli_config::CliConfigError::Io(std::io::Error::other("disk full"));
+        assert_eq!(HooksOutcome::from_config_error(&write), HooksOutcome::Failed);
+    }
+
+    /// The names the webview switches on (installer/src/shared.ts).
+    #[test]
+    fn hooks_outcomes_serialize_to_the_names_the_webview_uses() {
+        let names: Vec<String> = [
+            HooksOutcome::NotRequested,
+            HooksOutcome::Installed,
+            HooksOutcome::RuntimeOffline,
+            HooksOutcome::RuntimeNeedsNewerMac,
+            HooksOutcome::RuntimeNeedsNewerLinux,
+            HooksOutcome::RuntimeCantRun,
+            HooksOutcome::Failed,
+            HooksOutcome::NeedsAttention,
+            HooksOutcome::OtherBrain,
+        ]
+        .iter()
+        .map(|o| serde_json::to_value(o).unwrap().as_str().unwrap().to_string())
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "notRequested",
+                "installed",
+                "runtimeOffline",
+                "runtimeNeedsNewerMac",
+                "runtimeNeedsNewerLinux",
+                "runtimeCantRun",
+                "failed",
+                "needsAttention",
+                "otherBrain",
+            ]
+        );
+        assert_eq!(serde_json::to_value(node_runtime::CantRun::MacTooOld).unwrap(), "macTooOld");
+        assert_eq!(serde_json::to_value(node_runtime::CantRun::LinuxTooOld).unwrap(), "linuxTooOld");
+        assert_eq!(serde_json::to_value(node_runtime::CantRun::Other).unwrap(), "other");
+    }
+
+    /// Old runtime versions are only deleted by a Connect that finished and
+    /// wrote down which node it used; a failed record means no deletion.
+    #[test]
+    fn runtime_clean_up_needs_a_finished_connect_with_a_saved_record() {
+        assert!(should_clean_up_runtime(HooksOutcome::Installed, true));
+        assert!(!should_clean_up_runtime(HooksOutcome::Installed, false));
+        for outcome in [
+            HooksOutcome::NotRequested,
+            HooksOutcome::RuntimeOffline,
+            HooksOutcome::Failed,
+            HooksOutcome::NeedsAttention,
+            HooksOutcome::OtherBrain,
+        ] {
+            assert!(!should_clean_up_runtime(outcome, true), "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn the_download_note_is_only_for_a_download_that_will_happen() {
+        assert_eq!(download_mb_if_needed(true, false, false), None);
+        assert_eq!(download_mb_if_needed(false, true, false), None);
+        assert_eq!(download_mb_if_needed(false, false, true), None, "blocked computers download nothing");
+    }
+
+    #[test]
+    fn the_hooks_node_is_the_private_one_only_for_the_record() {
+        let system = NodeChoice::System(Some("/usr/local/bin/node".into()));
+        assert_eq!(system.path(), Some(std::path::Path::new("/usr/local/bin/node")));
+        assert_eq!(system.private(), None);
+        assert_eq!(NodeChoice::System(None).path(), None);
+        let private = NodeChoice::Private("/data/runtime/node-v1/bin/node".into());
+        assert_eq!(private.path(), private.private());
+        assert!(private.path().is_some());
     }
 }

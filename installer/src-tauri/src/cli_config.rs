@@ -26,8 +26,13 @@ pub fn config_path(home: &Path) -> PathBuf {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliConfigError {
-    #[error("could not read the CLI config file: {0}")]
+    /// Writing the file (or its folder) failed. Trying again may work.
+    #[error("could not write the CLI config file: {0}")]
     Io(#[from] std::io::Error),
+    /// The file is there but cannot be read (no permission, not text). It is
+    /// left alone, and nothing about trying again changes that.
+    #[error("could not read the CLI config file: {0}")]
+    Unreadable(std::io::Error),
     #[error("the CLI config file contains something unexpected")]
     Malformed,
 }
@@ -103,7 +108,7 @@ fn read_config_text(path: &Path) -> Result<Option<String>, CliConfigError> {
         Ok(text) if text.trim().is_empty() => Ok(None),
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(CliConfigError::Io(e)),
+        Err(e) => Err(CliConfigError::Unreadable(e)),
     }
 }
 
@@ -783,7 +788,7 @@ mod tests {
         // Not UTF-8: read_to_string fails, as it does for a permission error.
         let original: &[u8] = b"{\"workerUrl\":\"https://other.workers.dev\",\"authToken\":\"\xff\xfe\"}";
         fs::write(&path, original).unwrap();
-        assert!(matches!(existing_worker_url(&home), Err(CliConfigError::Io(_))));
+        assert!(matches!(existing_worker_url(&home), Err(CliConfigError::Unreadable(_))));
         assert!(names_other_brain(&home, URL).is_err());
         assert!(write_config(&home, URL, TOKEN).is_err());
         assert!(write_config_for_hooks(&home, URL, TOKEN).is_err());

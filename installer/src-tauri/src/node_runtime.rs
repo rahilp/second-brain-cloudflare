@@ -211,7 +211,8 @@ pub enum RuntimeError {
 }
 
 /// Why the private Node.js is not going to be set up on this computer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CantRun {
     /// macOS older than [`MIN_MACOS`].
     MacTooOld,

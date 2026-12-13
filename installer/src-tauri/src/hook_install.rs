@@ -350,6 +350,19 @@ pub enum HookInstallError {
     Failed { status: String, stderr: String },
 }
 
+impl HookInstallError {
+    /// Trying again cannot help: the installer refused a settings file that
+    /// is not plain JSON (comments, trailing commas) or not an object, and
+    /// left it as it was. Every installer words that refusal "Refusing to
+    /// touch <file>" (pinned by `installers_word_a_refusal_the_app_can_recognise`).
+    pub fn needs_attention(&self) -> bool {
+        matches!(self, HookInstallError::Failed { stderr, .. } if stderr.contains(REFUSAL_MARKER))
+    }
+}
+
+/// What every installer's refusal to edit a settings file starts with.
+const REFUSAL_MARKER: &str = "Refusing to touch";
+
 /// Removes `secret` from installer output before it is logged. The installers
 /// never print the token, but the log file travels, so this is belt and braces.
 pub fn scrub(text: &str, secret: &str) -> String {
@@ -428,6 +441,28 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.join("integrations")
+    }
+
+    #[test]
+    fn installers_word_a_refusal_the_app_can_recognise() {
+        // Every installer that merges into a settings file says so the same
+        // way when the file is not plain JSON; that is how the app tells a
+        // permanent refusal from a failure worth retrying.
+        let integrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations");
+        for folder in ["claude-code-hooks", "cursor-hooks", "codex-cli-hooks", "gemini-cli-hooks", "vscode-copilot-hooks"] {
+            for script in ["install.sh", "install.ps1"] {
+                let text = fs::read_to_string(integrations.join(folder).join(script)).unwrap();
+                assert!(text.contains(REFUSAL_MARKER), "{folder}/{script}");
+            }
+        }
+        let refused = HookInstallError::Failed {
+            status: "exit status: 1".into(),
+            stderr: "Refusing to touch /h/.claude/settings.json: it is not valid JSON (x).".into(),
+        };
+        assert!(refused.needs_attention());
+        let other = HookInstallError::Failed { status: "exit status: 1".into(), stderr: "Error: Node.js is required".into() };
+        assert!(!other.needs_attention());
+        assert!(!HookInstallError::TimedOut.needs_attention());
     }
 
     #[test]
