@@ -17,22 +17,53 @@ export const GRAPH_MAX_HOPS = 3;
 const GRAPH_FANOUT_CAP = 8;
 const GRAPH_MAX_NODES = 50;
 // Ceiling on the /graph view's node set, applied even when the caller asks for
-// no cap. The binding constraint is this codebase's self-imposed D1 budget of
-// 50 calls per invocation — NOT the platform's actual ceiling, which is 1,000
-// D1/KV/Vectorize calls per invocation (see
-// https://developers.cloudflare.com/workers/platform/limits/#subrequests). The
-// self-imposed budget is kept this tight for cost and 10 ms-CPU reasons, not
-// because the platform would throw at these counts. buildGraph costs
+// no cap. The binding constraint is the free plan's 10 ms CPU per invocation —
+// measured in December 2026 for #357, not assumed — and it already binds at
+// this value. What does NOT bind is any call-count ceiling: the platform
+// allows 1,000 D1/KV/Vectorize calls per invocation (see
+// https://developers.cloudflare.com/workers/platform/limits/#subrequests) and
+// this codebase's self-imposed budget of 50 is a design choice a deliberate
+// decision could relax, so neither justifies the number. CPU does, as follows.
+//
+// A graph open reads its rows into the isolate before it renders them, and
+// everything the isolate does with a row is CPU the free plan bills: the JS
+// that filters, dedupes and serializes, and the deserialization of every row
+// D1 returns. Network wait and the SQL execution itself cost nothing against
+// the 10 ms, which is why a wall-clock guess cannot answer the question the
+// measurement answered. The fixture: 8,000 entries, 32k edges (~4 outbound per
+// node, degree ~8 — the dense end of a real brain), one personal workspace, a
+// member caller, warm path. Measured through wrangler's local workerd D1,
+// whose rows_read is the platform's own count, with the isolate share timed
+// inside a real workerd as buildGraph's wall minus the time inside its D1
+// awaits — a local proxy, since no isolate CPU meter exists outside
+// production, but a conservative one:
+//
+//   cap      rows_read   rows returned   pure isolate JS
+//   1500       43,267          20,427          ~4 ms
+//   3000       86,632          40,940         ~15 ms
+//   6000      164,933          77,615         ~42 ms
+//
+// The pure-JS column alone rules out 3000: it passes the 10 ms ceiling before
+// a single returned row is deserialized. At 1500 the same column leaves only
+// ~6 ms of headroom for the deserialization of the 20k rows the view reads
+// back — costing what it costs, this cap already sits at the ceiling rather
+// than under it, and every doubling of the node set roughly doubles every
+// column. The cap therefore stays at 1500 because the CPU is already spent,
+// not because a statement counter says so.
+//
+// D1's free tier of 5M rows read per day is the secondary bound: at the
+// measured rows_read it yields 115 daily graph opens at this cap if /graph
+// were the brain's only consumer — comfortable here, but 57 at 3000 and 30 at
+// 6000, against a budget capture and recall draw from too, so it would bind
+// soon after CPU did.
+//
+// buildGraph costs
 //
 //   1 (edge scan) + ceil(N/D1_MAX_BOUND_PARAMS) (node hydration)
 //                 + ceil(N/EDGE_QUERY_BATCH)    (edge hydration)
 //
 // D1 queries for N nodes, plus one KV read for the config. At N=1500 that is
-// 1 + 15 + 30 = 46, or 47 with the KV read. N=1600 lands on exactly 50 with
-// nothing spare, and anything from 1634 up exceeds this codebase's self-imposed
-// budget outright — which would be a graph tab costing more D1 calls and CPU
-// than this codebase allows itself for every free-plan brain that large, and
-// runGraphPass backfills edges nightly, so a brain arrives there on its own.
+// 1 + 15 + 30 = 46, or 47 with the KV read.
 //
 // That formula is the IDENTITY-LESS arithmetic — the cron callers. A scoped
 // caller costs more, and it always did: the scope bindings share each
@@ -48,11 +79,11 @@ const GRAPH_MAX_NODES = 50;
 // in the hydration's projection and the author's name arrives through a LEFT
 // JOIN on it, so there is no per-view statement and no per-author bound
 // parameter. A whole served request adds the identity batch and the KV config
-// read: 50 for a member at N=1500, the entire self-imposed budget with nothing
-// spare. THAT TOTAL IS PINNED by "costs exactly this many subrequests at
-// GRAPH_VIEW_MAX_NODES" in test/integration/graph-team-aware.test.ts — change it
-// deliberately or not at all, and remember a cold isolate still pays
-// initializeDatabase's DDL on top (#282).
+// read: 50 for a member at N=1500, the entire self-imposed budget. THAT TOTAL
+// IS PINNED by "costs exactly this many subrequests at GRAPH_VIEW_MAX_NODES"
+// in test/integration/graph-team-aware.test.ts — change it deliberately or
+// not at all, and remember a cold isolate still pays initializeDatabase's DDL
+// on top (#282).
 //
 // 47 is the WARM figure for the identity-less path. On a cold isolate the
 // budget is shared with initializeDatabase, which fires under waitUntil and spends about 12 more on
@@ -62,11 +93,6 @@ const GRAPH_MAX_NODES = 50;
 // the cold one. That is #282 (probe sqlite_master once instead of issuing
 // twelve blind statements, taking cold /graph from 59 to 48), not something a
 // lower cap here can fix: the tax is fixed, so it eats any N.
-//
-// Recompute the formula above before raising this, and count the cold case as
-// well as the warm one. D1's 5M rows/day cap is the secondary bound and is
-// nowhere near binding here; sizing against it is what produced a number that
-// blew this codebase's self-imposed cost budget (though not the platform's).
 //
 // It is a legibility limit too: the packed-cluster canvas is unreadable well
 // before 1500 nodes.
