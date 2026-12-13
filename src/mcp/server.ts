@@ -2,7 +2,7 @@ import { MAX_INPUT_TAGS, MAX_INPUT_TAG_CHARS, projectSlugError, projectTagError,
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { resolveConfig, type Config } from "../config";
 import { z } from "zod";
-import { registerMemoryExplorer, memoryExplorerToolMeta, explorerCards, explorerResultMeta, recallCards, type ExplorerCardInput } from "../ui/memory-explorer";
+import { registerMemoryExplorer, memoryExplorerToolMeta } from "../ui/memory-explorer";
 import { SB_VERSION, type Env } from "../env";
 import { RECALL_MAX_TOP_K, SEMANTIC_UNAVAILABLE_DETAIL, VECTORIZE_FIX_HINT } from "../constants";
 import { buildEntryFilterQuery, captureEntry } from "../capture/entry";
@@ -29,7 +29,7 @@ import { VOLATILITY_VALUES, withVolatility, type Volatility } from "../memory/vo
 import { WHEN_KIND_VALUES, parseExplicitWhen } from "../when/input";
 import { recallEntries } from "../recall/search";
 import { maybeMarkFollowed, maybeMarkFollowedMany } from "../recall/log";
-import { renderRecall, memoryHeader, validityBracket, standingSection } from "../recall/render";
+import { renderRecallText, memoryHeader, validityBracket, standingSection } from "../recall/render";
 import { parseSupersededBy, validitySummary } from "../recall/validity-view";
 import { RECALL_OUTPUT_BUDGET, SNIPPET_MAX_CHARS, snippetOf, truncationNote } from "../recall/snippet";
 import { buildPromptCapsule } from "../prompt-capsule/build";
@@ -1263,12 +1263,7 @@ export function buildMcpServer(
         return { content: [{ type: "text", text: notice + standingText + `Nothing found matching that query.\n\nreceipt: ${receipt}` }] };
       }
 
-      const { text: recallText, rendered } = renderRecall(matches, insight, { queryTokens, config: cfg, compoundStale, asOf: asOfHeader, standing, receipt });
-      return {
-        content: [{ type: "text", text: notice + recallText }],
-        // Cards come from the matches the text kept, so a card never shows a row the text cut.
-        _meta: explorerResultMeta(recallCards(rendered, { queryTokens, maxChars: cfg.SNIPPET_MAX_CHARS })),
-      };
+      return { content: [{ type: "text", text: notice + renderRecallText(matches, insight, { queryTokens, config: cfg, compoundStale, asOf: asOfHeader, standing, receipt }) }] };
     }
   );
 
@@ -1368,9 +1363,6 @@ export function buildMcpServer(
       // full. Oversized rows are cut and marked so the caller can fetch them.
       const budgetCfg = await resolveConfig(env);
       const blocks: string[] = [];
-      // Memory Explorer cards, one per block shown, built from the same masked or
-      // snippet text the block uses: a held row's content never reaches a card.
-      const cardInputs: ExplorerCardInput[] = [];
       let used = 0;
       let omitted = 0;
       const rows = results as Record<string, any>[];
@@ -1387,12 +1379,10 @@ export function buildMcpServer(
         // hides the text, labeled "unrecognized" rather than shown as safe.
         const held = isHeld(tags);
         const reasonLabel = held ? (heldReason(tags) ?? "unrecognized") : null;
-        let shown: { text: string; truncated: boolean } | null = null;
         const block = held
           ? `${i + 1}. [held: ${reasonLabel}] ID: ${row.id as string}, content hidden from AI tools until released; call get only if the user asks to see it`
           : (() => {
               const s = snippetOf(row.content as string, budgetCfg.SNIPPET_MAX_CHARS);
-              shown = s;
               const body = s.truncated ? `${s.text}${truncationNote(row.id as string, s)}` : s.text;
               const validity = validitySummary({
                 createdAt: row.created_at as number,
@@ -1416,20 +1406,11 @@ export function buildMcpServer(
         }
         used += block.length;
         blocks.push(block);
-        cardInputs.push({
-          id: row.id as string,
-          preview: shown?.text ?? "",
-          truncated: shown?.truncated ?? false,
-          held,
-          source: row.source,
-          workspace: layerOfRow(identity, row),
-          createdAt: row.created_at,
-        });
       }
       let text = blocks.join("\n\n");
       if (omitted > 0) text += `\n\n${omitted} more entr${omitted > 1 ? "ies" : "y"} omitted to bound the response size. Lower n, or call get("<id>").`;
 
-      return { content: [{ type: "text", text }], _meta: explorerResultMeta(explorerCards(cardInputs)) };
+      return { content: [{ type: "text", text }] };
     }
   );
 

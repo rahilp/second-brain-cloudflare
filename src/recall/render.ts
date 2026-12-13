@@ -116,18 +116,11 @@ function asOfMarkers(m: RecallMatch, timezone: string): string {
   return parts.join("");
 }
 
-type RenderRecallOptions = { full?: boolean; queryTokens?: string[]; config?: Readonly<Config>; compoundStale?: CompoundStaleSignal; asOf?: { at: number; notRecordedBefore: number | null }; standing?: readonly StandingFire[]; receipt?: string };
-
-export function renderRecallText(matches: RecallMatch[], insight: string, opts: RenderRecallOptions = {}): string {
-  return renderRecall(matches, insight, opts).text;
-}
-
-/** The recall text, plus the matches whose blocks it kept (the rest were cut by the output budget). */
-export function renderRecall(
+export function renderRecallText(
   matches: RecallMatch[],
   insight: string,
-  opts: RenderRecallOptions = {},
-): { text: string; rendered: RecallMatch[] } {
+  opts: { full?: boolean; queryTokens?: string[]; config?: Readonly<Config>; compoundStale?: CompoundStaleSignal; asOf?: { at: number; notRecordedBefore: number | null }; standing?: readonly StandingFire[]; receipt?: string } = {},
+): string {
   const cfg = opts.config ?? DEFAULTS;
   const beliefs = opts.asOf ? matches.filter(m => m.retractedBelief) : [];
   const trueMatches = opts.asOf ? matches.filter(m => !m.retractedBelief) : matches;
@@ -209,7 +202,7 @@ export function renderRecall(
   }
   const body = insight ? `**Insight:** ${insight}\n\n---\n\n${text}` : text;
   const receiptLine = opts.receipt ? `\n\nreceipt: ${opts.receipt}` : "";
-  return { text: standing + (prefix ? prefix + body : body) + receiptLine, rendered: renderedMatches };
+  return standing + (prefix ? prefix + body : body) + receiptLine;
 }
 
 // A term is "rare" once its idf clears this (about one note in twenty holds it).

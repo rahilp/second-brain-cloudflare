@@ -9,15 +9,8 @@
  * the same text content list_recent and recall have always returned.
  *
  * Ported from the Memory Explorer in yusoofsh/secbrain (MIT), by @yusoofsh.
- *
- * Card previews (result._meta.explorer.cards) are built from the text the tool
- * already shows: the bounded snippet for an ordinary row, and a fixed notice for
- * a held row. A held row's content never reaches a card.
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { isHeld } from "../quarantine/tags";
-import { snippetOf } from "../recall/snippet";
-import type { RecallMatch } from "../recall/types";
 import { createHostBridge, EXPLORER_READ_TOOLS } from "./bridge";
 import { explorerStyles } from "./styles";
 
@@ -29,86 +22,6 @@ export const memoryExplorerToolMeta = {
   ui: { resourceUri: MEMORY_EXPLORER_URI },
   "openai/ui": { entrypoints: [{ type: "global" }, { type: "thread" }] },
 };
-
-export const MAX_CARDS = 10;
-export const MAX_CARD_PREVIEW = 600;
-export const MAX_CARDS_TOTAL = 6000;
-export const HELD_PREVIEW = "Held out of recall. Content hidden from AI tools until released.";
-
-export interface ExplorerCardInput {
-  id: string;
-  /** Text the tool already shows for this row. Ignored for a held row. */
-  preview: string;
-  truncated: boolean;
-  held: boolean;
-  source?: unknown;
-  workspace?: unknown;
-  createdAt?: unknown;
-}
-
-export interface ExplorerCard {
-  id: string;
-  preview: string;
-  truncated: boolean;
-  held: boolean;
-  source: string | null;
-  workspace: "personal" | "company" | "unknown";
-  createdAt: number | null;
-}
-
-/** Bound and project card data. Rows here were already authorized and scoped by the calling tool. */
-export function explorerCards(items: readonly ExplorerCardInput[]): ExplorerCard[] {
-  let remaining = MAX_CARDS_TOTAL;
-  const cards: ExplorerCard[] = [];
-  for (const item of items.slice(0, MAX_CARDS)) {
-    const text = item.held ? HELD_PREVIEW : String(item.preview ?? "");
-    const room = Math.min(MAX_CARD_PREVIEW, remaining);
-    if (room < 100 && text.length > room) break;
-    const preview = text.slice(0, room);
-    remaining -= preview.length;
-    cards.push({
-      id: String(item.id),
-      preview,
-      truncated: !item.held && (item.truncated || text.length > preview.length),
-      held: item.held,
-      // The text output names no source or date for a held row, so neither does its card.
-      source: !item.held && typeof item.source === "string" ? item.source.slice(0, 80) : null,
-      workspace: item.workspace === "company" ? "company" : item.workspace === "personal" ? "personal" : "unknown",
-      createdAt: !item.held && typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : null,
-    });
-  }
-  return cards;
-}
-
-/**
- * Cards for recall results. recall already drops held rows, so the held check
- * here is a second gate: a quarantine tag, or text that was held at an as-of
- * date, masks the preview. Retracted beliefs are context for another result,
- * not answers, so they get no card.
- */
-export function recallCards(matches: readonly RecallMatch[], opts: { maxChars: number; queryTokens?: string[] }): ExplorerCard[] {
-  const items: ExplorerCardInput[] = [];
-  for (const m of matches) {
-    if (m.retractedBelief) continue;
-    const held = isHeld(m.tags ?? []) || Boolean(m.asOfHeld);
-    const s = held ? null : snippetOf(m.content ?? "", opts.maxChars, { queryTokens: opts.queryTokens });
-    items.push({
-      id: m.id,
-      preview: s ? s.text : "",
-      truncated: s ? s.truncated : false,
-      held,
-      source: m.source,
-      workspace: m.workspace,
-      createdAt: m.createdAt,
-    });
-    if (items.length >= MAX_CARDS) break;
-  }
-  return explorerCards(items);
-}
-
-export function explorerResultMeta(cards: ExplorerCard[]) {
-  return { explorer: { cards } };
-}
 
 export function registerMemoryExplorer(server: McpServer): void {
   server.registerResource(
