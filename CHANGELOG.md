@@ -7,6 +7,7 @@ All notable changes to Second Brain are documented here. Version numbers match `
 **New**
 
 - Devin CLI and Devin Desktop support: session hooks recall project context when a local session starts and save the conversation when it ends, installed with a non-destructive merge into Devin's user config that preserves existing hooks. The desktop app can also connect Devin's MCP configuration alongside Claude Code and Cursor. Cloud sessions are not captured (Devin does not fire `SessionEnd` there); they can still use the MCP `recall` tool. See [`integrations/devin-hooks/`](integrations/devin-hooks/).
+- The desktop app sets up automatic session saving on a computer without Node.js. The first Connect with "Save my sessions automatically" on downloads the official Node.js 26.13.1 (LTS) build into the app's own folder, checks it against a SHA-256 built into the app, and points the hooks at it. No admin rights or system changes, and a Node.js 18 or newer already on the computer is used instead. The hook installers accept `SECOND_BRAIN_NODE=/absolute/path/to/node` to do the same by hand.
 
 ## [4.1.1] - 2026-12-12
 
