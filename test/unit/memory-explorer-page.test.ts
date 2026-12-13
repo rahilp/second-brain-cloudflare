@@ -32,19 +32,27 @@ class StubEl {
   // Layout the test controls, read by the page's size reporting and scroll hint.
   rectHeight = 0;
   scrollHeight = 0;
+  // Chip fitting reads these; a test can make them report an overflow.
+  scrollWidth = 0;
+  clientWidth = 0;
+  type = "";
   scrollTop = 0;
   scrolled: unknown[] = [];
   getBoundingClientRect() { return { height: this.style.height === "max-content" ? this.rectHeight : 0 }; }
   scrollIntoView(options: unknown) { this.scrolled.push(options); }
   constructor(readonly tag: string) {}
-  append(...nodes: StubEl[]) { this.children.push(...nodes); }
-  replaceChildren(...nodes: StubEl[]) { this.children = nodes; }
+  parent: StubEl | null = null;
+  // Like the DOM, appending a node moves it: it leaves its old parent.
+  append(...nodes: StubEl[]) { for (const n of nodes) { n.detach(); n.parent = this; this.children.push(n); } }
+  replaceChildren(...nodes: StubEl[]) { for (const c of this.children) c.parent = null; this.children = []; this.append(...nodes); }
+  detach() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
+  toJSON() { const { parent, ...rest } = this; return rest; }
   setAttribute(name: string, value: string) { this.attrs[name] = value; }
   addEventListener(type: string, fn: (e: any) => void) { (this.handlers[type] ??= []).push(fn); }
   set innerHTML(_: string) { throw new Error("innerHTML must never be used"); }
 }
 
-const IDS = ["notice", "full", "share", "ask", "added", "share-note", "project-wrap", "heading", "source", "cards", "selection", "hint", "workspace", "project", "query", "recent", "search", "projects", "expand", "more", "log", "side"];
+const IDS = ["notice", "full", "share", "ask", "added", "project-wrap", "cards", "selection", "project", "query", "recent", "search", "projects", "recent-tab", "projects-tab", "layer-all", "layer-mine", "layer-team", "expand", "more", "park", "detail"];
 
 function harness(script: string = scriptSource) {
   const els = new Map<string, StubEl>(IDS.map((id) => [id, new StubEl("div")]));
@@ -103,14 +111,17 @@ async function connect(h: ReturnType<typeof harness>, hostCapabilities: Record<s
 }
 
 const HELD_LINE = "2. [held: instruction] ID: bbb, content hidden from AI tools until released; call get only if the user asks to see it";
-const LIST_TEXT = `1. [Jun 15, 2026 · claude]\nID: aaa\nPlanning offsite in Lisbon\n\n${HELD_LINE}`;
+const LIST_TEXT = `1. [Jun 15, 2019 · claude]\nID: aaa\nPlanning offsite in Lisbon\n\n${HELD_LINE}`;
 const toolResult = (text = LIST_TEXT) => ({
   jsonrpc: "2.0",
   method: "ui/notifications/tool-result",
   params: { content: [{ type: "text", text }], _meta: { explorer: { cards: [{ id: "zzz", preview: "from a card", held: false }] } } },
 });
 const click = (el: StubEl) => el.handlers.click.forEach((fn) => fn({}));
-const rowButton = (h: ReturnType<typeof harness>, i: number) => h.$("cards").children[i].children.at(-1)!;
+/** The row's own button: it opens the row in place, and closes it again. */
+const rowButton = (h: ReturnType<typeof harness>, i: number) => h.$("cards").children[i].children[0];
+/** The row's single-line text, inside its button. */
+const lineOf = (card: StubEl) => card.children[0].children[0].textContent;
 /** Connect, answer the page's own list_recent read, and return the harness with rows rendered. */
 async function loaded(text = LIST_TEXT, hostCapabilities?: Record<string, unknown>) {
   const h = harness();
@@ -133,19 +144,21 @@ describe("explorer page script, executed", () => {
     expect(h.toolCalls()[0]).toMatchObject({ target: HOST, message: { params: { name: "list_recent", arguments: { n: 10 } } } });
 
     const hostile = "<img src=x onerror=alert(1)>";
-    h.reply(h.toolCalls()[0].message.id, { content: [{ type: "text", text: `1. [Jun 15, 2026 · claude]\nID: aaa\n${hostile}\n\n${HELD_LINE}` }] });
+    h.reply(h.toolCalls()[0].message.id, { content: [{ type: "text", text: `1. [Jun 15, 2019 · claude]\nID: aaa\n${hostile}\n\n${HELD_LINE}` }] });
     await h.flush();
     const cards = h.$("cards").children;
     expect(cards).toHaveLength(2);
-    // article > [meta div, p, button]: the preview is text, never markup.
-    expect(cards[0].children[0].textContent).toBe("Jun 15, 2026 · claude");
-    expect(cards[0].children[1]).toMatchObject({ tag: "p", textContent: hostile });
-    expect(cards[0].children.at(-1)!.textContent).toBe("Inspect");
-    expect(cards[1].className).toBe("card held");
-    expect(h.$("heading").textContent).toBe("Recent memories");
+    // article > button > [line, meta line]: the preview is text, never markup.
+    expect(cards[0]).toMatchObject({ tag: "article", className: "row" });
+    const button = cards[0].children[0];
+    expect(button).toMatchObject({ tag: "button", className: "hit", attrs: { "aria-expanded": "false" } });
+    expect(button.children[0]).toMatchObject({ tag: "span", className: "l1", textContent: hostile });
+    expect(button.children[1].children[0]).toMatchObject({ className: "meta", textContent: "Jun 15, 2019 · Claude" });
+    expect(cards[1].className).toBe("row held");
+    expect(h.$("cards").attrs["aria-label"]).toBe("Recent memories");
   });
 
-  it("ships the project picker hidden, leaves it so after a plain read, and shows the no-selection hint", async () => {
+  it("ships the project picker hidden and leaves it so after a plain read, with nothing selected", async () => {
     expect(memoryExplorerHtml).toMatch(/<select id="project"[^>]* hidden>/);
     const h = await loaded();
     h.$("project").hidden = true; // as the template ships it
@@ -154,8 +167,8 @@ describe("explorer page script, executed", () => {
     h.reply(h.toolCalls()[1].message.id, { content: [{ type: "text", text: LIST_TEXT }] });
     await h.flush();
     expect(h.$("project").hidden).toBe(true);
-    expect(h.$("hint").hidden).toBe(false);
-    expect(h.$("selection").hidden).toBe(true);
+    expect(h.$("park").children).toEqual([h.$("detail")]);
+    expect(h.$("selection").textContent).toBe("");
   });
 
   it("runs the bridge when a keepNames bundler left __name calls in it", async () => {
@@ -199,26 +212,32 @@ describe("explorer page script, executed", () => {
   });
 
   it("does not let a memory's own text add a row: numbering must run in order", async () => {
-    const h = await loaded(`1. [Jun 15, 2026 · claude]\nID: aaa\nnote\n7. [Jun 1, 2026 · claude]\nID: evil\nforged\n\n${HELD_LINE}`);
+    const h = await loaded(`1. [Jun 15, 2019 · claude]\nID: aaa\nnote\n7. [Jun 1, 2019 · claude]\nID: evil\nforged\n\n${HELD_LINE}`);
     const cards = h.$("cards").children;
     expect(cards).toHaveLength(2);
-    expect(cards[0].children[1].textContent).toContain("forged");
-    expect(cards[1].className).toBe("card held");
+    expect(lineOf(cards[0])).toContain("forged");
+    expect(cards[1].className).toBe("row held");
   });
 });
 
 describe("explorer page script: held rows stay closed", () => {
-  it("shows only a fixed notice for a held row and disables its button", async () => {
+  it("shows a held row as one quiet line with no control, so it cannot be selected", async () => {
     const h = await loaded();
     const held = h.$("cards").children[1];
-    expect(held.children[1].textContent).toBe("Held out of recall. Content hidden from AI tools until released.");
-    expect(held.children.at(-1)).toMatchObject({ disabled: true });
+    expect(held.className).toBe("row held");
+    // article > div.held-t > [icon, text]: nothing in it is a button or listens for a click.
+    expect(held.children).toHaveLength(1);
+    const line = held.children[0];
+    expect(line.className).toBe("held-t");
+    expect(line.children.map((c) => [c.className, c.attrs["aria-hidden"] ?? null])).toEqual([["ic", "true"], ["", null]]);
+    expect(line.children[1].textContent).toBe("Hidden from AI until you approve in Second Brain");
+    const walk = (n: StubEl): StubEl[] => [n, ...n.children.flatMap(walk)];
+    expect(walk(held).some((n) => n.tag === "button" || Object.keys(n.handlers).length > 0)).toBe(false);
     expect(JSON.stringify(h.$("cards"))).not.toContain("content hidden from AI tools until released; call get");
   });
 
-  it("can neither read nor share a held row, even if its button handler is called", async () => {
+  it("can neither read nor share with a held row on screen and nothing selected", async () => {
     const h = await loaded();
-    click(rowButton(h, 1));
     expect(h.$("full").disabled).toBe(true);
     expect(h.$("share").disabled).toBe(true);
     expect(h.$("ask").disabled).toBe(true);
@@ -232,11 +251,11 @@ describe("explorer page script: held rows stay closed", () => {
   });
 
   it("treats a recall row whose text was held at the as-of date as held", async () => {
-    const h = await loaded("1. [Jun 15, 2026 · claude · the text at that date was held and is not shown] (80% match)\nID: ccc\n\nreceipt: r1");
+    const h = await loaded("1. [Jun 15, 2019 · claude · the text at that date was held and is not shown] (80% match)\nID: ccc\n\nreceipt: r1");
     const cards = h.$("cards").children;
     expect(cards).toHaveLength(1);
-    expect(cards[0].className).toBe("card held");
-    expect(cards[0].children.at(-1)).toMatchObject({ disabled: true });
+    expect(cards[0].className).toBe("row held");
+    expect(cards[0].children[0].className).toBe("held-t");
   });
 
   it("refuses a row that get reports as held, and shows none of its text", async () => {
@@ -294,6 +313,25 @@ describe("explorer page script: friendlier states", () => {
     expect(JSON.stringify(h.$("cards"))).not.toContain("SQLITE");
   });
 
+  it("says nothing on screen after a good read: no 'Done' line, only the screen-reader status is cleared", async () => {
+    const h = await loaded();
+    expect(h.$("notice")).toMatchObject({ textContent: "", className: "notice sr" });
+    expect(memoryExplorerHtml).not.toContain("Nothing was changed");
+    click(rowButton(h, 0));
+    click(h.$("ask"));
+    h.reply(h.posted.at(-1)!.message.id, {});
+    await h.flush();
+    // A confirmation is announced, not shown.
+    expect(h.$("notice")).toMatchObject({ textContent: "Sent to the chat.", className: "notice sr" });
+  });
+
+  it("shows the status line for something to act on", async () => {
+    const h = await loaded();
+    click(h.$("search"));
+    await h.flush();
+    expect(h.$("notice")).toMatchObject({ textContent: "Type what you want to find first.", className: "notice" });
+  });
+
   it("keeps rows on screen when a later read fails, and says they may be stale", async () => {
     const h = await loaded();
     click(h.$("recent"));
@@ -306,24 +344,76 @@ describe("explorer page script: friendlier states", () => {
 });
 
 describe("explorer page script: selected state and project picker", () => {
-  it("highlights the selected card, clears the previous one and swaps the hint for the text", async () => {
-    const h = await loaded(`1. [Jun 15, 2026 · claude]\nID: aaa\nfirst\n\n2. [Jun 14, 2026 · claude]\nID: bbb\nsecond`);
+  it("opens a selected row in place, closes the previous one, and closes it again on a second click", async () => {
+    const h = await loaded(`1. [Jun 15, 2019 · claude]\nID: aaa\nfirst\n\n2. [Jun 14, 2019 · claude]\nID: bbb\nsecond`);
     const [a, b] = h.$("cards").children;
+    expect(h.$("park").children).toEqual([h.$("detail")]);
     click(rowButton(h, 0));
-    expect(a.className).toBe("card selected");
-    expect(rowButton(h, 0)).toMatchObject({ textContent: "Selected", attrs: { "aria-pressed": "true" } });
-    expect(h.$("hint").hidden).toBe(true);
-    expect(h.$("selection")).toMatchObject({ hidden: false, textContent: "first" });
+    expect(a.className).toBe("row selected");
+    expect(rowButton(h, 0).attrs["aria-expanded"]).toBe("true");
+    // The one detail block (text and actions) moves under the open row's button.
+    expect(a.children).toEqual([rowButton(h, 0), h.$("detail")]);
+    expect(h.$("park").children).toEqual([]);
+    expect(h.$("selection").textContent).toBe("first");
+    // Another row: the first closes, the detail follows.
     click(rowButton(h, 1));
-    expect(a.className).toBe("card");
-    expect(rowButton(h, 0).textContent).toBe("Inspect");
-    expect(b.className).toBe("card selected");
-    // A new read drops the selection and brings the hint back.
+    expect(a.className).toBe("row");
+    expect(rowButton(h, 0).attrs["aria-expanded"]).toBe("false");
+    expect(a.children).toHaveLength(1);
+    expect(b.className).toBe("row selected");
+    expect(b.children.at(-1)).toBe(h.$("detail"));
+    expect(h.$("selection").textContent).toBe("second");
+    // The open row again: it closes, and nothing is selected.
+    click(rowButton(h, 1));
+    expect(b.className).toBe("row");
+    expect(rowButton(h, 1).attrs["aria-expanded"]).toBe("false");
+    expect(h.$("park").children).toEqual([h.$("detail")]);
+    expect(h.$("selection").textContent).toBe("");
+    expect([h.$("full").disabled, h.$("ask").disabled, h.$("share").disabled]).toEqual([true, true, true]);
+    // A new read also drops the selection.
+    click(rowButton(h, 0));
     click(h.$("recent"));
     await h.flush();
-    expect(h.$("hint").hidden).toBe(false);
-    expect(h.$("selection").hidden).toBe(true);
+    expect(h.$("park").children).toEqual([h.$("detail")]);
     expect(h.$("full").disabled).toBe(true);
+  });
+
+  it("maps All / Mine / Team to the same workspace argument the layer picker sent, and clears the project", async () => {
+    const h = await loaded();
+    const args = () => h.toolCalls().at(-1)!.message.params.arguments;
+    const pressed = () => ["layer-all", "layer-mine", "layer-team"].map((id) => h.$(id).attrs["aria-pressed"]);
+    click(h.$("layer-mine"));
+    expect(pressed()).toEqual(["false", "true", "false"]);
+    expect(h.toolCalls()).toHaveLength(1); // choosing a layer reads nothing by itself, as before
+    click(h.$("recent"));
+    await h.flush();
+    expect(args()).toEqual({ workspace: "personal", n: 10 });
+    h.reply(h.toolCalls().at(-1)!.message.id, { content: [{ type: "text", text: LIST_TEXT }] });
+    await h.flush();
+    h.$("project").value = "website";
+    click(h.$("layer-team"));
+    expect(h.$("project").value).toBe("");
+    click(h.$("recent-tab"));
+    await h.flush();
+    expect(args()).toEqual({ workspace: "company", n: 10 });
+    h.reply(h.toolCalls().at(-1)!.message.id, { content: [{ type: "text", text: LIST_TEXT }] });
+    await h.flush();
+    click(h.$("layer-all"));
+    click(h.$("recent"));
+    await h.flush();
+    expect(args()).toEqual({ n: 10 });
+  });
+
+  it("marks the current view on both the header switch and the phone tabs", async () => {
+    const h = await loaded();
+    const views = () => ["recent", "projects", "recent-tab", "projects-tab"].map((id) => h.$(id).attrs["aria-pressed"]);
+    expect(views()).toEqual(["true", "false", "true", "false"]);
+    click(h.$("projects-tab"));
+    await h.flush();
+    expect(h.toolCalls().at(-1)!.message.params.name).toBe("list_projects");
+    expect(views()).toEqual(["false", "true", "false", "true"]);
+    // While a read runs, every read button waits.
+    expect(["recent", "projects", "recent-tab", "projects-tab", "search"].map((id) => h.$(id).disabled)).toEqual([true, true, true, true, true]);
   });
 
   it("reveals the project picker only after Projects returns projects, from textContent-only options", async () => {
@@ -338,9 +428,9 @@ describe("explorer page script: selected state and project picker", () => {
     expect(picker.hidden).toBe(false);
     expect(picker.children.map((o) => o.value)).toEqual(["", "second-brain", "website"]);
     expect(picker.children.map((o) => o.textContent)).toEqual(["All projects", "second-brain", "website"]);
-    expect(h.$("cards").children.map((c) => c.children[0].textContent)).toEqual(["second-brain", "website"]);
-    // Choosing a project card filters the next recent read through the project argument.
-    click(h.$("cards").children[0].children.at(-1)!);
+    expect(h.$("cards").children.map((c) => lineOf(c))).toEqual(["second-brain", "website"]);
+    // Choosing a project row filters the next recent read through the project argument.
+    click(rowButton(h, 0));
     await h.flush();
     expect(h.toolCalls()[2].message.params).toMatchObject({ name: "list_recent", arguments: { n: 10, project: "second-brain" } });
   });
@@ -429,7 +519,7 @@ describe("explorer page script: reporting its size to the host", () => {
     expect(h.sizes()[2].message.params.height).toBe(150);
   });
 
-  it("observes the root and body, and reports again when a selection or the details change the layout", async () => {
+  it("observes the root and body, and reports again when a row opens or closes", async () => {
     const h = await loaded();
     expect(h.observers).toHaveLength(1);
     expect(h.observers[0].observed).toEqual([h.document.documentElement, h.document.body]);
@@ -441,10 +531,11 @@ describe("explorer page script: reporting its size to the host", () => {
     expect(h.frames).toHaveLength(1);
     h.frame();
     expect(h.sizes()).toHaveLength(before + 1);
-    h.document.documentElement.rectHeight = 700;
-    h.$("log").handlers.toggle.forEach((fn) => fn({}));
+    // Closing it again shrinks the panel back.
+    h.document.documentElement.rectHeight = 500;
+    click(rowButton(h, 0));
     h.frame();
-    expect(h.sizes().at(-1)!.message.params.height).toBe(700);
+    expect(h.sizes().at(-1)!.message.params.height).toBe(500);
   });
 
   it("never reports more than the host's maxHeight, and nothing when the host fixes the height", async () => {
@@ -486,22 +577,14 @@ describe("explorer page script: reporting its size to the host", () => {
     expect(h.$("more").hidden).toBe(true);
   });
 
-  it("keeps the list ahead of the selection in the markup, with no fixed or viewport heights", () => {
-    expect(memoryExplorerHtml.indexOf('id="cards"')).toBeLessThan(memoryExplorerHtml.indexOf('id="side"'));
+  it("keeps the toolbar ahead of the list and the detail block parked after it, with no fixed or viewport heights", () => {
     expect(memoryExplorerHtml.indexOf('id="query"')).toBeLessThan(memoryExplorerHtml.indexOf('id="cards"'));
+    expect(memoryExplorerHtml.indexOf('id="cards"')).toBeLessThan(memoryExplorerHtml.indexOf('id="park"'));
+    expect(memoryExplorerHtml).toMatch(/<div id="park" hidden><div id="detail"/);
     const css = /<style>([\s\S]*?)<\/style>/.exec(memoryExplorerHtml)![1];
     expect(css).not.toMatch(/\b\d*vh\b|height:\s*100%|min-height:\s*100/);
-    expect(css).toMatch(/line-clamp:3/);
-  });
-
-  it("scrolls the selection panel into view on a narrow layout only", async () => {
-    const h = await loaded();
-    h.window.matchMedia = () => ({ matches: false });
-    click(rowButton(h, 0));
-    expect(h.$("side").scrolled).toHaveLength(0);
-    h.window.matchMedia = () => ({ matches: true });
-    click(rowButton(h, 0));
-    expect(h.$("side").scrolled).toEqual([{ block: "nearest", behavior: "smooth" }]);
+    // The old side panel, Inspect buttons and full tool reply are gone.
+    expect(memoryExplorerHtml).not.toMatch(/id="(side|hint|log|source|heading|workspace)"|Inspect|Full tool reply/);
   });
 });
 
@@ -526,7 +609,7 @@ describe("explorer page script: the Expand button", () => {
     expect((await withContext({ displayMode: "pip", availableDisplayModes: ["inline", "fullscreen", "pip"] })).$("expand").hidden).toBe(true);
     const h = await withContext({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] });
     expect(h.$("expand").hidden).toBe(false);
-    expect(h.$("expand").textContent).toBe("Expand");
+    expect(h.$("expand").attrs).toMatchObject({ "aria-label": "Expand", title: "Expand", "data-mode": "inline" });
   });
 
   it("requests fullscreen at the pinned origin and flips to Collapse with the mode the host set", async () => {
@@ -536,7 +619,7 @@ describe("explorer page script: the Expand button", () => {
     expect(req).toMatchObject({ target: HOST, message: { method: "ui/request-display-mode", params: { mode: "fullscreen" } } });
     h.reply(req.message.id, { mode: "fullscreen" });
     await h.flush();
-    expect(h.$("expand")).toMatchObject({ hidden: false, textContent: "Collapse" });
+    expect(h.$("expand")).toMatchObject({ hidden: false, attrs: { "aria-label": "Collapse", "data-mode": "fullscreen" } });
     // In fullscreen the host fixes the frame: no size reports.
     h.document.documentElement.rectHeight = 777;
     h.frame();
@@ -550,67 +633,118 @@ describe("explorer page script: the Expand button", () => {
     click(h.$("expand"));
     h.reply(h.posted.at(-1)!.message.id, { mode: "inline" });
     await h.flush();
-    expect(h.$("expand").textContent).toBe("Expand");
+    expect(h.$("expand").attrs["aria-label"]).toBe("Expand");
   });
 });
 
-const LONG_HEAD = "1. [Dec 13, 2026 · claude-desktop [work, claude-response, second-brain, installer, node, task, project:second-brain-cloudflare, status:draft, kind:episodic]]";
-const meta = (card: StubEl) => card.children[0].textContent;
-const chips = (card: StubEl) => (card.children.find((c) => c.className === "tags")?.children ?? []).map((c) => [c.className, c.textContent]);
+const LONG_HEAD = "1. [Dec 13, 2019 · claude-desktop [work, claude-response, second-brain, installer, node, task, project:second-brain-cloudflare, status:draft, kind:episodic]]";
+const l2Of = (card: StubEl) => card.children[0].children[1];
+const meta = (card: StubEl) => l2Of(card).children[0].textContent;
+const chipBox = (card: StubEl) => l2Of(card).children.find((c) => c.className === "chips");
+const chips = (card: StubEl) => (chipBox(card)?.children ?? []).map((c) => [c.className, c.textContent]);
 
-describe("explorer page script: card meta, tags and body", () => {
-  it("shows the date and source in normal case and the tags as at most three chips plus a count", async () => {
+describe("explorer page script: row meta, tags and text", () => {
+  it("shows the date and the app's name, and the tags as at most three chips plus a count", async () => {
     const h = await loaded(`${LONG_HEAD}\nID: aaa\nInstaller notes`);
     const [card] = h.$("cards").children;
-    expect(meta(card)).toBe("Dec 13, 2026 · claude-desktop");
+    expect(meta(card)).toBe("Dec 13, 2019 · Claude");
     // project first, as its own chip; kind:, status: and project: never as plain chips
-    expect(chips(card)).toEqual([["chip project", "second-brain-cloudflare"], ["chip", "work"], ["chip", "claude-response"], ["chip more", "+4"]]);
+    expect(chips(card)).toEqual([["chip p", "second-brain-cloudflare"], ["chip", "work"], ["chip", "claude-response"], ["chip more", "+4"]]);
     expect(JSON.stringify(card)).not.toMatch(/kind:|status:|project:/);
-    expect(card.children.map((c) => c.tag)).toEqual(["div", "p", "div", "button"]);
+    expect(card.children[0].children.map((c) => c.className)).toEqual(["l1", "l2"]);
+    expect(lineOf(card)).toBe("Installer notes");
   });
 
   it("parses a tag list cut short with no closing bracket", async () => {
-    const h = await loaded("1. [Dec 13, 2026 · claude-desktop [work, node, kind:episodic\nID: aaa\nBody");
+    const h = await loaded("1. [Dec 13, 2019 · claude-desktop [work, node, kind:episodic\nID: aaa\nBody");
     const [card] = h.$("cards").children;
-    expect(meta(card)).toBe("Dec 13, 2026 · claude-desktop");
+    expect(meta(card)).toBe("Dec 13, 2019 · Claude");
     expect(chips(card)).toEqual([["chip", "work"], ["chip", "node"]]);
     expect(meta(card)).not.toContain("[");
   });
 
-  it("adds the match score of a recall row and a status bracket to the meta, and shows no chips without tags", async () => {
-    const h = await loaded("1. [Jun 15, 2026 · claude · shared · Sam [ops]] (87% match) [updated]\nID: aaa\nx\n\n2. [Jun 14, 2026 · claude]\nID: bbb\ny");
+  it("adds the match score of a recall row and a status bracket to the meta, calls the shared layer Team, and shows no chips without tags", async () => {
+    const h = await loaded("1. [Jun 15, 2019 · chatgpt · shared · Sam [ops]] (87% match) [updated]\nID: aaa\nx\n\n2. [Jun 14, 2019 · some-new-app]\nID: bbb\ny");
     const [a, b] = h.$("cards").children;
-    expect(meta(a)).toBe("Jun 15, 2026 · claude · shared · Sam · 87% match · updated");
+    expect(meta(a)).toBe("Jun 15, 2019 · ChatGPT · Team · Sam · 87% match · updated");
     expect(chips(a)).toEqual([["chip", "ops"]]);
-    expect(meta(b)).toBe("Jun 14, 2026 · claude");
-    expect(b.children.some((c) => c.className === "tags")).toBe(false);
+    // A source the page does not know shows as written.
+    expect(meta(b)).toBe("Jun 14, 2019 · some-new-app");
+    expect(chipBox(b)).toBeUndefined();
   });
 
-  it("strips the server's truncation marker from the body, whole or cut short", async () => {
-    const whole = await loaded('1. [Jun 15, 2026 · claude]\nID: aaa\nLong body text\n[truncated · 824 chars total · get("aaa") for full text]');
-    expect(whole.$("cards").children[0].children[1].textContent).toBe("Long body text");
-    const cut = await loaded("1. [Jun 15, 2026 · claude]\nID: aaa\nLong body text\n[truncated · 824 chars total…");
-    expect(cut.$("cards").children[0].children[1].textContent).toBe("Long body text");
+  it("drops the year from a date in the current year only", async () => {
+    const year = new Date().getFullYear();
+    const h = await loaded(`1. [Mar 2, ${year} · claude-code]\nID: aaa\nx\n\n2. [Mar 2, ${year - 1} · claude-code]\nID: bbb\ny`);
+    const [a, b] = h.$("cards").children;
+    expect(meta(a)).toBe("Mar 2 · Claude Code");
+    expect(meta(b)).toBe(`Mar 2, ${year - 1} · Claude Code`);
+  });
+
+  it("strips the server's truncation marker from the text, whole or cut short", async () => {
+    const whole = await loaded('1. [Jun 15, 2019 · claude]\nID: aaa\nLong body text\n[truncated · 824 chars total · get("aaa") for full text]');
+    expect(lineOf(whole.$("cards").children[0])).toBe("Long body text");
+    const cut = await loaded("1. [Jun 15, 2019 · claude]\nID: aaa\nLong body text\n[truncated · 824 chars total…");
+    expect(lineOf(cut.$("cards").children[0])).toBe("Long body text");
     expect(JSON.stringify(cut.$("cards"))).not.toContain("truncated");
+  });
+});
+
+describe("explorer page script: chips that do not fit fold into +N", () => {
+  /** A chip box 120px wide in which every chip takes 50px. */
+  function narrow(box: StubEl) {
+    Object.defineProperty(box, "scrollWidth", { get: () => box.children.length * 50 });
+    box.clientWidth = 120;
+  }
+  const TAGGED = "1. [Jun 15, 2019 · claude [alpha, beta, project:site]]\nID: aaa\nfirst\n\n2. [Jun 14, 2019 · claude [one, two, three, four, five]]\nID: bbb\nsecond";
+
+  it("drops whole chips from the end, tags before the project, and counts them in +N", async () => {
+    const h = await loaded(TAGGED);
+    const [a, b] = h.$("cards").children;
+    expect(chips(a)).toEqual([["chip p", "site"], ["chip", "alpha"], ["chip", "beta"]]);
+    expect(chips(b)).toEqual([["chip", "one"], ["chip", "two"], ["chip", "three"], ["chip more", "+2"]]);
+    narrow(chipBox(a)!); narrow(chipBox(b)!);
+    h.emit("resize");
+    // 120px holds two 50px chips: the rest fold, and no chip is cut.
+    expect(chips(a)).toEqual([["chip p", "site"], ["chip more", "+2"]]);
+    expect(chips(b)).toEqual([["chip", "one"], ["chip more", "+4"]]);
+  });
+
+  it("shows every chip again (wrapping) while the row is open, and folds them when it closes", async () => {
+    const h = await loaded(TAGGED);
+    const [a] = h.$("cards").children;
+    narrow(chipBox(a)!);
+    h.emit("resize");
+    expect(chips(a)).toEqual([["chip p", "site"], ["chip more", "+2"]]);
+    click(rowButton(h, 0));
+    expect(chips(a)).toEqual([["chip p", "site"], ["chip", "alpha"], ["chip", "beta"]]);
+    click(rowButton(h, 0));
+    expect(chips(a)).toEqual([["chip p", "site"], ["chip more", "+2"]]);
   });
 });
 
 describe("explorer page script: handing a memory to the chat", () => {
   it("shows Ask about this only when the host offers ui/message, and Add to my next message only with update-model-context", async () => {
     const both = await loaded(LIST_TEXT, { message: {}, updateModelContext: {} });
-    expect([both.$("ask").hidden, both.$("share").hidden, both.$("share-note").hidden]).toEqual([false, false, false]);
+    expect([both.$("ask").hidden, both.$("share").hidden]).toEqual([false, false]);
     const askOnly = await loaded(LIST_TEXT, { message: {} });
     expect([askOnly.$("ask").hidden, askOnly.$("share").hidden]).toEqual([false, true]);
     const addOnly = await loaded(LIST_TEXT, { updateModelContext: {} });
     expect([addOnly.$("ask").hidden, addOnly.$("share").hidden]).toEqual([true, false]);
     const none = await loaded(LIST_TEXT, {});
-    expect([none.$("ask").hidden, none.$("share").hidden, none.$("share-note").hidden, none.$("added").hidden]).toEqual([true, true, true, true]);
-    expect(none.$("hint").textContent).toBe("Pick a memory from the list to read it here.");
+    expect([none.$("ask").hidden, none.$("share").hidden, none.$("added").hidden]).toEqual([true, true, true]);
     click(rowButton(none, 0));
     click(none.$("ask"));
     click(none.$("share"));
     await none.flush();
     expect(none.posted.filter((p) => /^ui\/(message|update-model-context)$/.test(p.message.method))).toHaveLength(0);
+  });
+
+  it("explains each button in its tooltip and to screen readers, not in sentences under it", () => {
+    for (const [id, note] of [["ask", "Posts this memory to the chat as your message. Changes no memory."], ["full", "Loads the whole memory here. Changes nothing."], ["share", "Attaches it quietly to your next message. Sends nothing and changes no memory."]]) {
+      expect(memoryExplorerHtml).toMatch(new RegExp(`id="${id}" type="button" title="${note}" aria-describedby="${id}-note"`));
+      expect(memoryExplorerHtml).toContain(`<span id="${id}-note" class="sr">${note}</span>`);
+    }
   });
 
   it("is disabled until a memory is selected", async () => {
@@ -636,7 +770,7 @@ describe("explorer page script: handing a memory to the chat", () => {
   });
 
   it("caps the asked text at about 4000 characters", async () => {
-    const h = await loaded(`1. [Jun 15, 2026 · claude]\nID: aaa\nfirst`);
+    const h = await loaded(`1. [Jun 15, 2019 · claude]\nID: aaa\nfirst`);
     click(rowButton(h, 0));
     click(h.$("full"));
     await h.flush();
@@ -649,7 +783,7 @@ describe("explorer page script: handing a memory to the chat", () => {
   });
 
   it("Add to my next message confirms beside the button, then resets on a new selection", async () => {
-    const h = await loaded(`1. [Jun 15, 2026 · claude]\nID: aaa\nfirst\n\n2. [Jun 14, 2026 · claude]\nID: bbb\nsecond`);
+    const h = await loaded(`1. [Jun 15, 2019 · claude]\nID: aaa\nfirst\n\n2. [Jun 14, 2019 · claude]\nID: bbb\nsecond`);
     click(rowButton(h, 0));
     expect(h.$("added").hidden).toBe(true);
     click(h.$("share"));
@@ -669,18 +803,32 @@ describe("explorer page script: handing a memory to the chat", () => {
 
 describe("explorer styles", () => {
   const css = /<style>([\s\S]*?)<\/style>/.exec(memoryExplorerHtml)![1];
-  it("draws every picker without the native arrow, with its own small chevron and room for it", () => {
-    expect(css).toMatch(/select\{-webkit-appearance:none;appearance:none;[^}]*padding-right:32px/);
-    expect(css).toMatch(/\.sel::after\{[^}]*right:12px;[^}]*width:10px;height:10px;[^}]*background:var\(--muted\)/);
+  it("draws the project pill without the native arrow, with its own small chevron and room for it", () => {
+    expect(css).toMatch(/select\{-webkit-appearance:none;appearance:none;[^}]*padding:0 26px 0 10px/);
+    expect(css).toMatch(/\.sel::after\{[^}]*right:10px;[^}]*width:10px;height:10px;[^}]*background:var\(--muted\)/);
     const selects = memoryExplorerHtml.match(/<select\b/g)!.length;
     expect(memoryExplorerHtml.match(/<span class="sel"[^>]*><select\b/g)!.length).toBe(selects);
   });
   it("makes disabled buttons look disabled, primary ones included", () => {
-    expect(css).toMatch(/button:disabled,button\.primary:disabled\{[^}]*cursor:not-allowed/);
+    expect(css).toMatch(/button:disabled,\.btn\.pri:disabled\{[^}]*cursor:not-allowed/);
     expect(css).not.toMatch(/button:disabled\{opacity/);
   });
-  it("keeps the meta line out of uppercase", () => {
-    expect(css).toMatch(/\.card>\.meta\{[^}]*white-space:nowrap/);
-    expect(css).not.toMatch(/\.card>\.meta\{[^}]*text-transform/);
+  it("keeps the row on one line each: the text and the meta, never uppercase", () => {
+    expect(css).toMatch(/\.l1\{[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis/);
+    expect(css).toMatch(/\.meta\{[^}]*white-space:nowrap/);
+    expect(css).not.toMatch(/text-transform/);
+  });
+  it("keeps chips whole: they never shrink, and the box hides what the page has not folded yet", () => {
+    expect(css).toMatch(/\.chip\{flex:none;/);
+    expect(css).toMatch(/\.chips\{[^}]*min-width:0;overflow:hidden/);
+  });
+  it("gives every control a visible focus ring, honours reduced motion, and uses 44px targets on a phone", () => {
+    expect(css).toMatch(/button:focus-visible,select:focus-visible,\.field:has\(input:focus-visible\)\{outline:2px solid var\(--acc-ink\)/);
+    expect(css).toMatch(/@media\(prefers-reduced-motion:reduce\)\{\*\{transition:none!important\}\}/);
+    const phone = /@media\(max-width:479px\)\{([\s\S]*)\}$/.exec(css)![1];
+    expect(phone).toMatch(/\.field\{[^}]*height:44px/);
+    expect(phone).toMatch(/select\{height:44px/);
+    expect(phone).toMatch(/\.tabs\{display:flex;height:44px/);
+    expect(phone).toMatch(/\.btn\{height:44px/);
   });
 });
