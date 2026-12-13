@@ -44,6 +44,13 @@ describe("queryTagOverlap", () => {
     expect(queryTagOverlap(["motion", "motion-idea"], ["motion", "motion-idea"])).toBe(2);
   });
 
+  it("counts a legacy row tag once however many hyphenated query tags alias to it", () => {
+    expect(queryTagOverlap(["motion"], ["motion-idea", "motion-art"])).toBe(1);
+    expect(queryTagOverlap(["motion", "motion-art"], ["motion-idea", "motion-art"])).toBe(1);
+    expect(queryTagOverlap(["motion", "follow"], ["motion-idea", "motion-art", "follow-up"])).toBe(2);
+    expect(queryTagOverlap(["motion"], ["motion-idea", "motion-art", "motion"])).toBe(1);
+  });
+
   it("does not alias the other way: an unhyphenated query tag does not match a hyphenated row tag", () => {
     expect(queryTagOverlap(["motion-idea"], ["motion"])).toBe(0);
   });
@@ -64,5 +71,11 @@ describe("tag boost for a hyphenated query hashtag", () => {
     expect(b.current).toBeCloseTo(oneStep);
     expect(b.both).toBeCloseTo(oneStep);
     expect(b.other).toBe(1);
+  });
+
+  it("gives a legacy row one step, not one per hyphenated query tag sharing its head", () => {
+    const b = boosts(["motion-idea", "motion-art"], { legacy: ["motion"], both: ["motion-idea", "motion-art"] });
+    expect(b.legacy).toBeCloseTo(1 + DEFAULTS.TAG_BOOST_STEP);
+    expect(b.both).toBeCloseTo(Math.min(DEFAULTS.TAG_BOOST_MAX, 1 + 2 * DEFAULTS.TAG_BOOST_STEP));
   });
 });

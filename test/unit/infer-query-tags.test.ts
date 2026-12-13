@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { inferQueryTags } from "../../src/recall/distill";
+import { inferQueryTags, VOCABULARY_SCAN_CHARS } from "../../src/recall/distill";
 import { extractHashtags } from "../../src/text/hashtags";
 import { makeTestEnv, makeTestDb } from "../helpers/make-env";
 
@@ -118,6 +118,64 @@ describe("inferQueryTags", () => {
 
     it("does not join the words either side of a blanked fragment", async () => {
       expect(await inferQueryTags("guide#x intro", envWith(["intro"]))).toEqual(["intro"]);
+    });
+
+    it("still infers a known tag written with a # that is not an ASCII hashtag (as before 4.2.1)", async () => {
+      const env = envWith(["東京", "c#"]);
+      expect(await inferQueryTags("#東京", env)).toEqual(["東京"]);
+      expect(await inferQueryTags("C#", env)).toEqual(["c#"]);
+      expect((await inferQueryTags("notes on C# and #東京 trips", env)).sort()).toEqual(["c#", "東京"]);
+    });
+
+    it("blanks only the fragment, not the rest of the token after it", async () => {
+      expect(await inferQueryTags("[intro](#anchor),hello", envWith(["hello"]))).toEqual(["hello"]);
+      expect(await inferQueryTags("see https://a/guide#intro,hello", envWith(["hello", "intro"]))).toEqual(["hello"]);
+    });
+
+    it("does not infer a tag from a # glued to a ;", async () => {
+      expect(await inferQueryTags("https://example.com/a;#setup", envWith(["setup"]))).toEqual([]);
+    });
+  });
+
+  describe("vocabulary fallback cost and cap", () => {
+    it(`reads only the first ${VOCABULARY_SCAN_CHARS} characters, never a token cut in half`, async () => {
+      const db = makeTestDb();
+      db.entries.push({ id: "e1", content: "Note", tags: JSON.stringify(["early", "late", "net"]), source: "api", created_at: 1000, vector_ids: "[]", recall_count: 0, importance_score: 0 });
+      const env = makeTestEnv(db);
+      // `networking` straddles the cap: `net` must not be read out of its head.
+      const query = "early " + "x ".repeat((VOCABULARY_SCAN_CHARS - 10) / 2) + " networking late";
+      expect(query.indexOf("networking")).toBe(VOCABULARY_SCAN_CHARS - 3);
+      expect(await inferQueryTags(query, env)).toEqual(["early"]);
+    });
+
+    it("stays fast on a 128 KB query against a 1,024-tag vocabulary", async () => {
+      const tags = Array.from({ length: 1024 }, (_, i) => (i % 4 === 0 ? `t${i}:x` : `tag-${i}`));
+      const db = makeTestDb();
+      db.entries.push({ id: "e1", content: "Note", tags: JSON.stringify(tags), source: "api", created_at: 1000, vector_ids: "[]", recall_count: 0, importance_score: 0 });
+      const env = makeTestEnv(db);
+      const query = "tag-1 t4:x " + "lorem ipsum tag-9999 ".repeat(128 * 1024 / 21);
+      await inferQueryTags(query, env); // warm the vocabulary cache
+      const t = performance.now();
+      const got = await inferQueryTags(query, env);
+      expect(performance.now() - t).toBeLessThan(50);
+      expect(got).toEqual(expect.arrayContaining(["tag-1", "t4:x"]));
+    });
+
+    // The Set lookup must agree with the per-tag (?<![\w-])tag(?![\w-]) regex it replaced.
+    it("matches exactly what the per-tag boundary regex matches", async () => {
+      const tags = ["work", "Work-Plan", "a_b", "plan", "net", "x-", "-y", "c#", "status:x", "東京", "café", "2026"];
+      const queries = ["work-plan and plan", "a_b-c net", "x- and -y", "-y-", "c# status:x 東京で", "café", "the 2026 net-work", "WORK"];
+      const db = makeTestDb();
+      db.entries.push({ id: "e1", content: "Note", tags: JSON.stringify(tags), source: "api", created_at: 1000, vector_ids: "[]", recall_count: 0, importance_score: 0 });
+      const env = makeTestEnv(db);
+      const { getTagVocabulary } = await import("../../src/tags/vocabulary");
+      const { isTopicTag } = await import("../../src/compression/eligibility");
+      const known = (await getTagVocabulary(env)).filter(t => isTopicTag(t));
+      for (const q of queries) {
+        const lower = q.toLowerCase();
+        const expected = known.filter(t => new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lower));
+        expect(await inferQueryTags(q, env), q).toEqual(expected);
+      }
     });
   });
 

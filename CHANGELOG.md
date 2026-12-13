@@ -7,14 +7,14 @@ All notable changes to Second Brain are documented here. Version numbers match `
 **Fixes**
 
 - An AI client that opens the MCP connection's live event stream (`GET /mcp`) no longer hangs. The Worker read every response to completion before passing it on, and that stream stays open, so the request never returned. Only `POST` responses are read now. Thanks to @nerimoe.
-- Replacing a memory with `update` keeps its line breaks, indentation and Markdown hard breaks; lists, paragraphs and code blocks used to be flattened onto one line. `remember` still stores text on one line. Thanks to @gonghailink.
+- Replacing a memory with `update` keeps its line breaks, the indentation of lines after the first, and Markdown hard breaks; lists, paragraphs and code blocks used to be flattened onto one line. `remember` still joins text onto one line. Thanks to @gonghailink.
 - Hashtags follow clearer rules in both `remember` and `update`. Thanks to @lethaldosestudios.
   - A hyphenated hashtag is one tag: `#motion-idea` is tagged `motion-idea`, not `motion` with `-idea` left in the text. Recall still gives memories tagged `motion` before this release the same boost for a `#motion-idea` query.
-  - A `#` glued to a word or inside a link or URL (`foo#bar`, `guide#getting-started`, `[intro](#setup)`) is left in the text, and so is a hashtag that runs straight into other letters (`#café`, `#status:canonical`).
+  - A `#` glued to a word or inside a link or URL (`foo#bar`, `guide#getting-started`, `[intro](#setup)`, `a;#b`) is left in the text, and so is a hashtag that runs straight into other letters (`#café`, `#status:canonical`).
   - Nothing inside a fenced code block becomes a tag, so `#include` or a CSS `#main-nav` stay in the code.
   - A hashtag that names one of Second Brain's own markers (such as `#owed-to-me` or `#conflict-held`) stays in the text instead of becoming a tag.
   - Hashtags beyond the 64-tag or 128-character limits stay in the text, so editing such a memory in the dashboard no longer fails.
-  - Tags on existing memories are not changed.
+  - This release does not re-tag existing memories.
 - Every tool has a Title Case display name ("List Recent", "Set Status", …) for apps that show one, such as ChatGPT. Tool names and behaviour are unchanged. Thanks to @yusoofsh.
 
 **Other**

@@ -12,7 +12,7 @@ import type { Identity } from "../lib/identity";
 import { scopeWhereForRead, type ScopeClause } from "../lib/scope";
 import { tokenizeQuery } from "../text/tokenize";
 import { CONTENT_LIKE_ESCAPE, contentLikePattern } from "../text/like";
-import { extractHashtags, hashtagAt } from "../text/hashtags";
+import { extractHashtags } from "../text/hashtags";
 import { isTopicTag } from "../compression/eligibility";
 import { getTagVocabulary } from "../tags/vocabulary";
 import { isWorkerOwnedTag } from "../tags/system";
@@ -20,16 +20,44 @@ import { deterministicVariants } from "./query-profile";
 import { FTS_LIVENESS_SQL, ftsCountSafeToken, ftsEligibleToken, ftsMatchQuery, ftsReady, ftsShortToken, isFtsLiveRows } from "./fts";
 
 /**
- * A `#` that does not open a hashtag: one glued to a word (`foo#bar`) or following a
- * URL-ish character (`/ - ? = . : % + ~ @ &`), as in `https://a/guide#intro`,
- * `/page/#top`, `?tab=#x` or `&#39;`. Everything after it up to the next whitespace is
- * a fragment or an identifier, not language, so the vocabulary fallback must not
- * read a tag out of it either. Uses hashtagAt (src/text/hashtags.ts), the same
- * per-position check capture and update use, so the two cannot drift.
+ * How much of the query the vocabulary fallback reads: the first 4,096 characters
+ * (cut back to a token boundary). A query names its topic long before that, and the
+ * fallback is per known tag, so an uncapped 128 KB query against a large vocabulary
+ * cost ~155 ms of a Worker's CPU. Explicit `#hashtags` are still read from the whole
+ * query (extractHashtags is one linear pass).
  */
-function blankNonHashtagFragments(query: string): string {
-  return query.replace(/#\S*/g, (m, offset: number) => (hashtagAt(query, offset) ? m : " "));
+export const VOCABULARY_SCAN_CHARS = 4096;
+
+/**
+ * A `#` glued to a URL-ish or ASCII word character (`[A-Za-z0-9_/?=&.:%+~@;-]`) and
+ * followed by an ASCII word character: `foo#bar`, `https://a/guide#intro`,
+ * `/page/#top`, `?tab=#x`, `&#39`, `/a;#setup` (`;` because hashtag extraction does
+ * not open a hashtag after a glued `;` either). What follows it is a fragment or an identifier, not
+ * language, so the fallback must not read a tag out of it. Only the `#` and the ASCII
+ * word/hyphen run after it are blanked, with a space so the words either side are not
+ * joined: `[intro](#anchor),hello` keeps `hello` (the `#` follows `(`), and a `#` with
+ * no ASCII word after it (`C#`, `#東京`) is left for the tags that contain it.
+ *
+ * Deliberately narrower than hashtag extraction's boundary rule (hashtagAt): that one
+ * decides what becomes a tag, and refusing there leaves text in place; here refusing
+ * hides text from the fallback, so it hides only what is surely not language.
+ */
+const NON_HASHTAG_FRAGMENT = /(?<=[A-Za-z0-9_/?=&.:%+~@;-])#(?=[A-Za-z0-9_])[A-Za-z0-9_-]*/g;
+
+/** The query text the vocabulary fallback reads: capped, fragments blanked, lowercased. */
+function vocabularyScanText(query: string): string {
+  let text = query;
+  if (text.length > VOCABULARY_SCAN_CHARS) {
+    let cut = VOCABULARY_SCAN_CHARS;
+    // Never end on part of a token: `networking` cut to `net` must not match `net`.
+    while (cut > 0 && /[\w-]/.test(text[cut]) && /[\w-]/.test(text[cut - 1])) cut--;
+    text = text.slice(0, cut);
+  }
+  return text.replace(NON_HASHTAG_FRAGMENT, " ").toLowerCase();
 }
+
+/** A tag made only of `\w` and `-`: named by the query exactly when it is one of the query's [\w-] runs. */
+const WORD_TAG = /^[\w-]+$/;
 
 /**
  * Tags the query names, for the ranking boost (math.ts queryTagOverlap) and the graph
@@ -58,15 +86,23 @@ export async function inferQueryTags(query: string, env: Env, ctx?: ExecutionCon
   // topic tags for the ranking boost.
   const knownTags = (await getTagVocabulary(env, ctx, identity)).filter(t => isTopicTag(t) && !isWorkerOwnedTag(t));
 
-  // Same boundaries as hashtag extraction: `bar` in `foo#bar` and `intro` in
-  // `https://a/guide#intro` are not named by the query. Blanked with a space so the
-  // words either side of a fragment are not joined into one.
-  const lowerQuery = blankNonHashtagFragments(query).toLowerCase();
-  const keywordMatches = knownTags.filter(t =>
-    new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lowerQuery)
-  );
+  // `bar` in `foo#bar` and `intro` in `https://a/guide#intro` are not named by the
+  // query (vocabularyScanText).
+  const lowerQuery = vocabularyScanText(query);
 
-  return keywordMatches;
+  // A tag is named when it occurs with no word character or hyphen on either side:
+  // (?<![\w-])tag(?![\w-]). For a tag made only of [\w-] that is exactly "the tag is
+  // one of the query's maximal [\w-] runs", so one tokenisation of the query answers
+  // every such tag by Set lookup. A tag with any other character in it (`c#`,
+  // `status:x`, `東京`) keeps the per-tag regex; those are few.
+  let runs: Set<string> | null = null;
+  return knownTags.filter(t => {
+    if (WORD_TAG.test(t)) {
+      runs ??= new Set(lowerQuery.match(/[\w-]+/g));
+      return runs.has(t.toLowerCase());
+    }
+    return new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lowerQuery);
+  });
 }
 
 /**

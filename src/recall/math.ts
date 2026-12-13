@@ -136,6 +136,11 @@ export function legacyHashtagAlias(queryTag: string): string | null {
  *   so a row with both spellings scores exactly what a row with either does;
  * - an alias only counts when the query does not also name that tag outright
  *   (`#motion #motion-idea` on a row tagged `motion` is one match, not two);
+ * - a row tag counts once in total: a legacy tag is consumed by the first query tag
+ *   that aliases to it (`#motion-idea #motion-art` on a row tagged `motion` is one
+ *   match, not two: that row carries one old tag, not two intents), or by a query tag
+ *   the row also carries outright (`motion-art` on a row tagged `motion`, `motion-art`),
+ *   so that row too scores what a row with either spelling does;
  * - with no hyphenated query tag this is exactly the old entry-side count.
  *
  * Nothing filters on query tags today; this is ranking only, so the alias can
@@ -146,10 +151,21 @@ export function queryTagOverlap(tags: readonly string[], queryTags: readonly str
   const have = new Set(tags);
   const asked = new Set(queryTags);
   let overlap = 0;
+  // Legacy row tags already accounted for: the old spelling of a query tag the row also
+  // carries outright, or one an earlier query tag's alias consumed.
+  const consumed = new Set<string>();
   for (const q of asked) {
-    if (have.has(q)) { overlap++; continue; }
+    if (!have.has(q)) continue;
+    overlap++;
     const alias = legacyHashtagAlias(q);
-    if (alias && !asked.has(alias) && have.has(alias)) overlap++;
+    if (alias) consumed.add(alias);
+  }
+  for (const q of asked) {
+    if (have.has(q)) continue;
+    const alias = legacyHashtagAlias(q);
+    if (!alias || asked.has(alias) || !have.has(alias) || consumed.has(alias)) continue;
+    consumed.add(alias);
+    overlap++;
   }
   return overlap;
 }

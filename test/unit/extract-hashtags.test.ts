@@ -307,6 +307,39 @@ describe("fences inside containers", () => {
     expect(hashtags).toEqual(["out"]);
   });
 
+  it("measures a tab-indented fenced line in columns (tab stops of 4), so it stays inside the item's fence", () => {
+    const input = "- ~~~css\n\t#main-nav {}\n  ~~~\n#after";
+    for (const extract of BOTH) expect(extract(input).hashtags).toEqual(["after"]);
+    expect(extractHashtagsKeepLines(input).cleanContent).toBe("- ~~~css\n\t#main-nav {}\n  ~~~");
+    // A tab after the marker puts the item's content at column 4.
+    expect(extractHashtagsKeepLines("-\t```\n    #code\n  #out").hashtags).toEqual(["out"]);
+    // Tab stops count from the start of the line: after "> -" (column 3) a tab reaches column 4.
+    expect(extractHashtagsKeepLines("> -\t```\n>  \t#code\n> #out").hashtags).toEqual(["out"]);
+  });
+
+  it("a fence opened on a list item's continuation line ends with that item", () => {
+    for (const extract of BOTH) {
+      expect(extract("- note\n  ~~~css\n  #main-nav {}\n- more #after").hashtags).toEqual(["after"]);
+      expect(extract("1. step\n   ```bash\n   #comment\n\n   still #code\n2. next #tag").hashtags).toEqual(["tag"]);
+      expect(extract("- a\n  - b\n    ```\n    #code\n  - c #nested\n#top").hashtags).toEqual(["nested", "top"]);
+      expect(extract("> - note\n>   ~~~\n>   #code\n> - more #after").hashtags).toEqual(["after"]);
+    }
+    // Inside the item the fence still holds, across blank lines too.
+    expect(extractHashtagsKeepLines("- note\n  ~~~\n  #a\n\n  #b\n  ~~~\n  #c").hashtags).toEqual(["c"]);
+  });
+
+  it("an unindented fence after a list is not bounded by the list", () => {
+    for (const extract of BOTH) expect(extract("- note\n```\n#a\n- #b\n```\n#c").hashtags).toEqual(["c"]);
+  });
+
+  it("a lone \\r ends a line like \\n and \\r\\n do", () => {
+    for (const nl of ["\n", "\r\n", "\r"]) {
+      const { cleanContent, hashtags } = extractHashtagsKeepLines(`a #x${nl}\`\`\`${nl}#code${nl}\`\`\`${nl}b`);
+      expect(hashtags).toEqual(["x"]);
+      expect(cleanContent).toBe("a\n```\n#code\n```\nb");
+    }
+  });
+
   it("an unclosed fence runs to the end (capture too)", () => {
     for (const extract of BOTH) {
       expect(extract("intro #a\n```\n#define X 1\n#more").hashtags).toEqual(["a"]);
@@ -335,10 +368,44 @@ describe("hashtag boundaries: nothing a person typed is mangled", () => {
     }
   });
 
-  it("starts after whitespace, ( [ { \" ' , ; ! * and Unicode punctuation", () => {
-    const { cleanContent, hashtags } = extractHashtags("(#a) [#b] {#c} \"#d\" '#e' ,#f ;#g !#h *#i* 「#j」 “#k” 、#l #m");
+  it("starts after whitespace, ( [ { \" ' , ! * and Unicode punctuation", () => {
+    const { cleanContent, hashtags } = extractHashtags("(#a) [#b] {#c} \"#d\" '#e' ,#f ; #g !#h *#i* 「#j」 “#k” 、#l #m");
     expect(hashtags).toEqual(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"]);
     expect(cleanContent).toBe("() [] {} \"\" '' , ; ! ** 「」 “” 、");
+  });
+
+  it("does not start after a ; glued to the #: a URL parameter or an entity's tail, not prose", () => {
+    for (const extract of BOTH) {
+      for (const input of ["https://example.com/a;#setup", "x;#setup", "&amp;#setup"]) {
+        expect(extract(input)).toEqual({ cleanContent: input, hashtags: [] });
+      }
+    }
+  });
+
+  it("never extracts a link destination after whitespace, on the next line, or inside a container", () => {
+    for (const extract of BOTH) {
+      for (const input of [
+        "[intro]( #setup )",
+        "[intro](\n  #setup)",
+        "[intro]:\n  #setup",
+        "[intro]:\r\n#setup",
+        "- [intro]: #setup",
+        "  1. > [intro]: #setup",
+        "> - [intro]:\n>   #setup",
+      ]) {
+        expect(extract(input).hashtags, JSON.stringify(input)).toEqual([]);
+      }
+    }
+  });
+
+  it("still extracts a hashtag that only sits near link syntax", () => {
+    for (const extract of BOTH) {
+      expect(extract("[x] ( #a").hashtags).toEqual(["a"]);
+      expect(extract("see [docs](url) #b").hashtags).toEqual(["b"]);
+      expect(extract("a-[x]: #c").hashtags).toEqual(["c"]);
+      expect(extract("[x]:\n\n#d").hashtags).toEqual(["d"]);
+      expect(extract("note: #e").hashtags).toEqual(["e"]);
+    }
   });
 
   it("a match followed by a Unicode letter, number or mark is not a hashtag", () => {
@@ -432,6 +499,17 @@ describe("linear time on 128 KB adversarial input", () => {
     "many [": "[".repeat(N / 2) + "]: #x",
     "many #a:": "#a:".repeat(N / 3),
     "newlines only": "\n".repeat(N),
+    "many '#a\\n' lines": "#a\n".repeat(N / 3),
+    "many '#a\\r' lines": "#a\r".repeat(N / 3),
+    "many '#a\\r\\n' lines": "#a\r\n".repeat(N / 4),
+    "lone \\r lines, one \\n and one # at the end": "x\r".repeat(N / 2 - 4) + "\n#a",
+    "many lines without #, one at the end": "x\n".repeat(N / 2 - 2) + "#a",
+    "many list continuation lines": "- x\n  #a\n".repeat(N / 10),
+    "deep list nesting": "- ".repeat(N / 2 - 4) + "```",
+    "many tab-indented lines": "\t#a \t b\n".repeat(N / 8),
+    "many '[a]:' lines with next-line #": "[a]:\n#b\n".repeat(N / 8),
+    "many '[a]( #' links": "[a]( #b ".repeat(N / 8),
+    "many '> ' quote lines": "> #a\n".repeat(N / 5),
   };
 
   it.each(Object.entries(CASES))("%s", (_name, input) => {

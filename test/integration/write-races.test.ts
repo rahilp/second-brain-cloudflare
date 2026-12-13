@@ -289,6 +289,124 @@ describe("write races: re-embed ordering (T-0089.10)", () => {
   });
 });
 
+describe("write races: hashtag extraction across compare-and-set retries", () => {
+  const person = (n: number) => Array.from({ length: n }, (_, i) => `t${i}`);
+  const writeCtx = () => ({ workspaceId: wsId, actorId: ownerId });
+  /** Runs mutations[k] right after the update's (k+1)th read of its own row. */
+  const racingSequence = (mutations: (() => Promise<void>)[]) => {
+    let n = 0;
+    return racingEnv(async () => { await mutations[n++]?.(); }, "every");
+  };
+  const setTags = (id: string, tags: string[]) => d1.db.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(JSON.stringify(tags), id).run();
+  /** Every vector the row lists is live in the index and was made from the row's own content. */
+  const expectVectorsMatchContent = async (id: string) => {
+    const row = await live(id);
+    const ids: string[] = JSON.parse(row.vector_ids);
+    expect(ids.length).toBeGreaterThan(0);
+    for (const vid of ids) {
+      const v = store.get(vid);
+      expect(v, `vector ${vid} listed by the row is live`).toBeDefined();
+      expect(row.content).toContain(v.metadata.content);
+    }
+    // No upload of this entry survives beyond the ones the row lists.
+    expect([...store.keys()].filter(k => k.startsWith(`${id}`)).sort()).toEqual([...ids].sort());
+  };
+
+  it("an upload discarded by a newly-held retry is never reused: a later unheld attempt embeds again (review blocker 1)", async () => {
+    await seed("e1", "old text", person(63));
+    // The burst signal alone (weight 1.0) reaches the default threshold. Each mutation runs after an
+    // attempt's read and before its burst count, so it sets that attempt's burst: on for attempt 2
+    // only, which alone is held and discards attempt 1's upload. Attempts 1 and 2 lose to a tag change.
+    let burst = 0;
+    const racing = racingSequence([
+      async () => { await setTags("e1", [...person(63), "t63"]); },
+      async () => { await setTags("e1", person(63)); burst = DEFAULTS.QUARANTINE_WRITE_BURST; },
+      async () => { burst = 0; },
+    ]);
+    const raw = racing.DB as any;
+    const DB = { ...raw, prepare(sql: string) {
+      if (!sql.includes("FROM entry_events INDEXED BY idx_entry_events_created")) return raw.prepare(sql);
+      return { bind: () => ({ first: async () => ({ n: burst }) }) };
+    } };
+    const mcp = { actorId: "u1", channel: "mcp" as const };
+    const r = await updateEntryContent({ ...racing, DB } as unknown as Env, "e1", "fresh text #new", DEFAULTS, undefined, undefined, writeCtx(), mcp, wsId);
+    expect(r.status).toBe("updated");
+    expect((r as any).held).toBeUndefined();
+    const row = await live("e1");
+    expect(row.content).toBe("fresh text");
+    expect(JSON.parse(row.tags)).not.toContain("quarantine:burst");
+    await expectVectorsMatchContent("e1");
+    expect(await versions("e1")).toHaveLength(1);
+  });
+
+  it("a row held and released between attempts ends with vectors of the committed text", async () => {
+    await seed("e1", "old text", person(63));
+    const r = await updateEntryContent(racingSequence([
+      // After attempt 1's read: another writer holds the row, so attempt 1 (which embedded) loses.
+      async () => { await setTags("e1", [...person(63), "quarantine:instruction"]); },
+      // After attempt 2's read (it sees the row held, discards attempt 1's upload): released again.
+      async () => { await setTags("e1", person(63)); },
+    ]), "e1", "fresh text #new", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+    expect(r.status).toBe("updated");
+    const row = await live("e1");
+    expect(row.content).toBe("fresh text");
+    expect(JSON.parse(row.tags)).toContain("new");
+    await expectVectorsMatchContent("e1");
+    expect(await versions("e1")).toHaveLength(1);
+  });
+
+  it("the reviewed probe: 63 tags, a long body and #new, racing a 64th tag on and off, ends with live vectors", async () => {
+    await seed("e1", "old text", person(63));
+    const r = await updateEntryContent(racingSequence([
+      async () => { await setTags("e1", [...person(63), "t63"]); },
+      async () => { await setTags("e1", person(63)); },
+    ]), "e1", "abc ".repeat(8192) + " #new", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+    expect(r.status).toBe("updated");
+    const row = await live("e1");
+    // Extracted once, against the first read's 63 tags: #new is lifted on every attempt alike.
+    expect(row.content).not.toContain("#new");
+    expect(JSON.parse(row.tags)).toContain("new");
+    await expectVectorsMatchContent("e1");
+    expect(await versions("e1")).toHaveLength(1);
+  });
+
+  it("a retry that finds the row held by a concurrent writer deletes the earlier attempt's upload (review blocker 2)", async () => {
+    await seed("e1", "old text", person(63));
+    const r = await updateEntryContent(racingSequence([
+      async () => { await setTags("e1", [...person(64), "quarantine:instruction"]); },
+    ]), "e1", "Hello #new", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+    expect(r.status).toBe("updated");
+    const row = await live("e1");
+    const tags: string[] = JSON.parse(row.tags);
+    expect(tags).toContain("quarantine:instruction");
+    // The text is the one extracted at the start; the 64 tags now there leave no room for #new.
+    expect(row.content).toBe("Hello");
+    expect(tags).not.toContain("new");
+    // Attempt 1's upload of "Hello" was deleted, and the held row lists no vector of it.
+    expect(row.vector_ids).toBe("[]");
+    expect([...store.values()].map(v => v.metadata.content)).not.toContain("Hello");
+    expect(deleted.length).toBeGreaterThan(0);
+    expect(await versions("e1")).toHaveLength(1);
+  });
+
+  it("a concurrent writer that fills the tag limit before a retry caps the merged tags, keeping the existing ones", async () => {
+    await seed("e1", "old text", person(63));
+    const r = await updateEntryContent(racingSequence([
+      async () => { await setTags("e1", [...person(63), "x"]); },
+    ]), "e1", "Note #a #b", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+    expect(r.status).toBe("updated");
+    const row = await live("e1");
+    // #b stayed in the text at extraction (63 + #a = 64); the retry keeps that text unchanged.
+    expect(row.content).toBe("Note #b");
+    const tags: string[] = JSON.parse(row.tags);
+    expect(tags).toContain("x");
+    expect(tags).not.toContain("a");
+    expect(tags.filter(t => /^t\d+$|^x$/.test(t))).toHaveLength(64);
+    await expectVectorsMatchContent("e1");
+    expect(await versions("e1")).toHaveLength(1);
+  });
+});
+
 describe("write races: stale classify tags (T-0089.10)", () => {
   it("/classify-pending skips a row whose tags changed after its read, and counts it skipped", async () => {
     await seed("e1", "unclassified content", []);

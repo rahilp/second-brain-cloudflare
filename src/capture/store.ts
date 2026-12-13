@@ -8,7 +8,7 @@ import { chunkText } from "../text/chunk";
 import { deleteEntryVectors } from "../vectorize/batch";
 import { newVectorIds as mintVectorIds } from "../vectorize/ids";
 import { rememberTags } from "../tags/vocabulary";
-import { applyTagReplacement, withUserEditMarker } from "../tags/system";
+import { applyTagReplacement, isWorkerOwnedTag, MAX_INPUT_TAGS, withUserEditMarker } from "../tags/system";
 import { extractHashtagsKeepLines } from "../text/hashtags";
 import { isVectorizeUnavailable } from "../vectorize/health";
 import { tagsAfterWrite, tagsAfterAppend } from "../memory/stale";
@@ -332,14 +332,14 @@ export async function updateEntryContent(
   // "" (COALESCE-equivalent), so the pin must match that or a legitimate legacy row's every write
   // reports "moved" forever. Normalize once here rather than trust every call site to.
   const pinnedWorkspaceId = authorizedWorkspaceId ?? "";
-  // The content this write stores, after hashtag extraction. Set per attempt below: which hashtags
-  // are lifted depends on the tag set they merge into, known only once the row is read.
-  let finalContent = newContent;
-  // The finalContent `reembedded` was made from, so a retry whose text changed embeds again.
-  let embeddedContent: string | null = null;
+  // The content this write stores and the hashtags lifted out of it. Extracted ONCE, on the first
+  // read (below), and reused by every retry: the stored text is then identical on every attempt,
+  // so an embedding an earlier attempt made of it is still an embedding of what a retry commits.
+  let extracted: { finalContent: string; hashtags: string[] } | null = null;
 
   // The row this write embedded from. The commit compares-and-sets on it (and on the vector_ids read),
-  // so a second writer that committed in between is never overwritten in D1.
+  // so a second writer that committed in between is never overwritten in D1. Cleared whenever the
+  // upload is discarded, so no later attempt reads it as "already embedded" and commits without one.
   let embeddedFrom: string | null = null;
   let reembedded: StoredEntry | null = null;
   let last: { row: Record<string, any>; vectorIds: string[]; embedCtx: WriteContext } | null = null;
@@ -348,6 +348,7 @@ export async function updateEntryContent(
   const recoverFromLostAttempt = async () => {
     await discardUpload(env, id, reembedded?.vectorIds);
     reembedded = null;
+    embeddedFrom = null;
   };
 
   for (let attempt = 1; attempt <= WRITE_CAS_ATTEMPTS; attempt++) {
@@ -391,13 +392,16 @@ export async function updateEntryContent(
     // captureEntry's hashtag extraction, line-preserving: a replacement keeps its line breaks, lists
     // and fenced code (untouched); capture still flattens. Never yields a Worker-owned marker, which
     // matters because these merge after applyTagReplacement's reserved-tag guard (src/text/hashtags.ts).
-    // Counted against baseTags, so the entry never carries more of the person's tags than an edit may
-    // re-send (MAX_INPUT_TAGS); a hashtag past that limit stays in the text as written.
-    const { cleanContent, hashtags } = extractHashtagsKeepLines(newContent, { existingTags: baseTags });
+    // Counted against the first read's baseTags, so the entry never carries more of the person's tags
+    // than an edit may re-send (MAX_INPUT_TAGS); a hashtag past that limit stays in the text as written.
     // Content that is nothing but hashtags cleans down to "", which would blank the entry —
     // keep it as written in that case and let the tags be extracted anyway.
-    finalContent = cleanContent || newContent;
-    const strippedTags = tagsAfterWrite([...new Set([...baseTags, ...hashtags])]);
+    if (!extracted) {
+      const { cleanContent, hashtags } = extractHashtagsKeepLines(newContent, { existingTags: baseTags });
+      extracted = { finalContent: cleanContent || newContent, hashtags };
+    }
+    const finalContent = extracted.finalContent;
+    const strippedTags = tagsAfterWrite(mergeHashtagsWithinLimit(baseTags, extracted.hashtags));
     const mergedTags = (volatility ? withVolatility(strippedTags, volatility) : strippedTags)
       // `rolled-up` is a claim about content that no longer exists: the nightly digest wrote
       // it in the same statement that appended a `[Digest: <id>]` marker to the body, and a
@@ -446,7 +450,7 @@ export async function updateEntryContent(
     // (T-0089.4.2): an edit that keeps an ALREADY-held row held (D4.1, not rescored) must skip it
     // too — committedTags still carries the quarantine: tag, and upsertEntryVectors' own gate
     // now refuses that content outright rather than silently indexing a row a hold excludes.
-    if (!heldTags && !alreadyHeld && (attempt === 1 || embeddedFrom !== readContent || embeddedContent !== finalContent)) {
+    if (!heldTags && !alreadyHeld && embeddedFrom !== readContent) {
       // A previous attempt's embed is being abandoned for this fresh one (content moved again since
       // it ran): delete its upload now, before embedding again.
       await recoverFromLostAttempt();
@@ -457,9 +461,11 @@ export async function updateEntryContent(
         return { status: "reembed_failed" };
       }
       embeddedFrom = readContent;
-      embeddedContent = finalContent;
     }
-    if (heldTags) await recoverFromLostAttempt();
+    // A held write (newly or already held) commits no upload. An earlier attempt's embed may have
+    // landed before a concurrent writer held the row: delete it now, as appendToEntry retires its
+    // chunk, or this commit would list vectors of a row a hold excludes.
+    if (heldTags || alreadyHeld) await recoverFromLostAttempt();
     const newVectorIds = reembedded?.vectorIds ?? null;
 
     // Safe to commit: either the embed succeeded, or Vectorize is unavailable and the old
@@ -575,6 +581,27 @@ export async function updateEntryContent(
   // Out of attempts: the last upload never became the row's, so it goes.
   await recoverFromLostAttempt();
   return { status: "conflict" };
+}
+
+/**
+ * baseTags plus the hashtags an update lifted, capped at MAX_INPUT_TAGS of the person's own tags.
+ * The hashtags were admitted against the FIRST read's tags; a concurrent writer that added tags
+ * before a retry can push the union past the limit. Existing tags are kept first and the surplus
+ * hashtag-derived tags are dropped. Their text was already lifted out of the content, so a hashtag
+ * dropped here is lost from both: an accepted cost of a rare race, in exchange for storing the same
+ * text on every attempt (which is what lets a retry reuse its embedding safely).
+ */
+function mergeHashtagsWithinLimit(baseTags: readonly string[], hashtags: readonly string[]): string[] {
+  const merged = [...new Set(baseTags)];
+  // Counted the way extractHashtags' own budget counts: trimmed, Worker-owned tags excluded.
+  const personal = new Set(merged.map(t => t.trim()).filter(t => t && !isWorkerOwnedTag(t)));
+  for (const tag of hashtags) {
+    if (merged.includes(tag)) continue;
+    if (!personal.has(tag) && personal.size >= MAX_INPUT_TAGS) continue;
+    merged.push(tag);
+    personal.add(tag);
+  }
+  return merged;
 }
 
 /** The row changed under a compare-and-set writer more often than it may retry: nothing was written. HTTP 409. */
