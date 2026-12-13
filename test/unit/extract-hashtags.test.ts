@@ -479,48 +479,64 @@ describe("tag limits (validInputTags)", () => {
 
 describe("linear time on 128 KB adversarial input", () => {
   const N = 128 * 1024;
-  const CASES: Record<string, string> = {
-    "long internal space run": "a" + " ".repeat(N - 3) + "b\n",
-    "long internal tab run": "a" + "\t".repeat(N - 3) + "b\n",
-    "spaces before a reference definition's #": "[a]:" + " ".repeat(N - 10) + "#x",
-    "many #": "#".repeat(N),
-    "many '# '": "# ".repeat(N / 2),
-    "long #a-a-a chain": "#a" + "-a".repeat(N / 2 - 1),
-    "long #a-a-a chain ending in a letter": "#a" + "-a".repeat(N / 2 - 2) + "é",
-    "long - run": "#a" + "-".repeat(N - 2),
-    "many distinct tags": Array.from({ length: N / 9 }, (_, i) => `#t${i}x`).join(" "),
-    "long backtick run": "`".repeat(N),
-    "long tilde run": "~".repeat(N),
-    "many fence lines": "```\n".repeat(N / 4),
-    "many list fence lines": "- ```\n".repeat(N / 6),
-    "long > run": ">".repeat(N - 4) + "```",
-    "many ]: #": "]: #".repeat(N / 4),
-    "many ](#": "](#a".repeat(N / 4),
-    "many [": "[".repeat(N / 2) + "]: #x",
-    "many #a:": "#a:".repeat(N / 3),
-    "newlines only": "\n".repeat(N),
-    "many '#a\\n' lines": "#a\n".repeat(N / 3),
-    "many '#a\\r' lines": "#a\r".repeat(N / 3),
-    "many '#a\\r\\n' lines": "#a\r\n".repeat(N / 4),
-    "lone \\r lines, one \\n and one # at the end": "x\r".repeat(N / 2 - 4) + "\n#a",
-    "many lines without #, one at the end": "x\n".repeat(N / 2 - 2) + "#a",
-    "many list continuation lines": "- x\n  #a\n".repeat(N / 10),
-    "deep list nesting": "- ".repeat(N / 2 - 4) + "```",
-    "many tab-indented lines": "\t#a \t b\n".repeat(N / 8),
-    "many '[a]:' lines with next-line #": "[a]:\n#b\n".repeat(N / 8),
-    "many '[a]( #' links": "[a]( #b ".repeat(N / 8),
-    "many '> ' quote lines": "> #a\n".repeat(N / 5),
+  const CASES: Record<string, (N: number) => string> = {
+    "long internal space run": N => "a" + " ".repeat(N - 3) + "b\n",
+    "long internal tab run": N => "a" + "\t".repeat(N - 3) + "b\n",
+    "spaces before a reference definition's #": N => "[a]:" + " ".repeat(N - 10) + "#x",
+    "many #": N => "#".repeat(N),
+    "many '# '": N => "# ".repeat(N / 2),
+    "long #a-a-a chain": N => "#a" + "-a".repeat(N / 2 - 1),
+    "long #a-a-a chain ending in a letter": N => "#a" + "-a".repeat(N / 2 - 2) + "é",
+    "long - run": N => "#a" + "-".repeat(N - 2),
+    "many distinct tags": N => Array.from({ length: N / 9 }, (_, i) => `#t${i}x`).join(" "),
+    "long backtick run": N => "`".repeat(N),
+    "long tilde run": N => "~".repeat(N),
+    "many fence lines": N => "```\n".repeat(N / 4),
+    "many list fence lines": N => "- ```\n".repeat(N / 6),
+    "long > run": N => ">".repeat(N - 4) + "```",
+    "many ]: #": N => "]: #".repeat(N / 4),
+    "many ](#": N => "](#a".repeat(N / 4),
+    "many [": N => "[".repeat(N / 2) + "]: #x",
+    "many #a:": N => "#a:".repeat(N / 3),
+    "newlines only": N => "\n".repeat(N),
+    "many '#a\\n' lines": N => "#a\n".repeat(N / 3),
+    "many '#a\\r' lines": N => "#a\r".repeat(N / 3),
+    "many '#a\\r\\n' lines": N => "#a\r\n".repeat(N / 4),
+    "lone \\r lines, one \\n and one # at the end": N => "x\r".repeat(N / 2 - 4) + "\n#a",
+    "many lines without #, one at the end": N => "x\n".repeat(N / 2 - 2) + "#a",
+    "many list continuation lines": N => "- x\n  #a\n".repeat(N / 10),
+    "deep list nesting": N => "- ".repeat(N / 2 - 4) + "```",
+    "many tab-indented lines": N => "\t#a \t b\n".repeat(N / 8),
+    "many '[a]:' lines with next-line #": N => "[a]:\n#b\n".repeat(N / 8),
+    "many '[a]( #' links": N => "[a]( #b ".repeat(N / 8),
+    "many '> ' quote lines": N => "> #a\n".repeat(N / 5),
   };
 
-  it.each(Object.entries(CASES))("%s", (_name, input) => {
-    expect(input.length).toBeLessThanOrEqual(N);
-    for (const extract of BOTH) {
-      extract(input);
+  // Measures growth, not speed: CI runs this under coverage on shared runners, where
+  // absolute times swing several-fold. Linear work grows ~4x from a quarter of the
+  // input to all of it; the quadratic hard-break regex this guards against grew ~16x.
+  const best = (extract: (s: string) => unknown, input: string) => {
+    let min = Infinity;
+    for (let i = 0; i < 5; i++) {
       const t = performance.now();
       extract(input);
-      // Linear work here is a few ms; the 368 ms-at-16 KB regression this guards against
-      // was quadratic and took seconds at this size. Generous so a slow CI runner never flakes.
-      expect(performance.now() - t).toBeLessThan(50);
+      min = Math.min(min, performance.now() - t);
+    }
+    return min;
+  };
+
+  it.each(Object.entries(CASES))("%s", (_name, make) => {
+    const small = make(N / 4);
+    const large = make(N);
+    expect(large.length).toBeLessThanOrEqual(N);
+    for (const extract of BOTH) {
+      extract(large);
+      const tSmall = best(extract, small);
+      const tLarge = best(extract, large);
+      // Too fast to measure a ratio reliably is fine; otherwise growth must stay well
+      // under quadratic (16x).
+      if (tLarge >= 20) expect(tLarge / Math.max(tSmall, 0.5)).toBeLessThan(9);
+      expect(tLarge).toBeLessThan(2000);
     }
   });
 });
