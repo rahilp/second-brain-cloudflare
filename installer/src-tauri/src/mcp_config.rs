@@ -712,6 +712,24 @@ mod tests {
     }
 
     #[test]
+    fn opencode_merge_keeps_the_key_order() {
+        let home = temp_home();
+        let path = home.join("opencode").join("opencode.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"$schema":"https://opencode.ai/config.json","theme":"system","model":"x","mcp":{"zeta":{"type":"local","command":["z"]},"alpha":{"type":"local","command":["a"]}},"agent":{}}"#,
+        )
+        .unwrap();
+        connect_at_path(Tool::OpenCode, &path, MCP).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} in {text}"));
+        assert!(at("$schema") < at("\"theme\"") && at("\"theme\"") < at("\"model\""));
+        assert!(at("\"model\"") < at("\"mcp\"") && at("\"mcp\"") < at("\"agent\""));
+        assert!(at("zeta") < at("alpha") && at("alpha") < at(SERVER_KEY));
+    }
+
+    #[test]
     fn opencode_v2_layout_gets_a_v2_entry() {
         let home = temp_home();
         let path = home.join("opencode").join("opencode.json");
