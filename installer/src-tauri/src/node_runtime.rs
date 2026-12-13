@@ -658,7 +658,12 @@ fn extract_zip(archive: &Path, dest: &Path, top: &str) -> Result<(), RuntimeErro
         let mut entry = zip
             .by_index(i)
             .map_err(|e| RuntimeError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
-        let raw = entry.name().to_string();
+        // zip 9 returns the name as a `Result`: an unreadable or inconsistent
+        // name is refused outright rather than guessed at.
+        let raw = entry
+            .name()
+            .map_err(|e| RuntimeError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?
+            .into_owned();
         if entry.is_symlink() {
             return Err(RuntimeError::UnsafeEntry(raw));
         }
