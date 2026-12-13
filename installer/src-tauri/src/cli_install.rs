@@ -779,9 +779,10 @@ mod tests {
         let layout = Layout::at(PathBuf::from("/app/cli"));
         let args: Vec<String> = npm_args(&layout).iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let value = |flag: &str| args[args.iter().position(|a| a == flag).unwrap() + 1].clone();
-        assert_eq!(value("--prefix"), "/app/cli/prefix");
-        assert_eq!(value("--cache"), "/app/cli/npm-cache");
-        assert_eq!(value("--userconfig"), "/app/cli/npmrc");
+        let under = |leaf: &str| PathBuf::from("/app/cli").join(leaf).to_string_lossy().into_owned();
+        assert_eq!(value("--prefix"), under("prefix"));
+        assert_eq!(value("--cache"), under("npm-cache"));
+        assert_eq!(value("--userconfig"), under("npmrc"));
         assert_eq!(value("--registry"), REGISTRY);
         assert!(args.contains(&"--ignore-scripts".to_string()));
         assert!(args.contains(&"--global".to_string()));
