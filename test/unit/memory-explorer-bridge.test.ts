@@ -95,6 +95,54 @@ describe("host bridge origin handling", () => {
   });
 });
 
+describe("host bridge size and display mode", () => {
+  it("posts ui/notifications/size-changed only to the pinned origin, and only after initialize", async () => {
+    const f = fakeWindow();
+    const bridge = createHostBridge(f.win as any, { appName: "t", appVersion: "1", allowedTools: [] });
+    expect(bridge.notifySize(400, 300)).toBe(false);
+    const init = bridge.initialize();
+    expect(bridge.notifySize(400, 300)).toBe(false); // sent ui/initialize, host has not answered
+    f.deliver({ jsonrpc: "2.0", id: f.posted[0].message.id, result: { hostCapabilities: {}, hostContext: {} } }, HOST);
+    expect(bridge.notifySize(400, 300)).toBe(false); // origin known, initialized not yet sent
+    await init;
+    expect(f.posted).toHaveLength(2);
+    expect(bridge.notifySize(400.2, 299.4)).toBe(true);
+    expect(f.posted[2]).toEqual({ target: HOST, message: { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { width: 401, height: 300 } } });
+  });
+
+  it("refuses sizes that are not finite non-negative numbers", async () => {
+    const { posted, bridge } = await initialized();
+    const before = posted.length;
+    for (const [w, h] of [[NaN, 10], [10, Infinity], [-1, 10], [10, -5]]) expect(bridge.notifySize(w, h)).toBe(false);
+    expect(posted.length).toBe(before);
+  });
+
+  it("declares its display modes in ui/initialize only when given some", () => {
+    const a = fakeWindow();
+    void createHostBridge(a.win as any, { appName: "t", appVersion: "1", allowedTools: [], displayModes: ["inline", "fullscreen"] }).initialize().catch(() => {});
+    expect(a.posted[0].message.params.appCapabilities).toEqual({ availableDisplayModes: ["inline", "fullscreen"] });
+    const b = fakeWindow();
+    void createHostBridge(b.win as any, { appName: "t", appVersion: "1", allowedTools: [] }).initialize().catch(() => {});
+    expect(b.posted[0].message.params.appCapabilities).toEqual({});
+  });
+
+  it("requests a display mode at the pinned origin and resolves with the mode the host set", async () => {
+    const { posted, bridge, deliver } = await initialized();
+    const asked = bridge.requestDisplayMode("fullscreen");
+    expect(posted.at(-1)).toMatchObject({ target: HOST, message: { method: "ui/request-display-mode", params: { mode: "fullscreen" } } });
+    deliver({ jsonrpc: "2.0", id: posted.at(-1)!.message.id, result: { mode: "inline" } }, HOST);
+    await expect(asked).resolves.toBe("inline");
+    await expect(bridge.requestDisplayMode("sideways" as any)).rejects.toThrow();
+  });
+
+  it("does not request a display mode before initialize", async () => {
+    const f = fakeWindow();
+    const bridge = createHostBridge(f.win as any, { appName: "t", appVersion: "1", allowedTools: [] });
+    await expect(bridge.requestDisplayMode("fullscreen")).rejects.toThrow();
+    expect(f.posted).toHaveLength(0);
+  });
+});
+
 describe("host bridge tool allowlist", () => {
   it("is exactly the four read tools", () => {
     expect([...EXPLORER_READ_TOOLS].sort()).toEqual(["get", "list_projects", "list_recent", "recall"]);

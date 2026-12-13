@@ -27,6 +27,8 @@ export interface BridgeOptions {
   appName: string;
   appVersion: string;
   allowedTools: readonly string[];
+  /** Display modes the view can handle, declared in ui/initialize so the host may honor ui/request-display-mode. */
+  displayModes?: readonly string[];
   onNotification?: (method: string, params: any) => void;
   timeoutMs?: number;
 }
@@ -38,6 +40,7 @@ export function createHostBridge(win: BridgeWindow, opts: BridgeOptions) {
   let sequence = 0;
   let initId: number | null = null;
   let modelContext = false;
+  let initialized = false;
 
   function post(message: unknown) {
     if (origin === null) throw new Error("Host origin is not known yet");
@@ -109,13 +112,33 @@ export function createHostBridge(win: BridgeWindow, opts: BridgeOptions) {
     },
     async initialize() {
       if (initId !== null) throw new Error("Already initialized");
-      const params = { appInfo: { name: opts.appName, version: opts.appVersion }, appCapabilities: {}, protocolVersion: "2026-01-26" };
+      const appCapabilities = opts.displayModes && opts.displayModes.length ? { availableDisplayModes: [...opts.displayModes] } : {};
+      const params = { appInfo: { name: opts.appName, version: opts.appVersion }, appCapabilities, protocolVersion: "2026-01-26" };
       const done = request("ui/initialize", params, "*");
       initId = sequence;
       const result = await done;
       modelContext = Boolean(result && result.hostCapabilities && result.hostCapabilities.updateModelContext);
       post({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+      initialized = true;
       return result;
+    },
+    /**
+     * Tells the host how tall the view's content is (ui/notifications/size-changed), so
+     * it can size the inline frame. Posts only to the pinned origin and only once
+     * ui/initialize has completed; returns false, and posts nothing, before that.
+     */
+    notifySize(width: number, height: number): boolean {
+      if (!initialized || origin === null) return false;
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) return false;
+      post({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { width: Math.ceil(width), height: Math.ceil(height) } });
+      return true;
+    },
+    /** Asks the host to change the display mode (ui/request-display-mode). Resolves with the mode the host actually set. */
+    async requestDisplayMode(mode: "inline" | "fullscreen" | "pip"): Promise<string> {
+      if (mode !== "inline" && mode !== "fullscreen" && mode !== "pip") throw new Error("Unknown display mode");
+      if (!initialized) throw new Error("Host origin is not known yet");
+      const result = await request("ui/request-display-mode", { mode });
+      return result && typeof result.mode === "string" ? result.mode : mode;
     },
     callTool(name: string, args: Record<string, unknown>) {
       if (!allowed.has(name)) return Promise.reject(new Error("Tool not allowed"));
