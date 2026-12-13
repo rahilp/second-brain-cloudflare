@@ -112,8 +112,53 @@ export function blockedNote(why: NodeBlocked): string {
 }
 
 export interface CliStatus {
+  /** The `brain` command is already set up: found in the person's shell, or
+   *  installed by this app earlier. */
   installed: boolean;
-  npmAvailable: boolean;
+  /** Where the app's own copy is, when that is the only one. */
+  appLocation: string | null;
+}
+
+/** `install_cli`: how installing the `brain` command ended. */
+export type CliInstall =
+  | {
+      status: "installed";
+      location: string;
+      /** The person's own shell finds it without being told where it is. */
+      reachable: boolean;
+    }
+  /** The download did not get through; trying again can work. */
+  | { status: "offline" }
+  /** This computer cannot run it, so nothing was downloaded; retrying changes nothing. */
+  | { status: "needsNewerMac" }
+  | { status: "needsNewerLinux" }
+  | { status: "cantRun" }
+  /** Worth another click. */
+  | { status: "failed" };
+
+/** The sentence under the CLI row once its install has ended. */
+export function cliInstallMessage(result: CliInstall): string {
+  switch (result.status) {
+    case "installed":
+      return result.reachable
+        ? t("tools.cliDone")
+        : t("tools.cliDoneHere", { location: result.location });
+    case "offline":
+      return t("tools.cliOffline");
+    case "needsNewerMac":
+      return t("tools.cliNeedsMac");
+    case "needsNewerLinux":
+      return t("tools.cliNeedsLinux");
+    case "cantRun":
+      return t("tools.cliCantRun");
+    default:
+      return t("tools.cliFailed");
+  }
+}
+
+/** Whether another click on the CLI row can end differently. */
+export function cliCanRetry(result: CliInstall): boolean {
+  return result.status === "offline" || result.status === "failed";
 }
 
 /** `connect_cli`: written, or paused because the file names another brain. */
@@ -134,10 +179,6 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 
 import { ICON_PATHS, type IconName } from "./icons";
 
-/** Installs the `brain` CLI. Must match CLI_PACKAGE in src-tauri/src/cli_config.rs
- *  (pinned by test/unit/cli-package-name.test.ts). `second-brain-cli` on npm is an
- *  unrelated package from another author. */
-const CLI_INSTALL_COMMAND = "npm i -g second-brain-cf-cli";
 // Re-exported: `shared.ts` stays the import site for everything icon-related.
 export type { IconName };
 
@@ -415,41 +456,56 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
       try {
         status = await invoke<CliStatus>("detect_cli");
       } catch {
-        status = { installed: false, npmAvailable: false };
+        status = { installed: false, appLocation: null };
       }
 
-      // After the config file is written: install the command if needed.
+      // After the config file is written: set the command up if it is not yet.
       const finishSetup = async () => {
         if (status.installed) {
           setupBtn.textContent = t("common.connected");
-          sub.textContent = t("tools.cliDone");
+          sub.textContent = status.appLocation
+            ? t("tools.cliDoneHere", { location: status.appLocation })
+            : t("tools.cliDone");
           return;
         }
 
-        if (status.npmAvailable) {
-          setupBtn.textContent = t("tools.installing");
-          try {
-            await invoke("install_cli");
-            setupBtn.textContent = t("tools.installed");
-            sub.textContent = t("tools.reopenTerminal");
-          } catch {
-            setupBtn.textContent = t("tools.configSaved");
-            sub.replaceChildren(
-              t("tools.configSavedInstallFailed"),
-              h("code", {}, [CLI_INSTALL_COMMAND]),
-            );
-          }
-          return;
+        setupBtn.textContent = t("tools.installing");
+        sub.textContent = t("tools.cliInstalling");
+        // The one-time download, when this computer needs one, is the same
+        // one the session hooks use; "cli" marks it as this row's.
+        let unlisten: (() => void) | undefined;
+        try {
+          unlisten = await listen<RuntimeProgress>("hooks-runtime-progress", (e) => {
+            if (e.payload.tool === "cli") {
+              sub.textContent = settingUpMessage(e.payload.received, e.payload.total);
+            }
+          });
+        } catch {
+          // Without progress the row still says it is installing.
+        }
+        let result: CliInstall = { status: "failed" };
+        try {
+          result = await invoke<CliInstall>("install_cli");
+        } catch {
+          // Stays "failed": worth another click.
+        } finally {
+          unlisten?.();
         }
 
-        setupBtn.textContent = t("tools.configSaved");
-        sub.replaceChildren(
-          t("tools.configSavedNoNpm"),
-          h("code", {}, [CLI_INSTALL_COMMAND]),
-        );
-        const copy = h("button", { class: "btn-ghost" }, [t("common.copyCommand")]);
-        copy.addEventListener("click", () => void copyText(CLI_INSTALL_COMMAND, copy));
-        actions.replaceChildren(copy);
+        sub.textContent = cliInstallMessage(result);
+        if (result.status === "installed") {
+          setupBtn.textContent = t("tools.installed");
+          return;
+        }
+        // The connection details are saved either way. When trying again can
+        // work the button says so; when it cannot, it says that instead.
+        sub.classList.add("row-note");
+        if (cliCanRetry(result)) {
+          setupBtn.textContent = t("common.tryAgain");
+          setupBtn.disabled = false;
+        } else {
+          setupBtn.textContent = t("tools.notAvailable");
+        }
       };
 
       const runSetup = async (force: boolean) => {
@@ -457,6 +513,7 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
         setupBtn.textContent = t("tools.settingUp");
         actions.replaceChildren(setupBtn);
         row.classList.remove("row--ask");
+        sub.classList.remove("row-note");
         let result: CliConnect;
         try {
           result = await invoke<CliConnect>("connect_cli", { force });

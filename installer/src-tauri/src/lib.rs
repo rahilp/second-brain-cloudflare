@@ -10,6 +10,7 @@ mod app_update;
 mod atomic_file;
 mod cf;
 mod cli_config;
+mod cli_install;
 mod commands;
 mod credits;
 mod demo_brain;

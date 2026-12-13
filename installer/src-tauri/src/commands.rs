@@ -12,7 +12,7 @@ use crate::app_menus::AppMenus;
 use crate::i18n::{self, AppLocale, Key, Locale};
 use crate::rotate::{self, RotateOutcome};
 use crate::worker_url::subdomain_of;
-use crate::{cli_config, hook_install, mcp_config, node_runtime, password_check, secure_store, windows, worker_bundle};
+use crate::{cli_config, cli_install, hook_install, mcp_config, node_runtime, password_check, secure_store, windows, worker_bundle};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -1196,25 +1196,64 @@ pub async fn connect_tool(
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliStatus {
-    /// The `brain` command already resolves in the user's shell.
+    /// The `brain` command is already set up: it resolves in the user's shell,
+    /// or the app installed it earlier.
     pub installed: bool,
-    /// npm resolves, so we can offer to install the CLI for them.
-    pub npm_available: bool,
+    /// Where the app's own copy is, when that is the only one: the person's
+    /// shell does not find it by itself, so the row says where it is.
+    pub app_location: Option<String>,
 }
 
-/// Resolved through the user's login shell so a GUI-app PATH doesn't hide npm.
+/// Demo-only: what the CLI row's install ends in, by name (`installed`,
+/// `installedHere`, `offline`, `needsNewerMac`, `needsNewerLinux`, `cantRun`,
+/// `failed`), so every message can be looked at. Ignored outside dry-run.
+fn demo_cli_outcome(name: Option<&str>) -> cli_install::Outcome {
+    use cli_install::Outcome;
+    match name {
+        Some("installedHere") => Outcome::Installed {
+            location: "~/Library/Application Support/com.secondbrain.desktop/cli/bin/brain".into(),
+            reachable: false,
+        },
+        Some("offline") => Outcome::Offline,
+        Some("needsNewerMac") => Outcome::NeedsNewerMac,
+        Some("needsNewerLinux") => Outcome::NeedsNewerLinux,
+        Some("cantRun") => Outcome::CantRun,
+        Some("failed") => Outcome::Failed,
+        _ => Outcome::Installed { location: "~/.local/bin/brain".into(), reachable: true },
+    }
+}
+
+/// A dry run answers with the demo outcome and never calls `real`: no
+/// download, no npm, no file written. Otherwise `real` is the install.
+async fn install_cli_or_demo<F, Fut>(dry_run: bool, demo: Option<String>, real: F) -> cli_install::Outcome
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = cli_install::Outcome>,
+{
+    if dry_run {
+        return demo_cli_outcome(demo.as_deref());
+    }
+    real().await
+}
+
+/// Resolved through the user's login shell so a GUI-app PATH doesn't hide it.
+/// A dry run reports nothing installed, so the install states can be seen.
 #[tauri::command]
-pub async fn detect_cli() -> CliStatus {
+pub async fn detect_cli(session: State<'_, SetupSession>) -> Result<CliStatus, String> {
+    if session.dry_run {
+        return Ok(CliStatus { installed: false, app_location: None });
+    }
     // Shelling out can take a beat; keep it off the main thread.
-    tauri::async_runtime::spawn_blocking(|| CliStatus {
-        installed: cli_config::cli_installed(),
-        npm_available: cli_config::npm_available(),
+    Ok(tauri::async_runtime::spawn_blocking(|| {
+        let own = cli_install::Layout::current().and_then(|layout| cli_install::app_launcher(&layout));
+        let on_path = cli_config::cli_installed();
+        CliStatus {
+            installed: on_path || own.is_some(),
+            app_location: own.filter(|_| !on_path).map(|p| p.display().to_string()),
+        }
     })
     .await
-    .unwrap_or(CliStatus {
-        installed: false,
-        npm_available: false,
-    })
+    .unwrap_or(CliStatus { installed: false, app_location: None }))
 }
 
 /// What the CLI row's setup did with the shared config file.
@@ -1265,16 +1304,43 @@ pub fn connect_cli(app: AppHandle, session: State<'_, SetupSession>, force: Opti
     })
 }
 
-/// Installs the CLI globally via npm through the user's login shell. Best-effort:
-/// on failure the config is already written, so the user can install by hand.
+/// Installs the `brain` command into the app's own folder (see
+/// [`cli_install`]): with the person's npm when they have a usable one, else
+/// with the private Node.js, downloaded once. The config is already written
+/// by now, so a failure leaves the connection details saved and the app
+/// working. The auth token is not involved at all.
 #[tauri::command]
-pub async fn install_cli(app: AppHandle) -> Result<String, String> {
-    if app.state::<SetupSession>().dry_run {
-        return Ok("(demo) skipped install".into());
+pub async fn install_cli(app: AppHandle) -> cli_install::Outcome {
+    let dry_run = app.state::<SetupSession>().dry_run;
+    let demo = std::env::var("SECOND_BRAIN_DEMO_CLI").ok();
+    if dry_run && std::env::var_os("SECOND_BRAIN_DEMO_NO_NODE").is_some() && demo_cli_outcome(demo.as_deref()).is_installed() {
+        simulate_runtime_download(&app, "cli").await;
     }
-    tauri::async_runtime::spawn_blocking(cli_config::install)
-        .await
-        .map_err(|_| user_err(locale_of(&app), Key::ErrorInstallInterrupted))?
+    install_cli_or_demo(dry_run, demo, || async {
+        let emit = progress_emitter(app.clone(), "cli".to_string());
+        let setup = tauri::async_runtime::spawn_blocking(cli_setup).await.ok().flatten();
+        match setup {
+            Some(setup) => cli_install::install(&setup, emit).await,
+            None => cli_install::Outcome::Failed,
+        }
+    })
+    .await
+}
+
+/// Everything [`cli_install::install`] depends on, from this computer.
+/// Blocking: it asks the login shell what it has.
+fn cli_setup() -> Option<cli_install::Setup> {
+    Some(cli_install::Setup {
+        home: dirs::home_dir()?,
+        layout: cli_install::Layout::current()?,
+        runtime_root: node_runtime::runtime_root()?,
+        source: node_runtime::current_dist().map(|d| d.source()),
+        client: node_runtime::http_client().ok()?,
+        machine: node_runtime::Machine::current(),
+        system: cli_install::system_toolchain(),
+        login_path: cli_install::login_path(),
+        parent_env: std::env::vars_os().collect(),
+    })
 }
 
 #[tauri::command]
@@ -5338,6 +5404,52 @@ mod tests {
 #[cfg(test)]
 mod hooks_tests {
     use super::*;
+
+    /// A dry run answers from the demo switch and never starts the install:
+    /// no download, no npm, nothing written.
+    #[test]
+    fn a_dry_run_cli_install_runs_nothing() {
+        use cli_install::Outcome;
+        for (name, expected) in [
+            (None, true),
+            (Some("installedHere"), true),
+            (Some("offline"), false),
+            (Some("needsNewerMac"), false),
+            (Some("needsNewerLinux"), false),
+            (Some("cantRun"), false),
+            (Some("failed"), false),
+            (Some("something unknown"), true),
+        ] {
+            let ran = std::sync::atomic::AtomicBool::new(false);
+            let outcome = tauri::async_runtime::block_on(install_cli_or_demo(true, name.map(String::from), || async {
+                ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                Outcome::Failed
+            }));
+            assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "{name:?}: the install ran in a dry run");
+            assert_eq!(outcome.is_installed(), expected, "{name:?}");
+        }
+        assert_eq!(demo_cli_outcome(Some("offline")), Outcome::Offline);
+        assert_eq!(demo_cli_outcome(Some("needsNewerMac")), Outcome::NeedsNewerMac);
+        assert_eq!(demo_cli_outcome(Some("needsNewerLinux")), Outcome::NeedsNewerLinux);
+        assert_eq!(demo_cli_outcome(Some("cantRun")), Outcome::CantRun);
+        assert_eq!(demo_cli_outcome(Some("failed")), Outcome::Failed);
+        // Outside a dry run the real install is what answers.
+        let real = tauri::async_runtime::block_on(install_cli_or_demo(false, Some("offline".into()), || async { Outcome::Failed }));
+        assert_eq!(real, Outcome::Failed);
+    }
+
+    /// The webview is told in camelCase, one tagged object per outcome.
+    #[test]
+    fn cli_outcomes_cross_to_the_webview_as_tagged_camel_case() {
+        use cli_install::Outcome;
+        let json = |o: &Outcome| serde_json::to_value(o).unwrap();
+        assert_eq!(json(&Outcome::NeedsNewerMac), serde_json::json!({"status": "needsNewerMac"}));
+        assert_eq!(json(&Outcome::CantRun), serde_json::json!({"status": "cantRun"}));
+        assert_eq!(
+            json(&Outcome::Installed { location: "/x/brain".into(), reachable: true }),
+            serde_json::json!({"status": "installed", "location": "/x/brain", "reachable": true})
+        );
+    }
 
     #[test]
     fn hooks_outcomes_say_whether_trying_again_helps() {

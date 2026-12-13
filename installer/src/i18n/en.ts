@@ -9,7 +9,6 @@ export const en: Messages = {
     copyBoth: "Copy both",
     copyLink: "Copy link",
     copyAddress: "Copy address",
-    copyCommand: "Copy command",
     connect: "Connect",
     connecting: "Connecting…",
     connected: "Connected ✓",
@@ -692,22 +691,32 @@ export const en: Messages = {
     autoSetup: "Adds this computer's connection details to the app automatically.",
     notOnComputer: "Not installed on this computer. You can connect it later from Connections.",
     doneRestart: "Done. Restart the tool to start using your Second Brain.",
-    cliSub: "Optional: use Second Brain from a terminal (for people who use command-line tools).",
+    cliSub: "Optional: lets scripts and developer tools on this computer use your Second Brain.",
     setupCli: "Set up CLI",
     settingUp: "Setting up…",
-    cliDone: "Done. The brain command is ready in your terminal.",
+    cliDone: "Done. It's installed and ready to use.",
     cliOtherBrain:
-      "Your command line is set up for a different Second Brain ({host}). Switch it to this one?",
+      "The Second Brain CLI on this computer is set up for a different Second Brain ({host}). Switch it to this one?",
     cliOtherBrainHooks: "Automatic session saving on this computer will also use this Second Brain.",
     cliSwitch: "Switch",
     cliKeep: "Keep the current one",
-    cliKept: "Left as it was. Your command line still uses the other Second Brain.",
+    cliKept: "Left as it was. The CLI still uses the other Second Brain.",
     installing: "Installing…",
     installed: "Installed ✓",
-    reopenTerminal: "The brain command is ready. Reopen your terminal if it isn't found yet.",
-    configSaved: "Config saved ✓",
-    configSavedInstallFailed: "Your connection details were saved, but the optional terminal command was not installed. Your Second Brain still works in the app.",
-    configSavedNoNpm: "Config saved. Install Node.js, then run: ",
+    cliDoneHere:
+      "Done. It's installed inside the Second Brain app's own folder: {location}. Nothing else on this computer was changed.",
+    cliInstalling: "Installing… this can take a minute.",
+    cliOffline:
+      "Your connection details were saved, but the download didn't finish. Check your internet connection and try again.",
+    cliNeedsMac:
+      "Your connection details were saved. Installing this needs macOS 13.5 or later, so it wasn't installed on this Mac. Your Second Brain still works in the app.",
+    cliNeedsLinux:
+      "Your connection details were saved. Installing this needs a newer version of Linux than this computer has, so it wasn't installed. Your Second Brain still works in the app.",
+    cliCantRun:
+      "Your connection details were saved. This can't run on this computer, so it wasn't installed. Your Second Brain still works in the app.",
+    cliFailed:
+      "Your connection details were saved, but it couldn't be installed this time. Your Second Brain still works in the app. Try again.",
+    notAvailable: "Not available",
     pasteInSettings: "Copy the link, then paste it under connectors in settings.",
     claudeCode: "Claude Code",
     cursor: "Cursor",

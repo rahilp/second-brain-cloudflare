@@ -9,7 +9,6 @@ export const it: Messages = {
     copyBoth: "Copia entrambi",
     copyLink: "Copia link",
     copyAddress: "Copia indirizzo",
-    copyCommand: "Copia comando",
     connect: "Collega",
     connecting: "Collegamento…",
     connected: "Collegato ✓",
@@ -666,22 +665,32 @@ export const it: Messages = {
     autoSetup: "Aggiunge automaticamente all'app i dettagli di connessione di questo computer.",
     notOnComputer: "Non installato su questo computer. Puoi collegarlo più tardi da Connessioni.",
     doneRestart: "Fatto. Riavvia lo strumento per usare il Second Brain.",
-    cliSub: "Facoltativo: usa Second Brain dal terminale (per chi usa strumenti a riga di comando).",
+    cliSub: "Facoltativo: permette a script e strumenti per sviluppatori su questo computer di usare il tuo Second Brain.",
     setupCli: "Configura CLI",
     settingUp: "Configurazione…",
-    cliDone: "Fatto. Il comando brain è pronto nel terminale.",
+    cliDone: "Fatto. È installata e pronta da usare.",
     cliOtherBrain:
-      "La riga di comando è configurata per un altro Second Brain ({host}). Vuoi passare a questo?",
+      "La CLI di Second Brain su questo computer è configurata per un altro Second Brain ({host}). Vuoi passare a questo?",
     cliOtherBrainHooks: "Anche il salvataggio automatico delle sessioni su questo computer userà questo Second Brain.",
     cliSwitch: "Passa a questo",
     cliKeep: "Mantieni quello attuale",
-    cliKept: "Lasciato com'era. La riga di comando usa ancora l'altro Second Brain.",
+    cliKept: "Lasciato com'era. La CLI usa ancora l'altro Second Brain.",
     installing: "Installazione…",
     installed: "Installato ✓",
-    reopenTerminal: "Il comando brain è pronto. Riapri il terminale se non lo trovi.",
-    configSaved: "Config salvata ✓",
-    configSavedInstallFailed: "I dettagli di connessione sono stati salvati, ma il comando opzionale per il terminale non è stato installato. Il tuo Second Brain funziona comunque nell'app.",
-    configSavedNoNpm: "Config salvata. Installa Node.js, poi esegui: ",
+    cliDoneHere:
+      "Fatto. È installata nella cartella dell'app Second Brain: {location}. Nient'altro su questo computer è stato modificato.",
+    cliInstalling: "Installazione in corso… può volerci un minuto.",
+    cliOffline:
+      "I dettagli di connessione sono stati salvati, ma il download non è terminato. Controlla la connessione a internet e riprova.",
+    cliNeedsMac:
+      "I dettagli di connessione sono stati salvati. Per installarla serve macOS 13.5 o successivo, quindi non è stata installata su questo Mac. Il tuo Second Brain funziona comunque nell'app.",
+    cliNeedsLinux:
+      "I dettagli di connessione sono stati salvati. Per installarla serve una versione di Linux più recente di quella di questo computer, quindi non è stata installata. Il tuo Second Brain funziona comunque nell'app.",
+    cliCantRun:
+      "I dettagli di connessione sono stati salvati. Non può funzionare su questo computer, quindi non è stata installata. Il tuo Second Brain funziona comunque nell'app.",
+    cliFailed:
+      "I dettagli di connessione sono stati salvati, ma questa volta non è stato possibile installarla. Il tuo Second Brain funziona comunque nell'app. Riprova.",
+    notAvailable: "Non disponibile",
     pasteInSettings: "Copia il link e incollalo nei connettori nelle impostazioni.",
     claudeCode: "Claude Code",
     cursor: "Cursor",

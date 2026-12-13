@@ -853,6 +853,11 @@ static USERS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 /// Serializes the read-modify-write of the record file.
 static RECORD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Tests that hold a [`lease`] and tests that expect [`remove_unused_if_idle`]
+/// to find the runtime idle share one process, so they take turns.
+#[cfg(test)]
+pub(crate) static USERS_TEST_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Held by a hooks Connect from picking its node until [`record_hooks`] has
 /// noted it, so no other Connect's clean-up removes that node in between.
 pub async fn lease() -> tokio::sync::RwLockReadGuard<'static, ()> {
@@ -1410,6 +1415,7 @@ mod tests {
     /// may be between its download and its record.
     #[test]
     fn cleanup_waits_for_no_one_and_skips_while_a_connect_is_in_flight() {
+        let _gate = USERS_TEST_GATE.lock().unwrap_or_else(|e| e.into_inner());
         let root = temp_dir("lease");
         let unused = root.join("node-v1.0.0");
         fs::create_dir_all(unused.join("bin")).unwrap();

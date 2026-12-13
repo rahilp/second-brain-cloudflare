@@ -16,7 +16,6 @@ export type Messages = {
     copyBoth: string;
     copyLink: string;
     copyAddress: string;
-    copyCommand: string;
     connect: string;
     connecting: string;
     connected: string;
@@ -457,10 +456,14 @@ export type Messages = {
     cliKept: string;
     installing: string;
     installed: string;
-    reopenTerminal: string;
-    configSaved: string;
-    configSavedInstallFailed: string;
-    configSavedNoNpm: string;
+    cliDoneHere: string;
+    cliInstalling: string;
+    cliOffline: string;
+    cliNeedsMac: string;
+    cliNeedsLinux: string;
+    cliCantRun: string;
+    cliFailed: string;
+    notAvailable: string;
     pasteInSettings: string;
     claudeCode: string;
     cursor: string;

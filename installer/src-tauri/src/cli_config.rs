@@ -4,10 +4,10 @@
 //!   * write `~/.config/second-brain/config.json` — the same Worker URL + auth
 //!     token the app already holds, so `brain` works the moment it's installed.
 //!     Existing keys are preserved. This is a plain file write and always works.
-//!   * detect / install the npm package. GUI apps on macOS launch with a bare
-//!     PATH (`/usr/bin:/bin:…`), so npm, Homebrew, nvm, and Volta are invisible
-//!     to a direct `Command::new("npm")`. Both are resolved through the user's
-//!     login shell, which loads their real PATH.
+//!   * detect the `brain` command. GUI apps on macOS launch with a bare PATH
+//!     (`/usr/bin:/bin:…`), so Homebrew, nvm, and Volta are invisible to a direct
+//!     `Command::new(…)`. It is resolved through the user's login shell, which
+//!     loads their real PATH. Installing it is [`crate::cli_install`]'s job.
 
 use serde_json::{Map, Value};
 use std::fs;
@@ -251,8 +251,6 @@ const PIPE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Between SIGTERM and SIGKILL on a timeout.
 #[cfg(unix)]
 const TERM_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
-/// The cap for commands that have no deadline of their own (an npm install).
-const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 impl Invocation {
     pub fn command(&self) -> Command {
@@ -454,16 +452,8 @@ pub(crate) fn login_shell(script: &str) -> Invocation {
     login_shell_for(Platform::current(), script, std::env::var("SHELL").ok())
 }
 
-/// Runs a short probe/command through the user's login shell. Returns the
-/// process output, or an IO error if the shell couldn't be launched or the
-/// command was still running after [`DEFAULT_TIMEOUT`].
-pub(crate) fn login_shell_output(script: &str) -> std::io::Result<std::process::Output> {
-    login_shell(script).run(DEFAULT_TIMEOUT)?.ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::TimedOut, "the command took too long and was stopped")
-    })
-}
-
-/// [`login_shell_output`] with a deadline. Returns `Ok(None)` when the command
+/// Runs a short probe/command through the user's login shell, with a deadline.
+/// Returns `Ok(None)` when the command
 /// was still running at `timeout` and has been stopped.
 pub(crate) fn login_shell_output_timeout(
     script: &str,
@@ -472,7 +462,7 @@ pub(crate) fn login_shell_output_timeout(
     login_shell(script).run(timeout)
 }
 
-// ── npm / brain resolution ────────────────────────────────────────────────
+// ── brain resolution ────────────────────────────────────────────────
 
 pub(crate) fn resolves(command: &str) -> bool {
     #[cfg(windows)]
@@ -489,11 +479,6 @@ pub fn cli_installed() -> bool {
     resolves("brain")
 }
 
-/// `npm` resolvable → we can offer to install the CLI for them.
-pub fn npm_available() -> bool {
-    resolves("npm")
-}
-
 /// Quotes one argument for the shell [`login_shell_for`] uses on `platform`:
 /// a POSIX single-quoted string, or a double-quoted one for `cmd`. Only used
 /// for paths and URLs the app itself produced, never for secrets.
@@ -507,31 +492,6 @@ pub(crate) fn shell_quote_for(platform: Platform, arg: &str) -> String {
 #[cfg(test)]
 pub(crate) fn shell_quote(arg: &str) -> String {
     shell_quote_for(Platform::current(), arg)
-}
-
-/// Installs the CLI globally via npm. Returns npm's stdout on success, or an
-/// error string suitable for showing the user (they can always run it by hand).
-/// Blocking; callers should run it off the UI thread.
-pub fn install() -> Result<String, String> {
-    let output = login_shell_output(&format!("npm install -g {CLI_PACKAGE}"))
-        .map_err(|e| format!("Couldn't start the install: {e}"))?;
-    if output.status.success() {
-        // npm exiting 0 is not proof: report success only once `brain` resolves,
-        // which is the same check that decides "already installed" next launch.
-        if !cli_installed() {
-            return Err(format!(
-                "npm finished, but the `brain` command isn't available yet. Open a new terminal, or run: npm i -g {CLI_PACKAGE}"
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(if stderr.trim().is_empty() {
-            "The install didn't finish. You can run it yourself in a terminal.".to_string()
-        } else {
-            stderr.trim().to_string()
-        })
-    }
 }
 
 #[cfg(test)]
