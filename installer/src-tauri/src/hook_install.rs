@@ -682,10 +682,10 @@ mod tests {
     fn installer_script_runs_the_platform_installer_without_credentials() {
         let root = PathBuf::from("/data/My Apps/integrations");
         let script = installer_script(&root, "cursor-hooks");
-        assert_eq!(
-            script,
-            "bash '/data/My Apps/integrations/cursor-hooks/install.sh'"
-        );
+        // The path is built with the platform's own separator (`\` on Windows,
+        // where this POSIX line is never used), so compare against that.
+        let installer = root.join("cursor-hooks").join("install.sh").display().to_string();
+        assert_eq!(script, format!("bash '{installer}'"));
         // No arguments after the script: the installer reuses config.json.
         assert!(!script.contains("http"));
         assert!(!script.to_lowercase().contains("token"));
@@ -719,11 +719,12 @@ mod tests {
         let root = PathBuf::from("/data/My Apps/integrations");
         let inv = installer_invocation_for(Platform::Unix, &root, "cursor-hooks", Some("/bin/zsh".into()));
         assert_eq!(inv.program, "/bin/zsh");
+        let installer = root.join("cursor-hooks").join("install.sh").display().to_string();
         assert_eq!(
             inv.args,
             vec![
                 Arg::Plain("-lc".into()),
-                Arg::Plain("bash '/data/My Apps/integrations/cursor-hooks/install.sh'".into()),
+                Arg::Plain(format!("bash '{installer}'")),
             ]
         );
     }
