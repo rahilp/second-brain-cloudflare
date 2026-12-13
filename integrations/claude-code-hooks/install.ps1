@@ -119,7 +119,7 @@ if (fs.existsSync(SETTINGS_FILE)) {
   if (raw.trim()) {
     try { settings = JSON.parse(raw); } catch (e) {
       console.error(`Refusing to touch ${SETTINGS_FILE}: it is not valid JSON (${e.message}).`);
-      console.error('Claude Code settings must be plain JSON — no comments or trailing commas. Fix the file and re-run.');
+      console.error('Claude Code settings must be plain JSON - no comments or trailing commas. Fix the file and re-run.');
       process.exit(1);
     }
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
@@ -130,7 +130,7 @@ if (fs.existsSync(SETTINGS_FILE)) {
 }
 
 // Ours = any entry whose command runs a script from this folder, regardless of
-// the checkout path or the pre-PR-A `VAR=x node …` form. Windows paths normalised.
+// the checkout path or the pre-PR-A `VAR=x node ...` form. Windows paths normalised.
 const isOurs = (entry) => Array.isArray(entry?.hooks) && entry.hooks.some((h) =>
   typeof h?.command === 'string' && h.command.replace(/\\/g, '/').includes('/claude-code-hooks/session-'));
 
@@ -217,5 +217,5 @@ Write-Host "Done. Second Brain hooks installed."
 Write-Host "  SessionStart (startup, /clear, compaction): recalls context for the current project"
 Write-Host "  SessionEnd:                                  saves the conversation (needs Worker 3.0+)"
 Write-Host ""
-Write-Host "Sessions already open keep the old hook config — restart them."
+Write-Host "Sessions already open keep the old hook config - restart them."
 Write-Host "Verify with: powershell -File `"$HooksDir\install.ps1`" -Check"
