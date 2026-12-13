@@ -165,6 +165,49 @@ describe("host bridge tool allowlist", () => {
   });
 });
 
+describe("host bridge ui/message", () => {
+  it("posts { role: 'user', content: [text] } to the pinned origin when the host offers message", async () => {
+    const { posted, bridge, deliver } = await initialized({ message: {} });
+    expect(bridge.canSendMessage).toBe(true);
+    expect(bridge.canUpdateModelContext).toBe(false);
+    const sent = bridge.sendMessage("hello");
+    expect(posted.at(-1)).toMatchObject({ target: HOST, message: { jsonrpc: "2.0", method: "ui/message", params: { role: "user", content: [{ type: "text", text: "hello" }] } } });
+    deliver({ jsonrpc: "2.0", id: posted.at(-1)!.message.id, result: {} }, HOST);
+    await expect(sent).resolves.toEqual({});
+  });
+
+  it("refuses without the capability, before initialize, and for empty text, posting nothing", async () => {
+    const without = await initialized({ updateModelContext: {} });
+    expect(without.bridge.canSendMessage).toBe(false);
+    const before = without.posted.length;
+    await expect(without.bridge.sendMessage("x")).rejects.toThrow();
+    expect(without.posted.length).toBe(before);
+
+    const f = fakeWindow();
+    const early = createHostBridge(f.win as any, { appName: "t", appVersion: "1", allowedTools: [] });
+    await expect(early.sendMessage("x")).rejects.toThrow();
+    expect(f.posted).toHaveLength(0);
+
+    const { bridge, posted } = await initialized({ message: {} });
+    const n = posted.length;
+    await expect(bridge.sendMessage("")).rejects.toThrow();
+    expect(posted.length).toBe(n);
+  });
+
+  it("rejects a reply to ui/message from another origin, and settles on the real one", async () => {
+    const { posted, bridge, deliver } = await initialized({ message: {} });
+    const sent = bridge.sendMessage("hi");
+    const id = posted.at(-1)!.message.id;
+    let settled = false;
+    void sent.then(() => { settled = true; }, () => { settled = true; });
+    deliver({ jsonrpc: "2.0", id, result: {} }, "https://evil.example");
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    deliver({ jsonrpc: "2.0", id, error: { code: -32000, message: "Message sending denied" } }, HOST);
+    await expect(sent).rejects.toThrow();
+  });
+});
+
 describe("explorer page script", () => {
   it("compiles and embeds the bridge with the same allowlist", () => {
     const script = /<script type="module">([\s\S]*)<\/script>/.exec(memoryExplorerHtml)?.[1];

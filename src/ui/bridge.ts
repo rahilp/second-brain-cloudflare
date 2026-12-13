@@ -40,6 +40,7 @@ export function createHostBridge(win: BridgeWindow, opts: BridgeOptions) {
   let sequence = 0;
   let initId: number | null = null;
   let modelContext = false;
+  let message = false;
   let initialized = false;
 
   function post(message: unknown) {
@@ -110,6 +111,10 @@ export function createHostBridge(win: BridgeWindow, opts: BridgeOptions) {
     get canUpdateModelContext() {
       return modelContext;
     },
+    /** True when the host declared hostCapabilities.message, so ui/message can post to the chat. */
+    get canSendMessage() {
+      return message;
+    },
     async initialize() {
       if (initId !== null) throw new Error("Already initialized");
       const appCapabilities = opts.displayModes && opts.displayModes.length ? { availableDisplayModes: [...opts.displayModes] } : {};
@@ -117,7 +122,9 @@ export function createHostBridge(win: BridgeWindow, opts: BridgeOptions) {
       const done = request("ui/initialize", params, "*");
       initId = sequence;
       const result = await done;
-      modelContext = Boolean(result && result.hostCapabilities && result.hostCapabilities.updateModelContext);
+      const caps = result && result.hostCapabilities;
+      modelContext = Boolean(caps && caps.updateModelContext);
+      message = Boolean(caps && caps.message);
       post({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
       initialized = true;
       return result;
@@ -143,6 +150,17 @@ export function createHostBridge(win: BridgeWindow, opts: BridgeOptions) {
     callTool(name: string, args: Record<string, unknown>) {
       if (!allowed.has(name)) return Promise.reject(new Error("Tool not allowed"));
       return request("tools/call", { name, arguments: args });
+    },
+    /**
+     * Posts a visible user message to the host's chat (ui/message). Params follow the
+     * ext-apps SDK schema: { role: "user", content: ContentBlock[] }. Only to the pinned
+     * origin, only after initialize, and only when the host offered the capability.
+     */
+    sendMessage(text: string) {
+      if (!initialized || origin === null) return Promise.reject(new Error("Host origin is not known yet"));
+      if (!message) return Promise.reject(new Error("Host does not accept messages"));
+      if (typeof text !== "string" || !text) return Promise.reject(new Error("Empty message"));
+      return request("ui/message", { role: "user", content: [{ type: "text", text }] });
     },
     updateModelContext(content: { type: "text"; text: string }[]) {
       if (origin !== null && !modelContext) return Promise.reject(new Error("Host does not accept model context"));
