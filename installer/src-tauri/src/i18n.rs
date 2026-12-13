@@ -130,6 +130,8 @@ pub enum Key {
     ErrorNoHomeFolder,
     ErrorMcpConfigFailed,
     ErrorDevinConfigNotPlainJson,
+    ErrorOpenCodeConfigNotPlainJson,
+    ErrorCodexConfigConflict,
     ErrorCliConfigFailed,
     ErrorInstallInterrupted,
     ErrorClipboardFailed,
@@ -281,6 +283,12 @@ pub fn t(locale: Locale, key: Key) -> &'static str {
         }
         (Locale::En, Key::ErrorDevinConfigNotPlainJson) => {
             "Devin's settings file is not strict JSON (it may contain comments or trailing commas). Add the MCP server manually in Devin instead."
+        }
+        (Locale::En, Key::ErrorOpenCodeConfigNotPlainJson) => {
+            "OpenCode's settings file is not strict JSON (it may contain comments or trailing commas). Add the MCP server manually in OpenCode instead."
+        }
+        (Locale::En, Key::ErrorCodexConfigConflict) => {
+            "Codex already has a second-brain server with a different address. Update it in ~/.codex/config.toml, or run: codex mcp add second-brain --url followed by your connection link."
         }
         (Locale::En, Key::ErrorCliConfigFailed) => {
             "We couldn't finish setting up the optional terminal command. Your Second Brain still works in the app."
@@ -488,6 +496,12 @@ would send your new password unprotected."
         }
         (Locale::It, Key::ErrorDevinConfigNotPlainJson) => {
             "Il file delle impostazioni di Devin non è JSON rigoroso (può contenere commenti o virgole finali). Aggiungi manualmente il server MCP in Devin."
+        }
+        (Locale::It, Key::ErrorOpenCodeConfigNotPlainJson) => {
+            "Il file delle impostazioni di OpenCode non è JSON rigoroso (può contenere commenti o virgole finali). Aggiungi manualmente il server MCP in OpenCode."
+        }
+        (Locale::It, Key::ErrorCodexConfigConflict) => {
+            "Codex ha già un server second-brain con un indirizzo diverso. Aggiornalo in ~/.codex/config.toml, oppure esegui: codex mcp add second-brain --url seguito dal tuo link di connessione."
         }
         (Locale::It, Key::ErrorCliConfigFailed) => {
             "Non è stato possibile completare la configurazione del comando opzionale per il terminale. Il tuo Second Brain funziona comunque nell'app."
@@ -710,6 +724,8 @@ mod tests {
             ErrorNoHomeFolder,
             ErrorMcpConfigFailed,
             ErrorDevinConfigNotPlainJson,
+            ErrorOpenCodeConfigNotPlainJson,
+            ErrorCodexConfigConflict,
             ErrorCliConfigFailed,
             ErrorInstallInterrupted,
             ErrorClipboardFailed,
