@@ -101,12 +101,12 @@ export type CaptureResult = (
  * Content and tags exactly as captureEntry stores them: trimmed, hashtags lifted into tags,
  * tags lowercased and deduped. A caller-supplied tag in a namespace this contract reserved
  * (quarantine:, standing:, ...) is dropped here -- stripNewReservedTags is the single guard
- * every caller write path goes through; see test/unit/reserved-tags-write-guard.test.ts.
+ * every caller write path goes through (reserved-tags-write-guard.test.ts); hashtags.ts guards hashtags and the tag limits.
  */
 export function normalizeCaptureInput(rawContent: string, tags: string[]): { content: string; tags: string[] } {
   const raw = rawContent.trim();
-  const { cleanContent, hashtags } = extractHashtags(raw);
   const { kept } = stripNewReservedTags(tags.map(tag => tag.trim().toLowerCase()).filter(Boolean));
+  const { cleanContent, hashtags } = extractHashtags(raw, { existingTags: kept }); // kept + hashtags stay within MAX_INPUT_TAGS
   return {
     content: cleanContent || raw,
     tags: [...new Set([...kept, ...hashtags])],

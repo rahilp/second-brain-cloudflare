@@ -73,12 +73,12 @@ describe("Memory Explorer resource and tool metadata", () => {
       // list_recent is plain text again: agents call it to orient and find ids, and it must not pop the panel.
       const listRecent = tools.find((t) => t.name === "list_recent")!;
       expect(listRecent._meta).toBeUndefined();
-      // No other tool carries the UI or a title.
+      expect(listRecent.title).toBe("List Recent");
+      // No other tool carries the UI.
       for (const tool of tools) {
         if (tool.name === "explore_memory") continue;
         expect(tool._meta?.ui, tool.name).toBeUndefined();
         expect(tool._meta?.["openai/ui"], tool.name).toBeUndefined();
-        expect(tool.title, tool.name).toBeUndefined();
       }
     });
   });

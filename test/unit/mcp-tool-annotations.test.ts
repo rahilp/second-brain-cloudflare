@@ -42,6 +42,15 @@ describe("tool annotations", () => {
     }
   });
 
+  // Clients pick a display name as title, then annotations.title, then name. Without a title they
+  // show the raw snake_case name (list_recent), so every tool needs a short Title Case one.
+  it("gives every tool a non-empty Title Case title", async () => {
+    const tools = await listTools();
+    for (const [name, tool] of tools) {
+      expect(tool.title, name).toMatch(/^[A-Z][a-z]*( [A-Z][a-z]*)*$/);
+    }
+  });
+
   it("covers every registered tool in one of the two lists", async () => {
     const tools = await listTools();
     expect([...tools.keys()].sort()).toEqual([...READ_TOOLS, ...WRITE_TOOLS].sort());

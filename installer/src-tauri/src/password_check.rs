@@ -10,6 +10,7 @@
 //! The breach check fails open: if the network is unavailable the caller gets
 //! `online: false` and setup continues on the offline estimate alone.
 
+use rand::RngExt;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::time::Duration;
@@ -117,12 +118,11 @@ const GROUP_LEN: usize = 5;
 /// 31-symbol alphabet (~99 bits), grouped for easy reading and retyping on a
 /// second computer.
 pub fn generate() -> String {
-    use rand::Rng;
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     (0..GROUPS)
         .map(|_| {
             (0..GROUP_LEN)
-                .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+                .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
                 .collect::<String>()
         })
         .collect::<Vec<_>>()

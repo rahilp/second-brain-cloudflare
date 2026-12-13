@@ -20,10 +20,10 @@ import type { GraphNeighbor } from "../graph/types";
 import { KIND_VALUES, type MemoryKind } from "../memory/kind";
 import { parseTimePhrase } from "../text/temporal";
 import { CONTENT_LIKE_ESCAPE, contentLikePattern } from "../text/like";
-import { distillToRareTerms, inferQueryTags, scopedEntryTotal, type DistilledQuery, type TimeBounds } from "./distill";
+import { distillToRareTerms, inferQueryTagSignals, scopedEntryTotal, type DistilledQuery, type TimeBounds } from "./distill";
 import { synthesizeInsight } from "./insight";
 import { hasStaleAsOf } from "../memory/stale";
-import { cosineSim, mmrRerank, rerankWithTimeDecay, rerankWithTimeDecayTraced, type RankMultipliers, type VectorizeMatch } from "./math";
+import { cosineSim, mmrRerank, queryTagOverlap, rerankWithTimeDecay, rerankWithTimeDecayTraced, type RankMultipliers, type VectorizeMatch } from "./math";
 import { rrfFuse } from "./rrf";
 import { computeCompoundStale } from "./compound-stale";
 import { exactQueryMatchCount, GRAPH_SLOT_INDEX, GRAPH_SLOT_INDICES, graphSeedLimit, lexicalSeedLimit, RECALL_SEED_TOPK, scoreLinkedEvidence } from "./neighborhood";
@@ -535,9 +535,9 @@ export async function recallEntries(
     : needsStandingEmbed
       ? embedMany([embedQuery, profile.semanticQuery], env, cfg).then(([a, b]) => ({ values: a, standingVector: b }))
       : embed(embedQuery, env, cfg).then(v => ({ values: v, standingVector: standingHasItems ? v : undefined }));
-  const [{ values, standingVector }, queryTags] = await Promise.all([
+  const [{ values, standingVector }, { tags: queryTags, typed: typedHashtags }] = await Promise.all([
     embedStep,
-    inferQueryTags(lexicalQuery, env, ctx, identity),
+    inferQueryTagSignals(lexicalQuery, env, ctx, identity),
   ]);
   markStage("querySignals");
 
@@ -811,11 +811,11 @@ export async function recallEntries(
   // The traced variant is for explain only: off, recall runs the plain reranker it always ran.
   // intent (5.8/B6): stale_penalty applies only under "current" — profile.intent is the same
   // classification authorityAlignment already reads above, not a second guess.
-  const directOptions = { d1Sources, intent: profile.intent };
+  const directOptions = { d1Sources, intent: profile.intent, typedHashtags };
   const directTraced = explain ? rerankWithTimeDecayTraced(fusedForRerank, recallCounts, importanceScores, queryTags, contradictionWins, contradictionLosses, d1Tags, cfg, directOptions) : undefined;
   let directReranked = directTraced ? directTraced.map(t => t.match) : rerankWithTimeDecay(fusedForRerank, recallCounts, importanceScores, queryTags, contradictionWins, contradictionLosses, d1Tags, cfg, directOptions);
   // The root view is computed here, beside the direct one, so a single model batch can cover both.
-  const rootOptions = { useRecallFrequency: false, d1Sources, intent: profile.intent };
+  const rootOptions = { useRecallFrequency: false, d1Sources, intent: profile.intent, typedHashtags };
   const rootTraced = explain && hops > 0 ? rerankWithTimeDecayTraced(rootFusedForRerank, recallCounts, importanceScores, queryTags, contradictionWins, contradictionLosses, d1Tags, cfg, rootOptions) : [];
   let rootReranked = rootTraced.length ? rootTraced.map(t => t.match)
     : hops > 0 ? rerankWithTimeDecay(rootFusedForRerank, recallCounts, importanceScores, queryTags, contradictionWins, contradictionLosses, d1Tags, cfg, rootOptions) : [];
@@ -950,7 +950,7 @@ export async function recallEntries(
       rootSeen.add(parentId);
       const tags = d1Tags.get(parentId) ?? [];
       const localEvidence = localEvidenceOf(match, candidateContent.get(parentId) ?? "", tokens);
-      const tagAlignment = queryTags.length ? tags.filter(value => queryTags.includes(value)).length / queryTags.length : 0;
+      const tagAlignment = queryTags.length ? queryTagOverlap(tags, queryTags, typedHashtags) / queryTags.length : 0;
       const episodicAlignment = ["causal", "chronology"].includes(profile.intent) && tags.includes("kind:episodic") ? 1 : 0;
       const authorityAlignment = ["current", "direct"].includes(profile.intent) && tags.includes("status:canonical") ? 1 : 0;
       return [{ ...match, parentId, rootScore: match.score, evidenceScore: heuristicRootScore.get(parentId) ?? match.score, localEvidence, tags,
