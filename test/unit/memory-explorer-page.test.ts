@@ -24,17 +24,20 @@ class StubEl {
   textContent = "";
   className = "";
   disabled = false;
+  hidden = false;
+  attrs: Record<string, string> = {};
   value = "";
   lang = "";
   style = { setProperty() {}, colorScheme: "" };
   constructor(readonly tag: string) {}
   append(...nodes: StubEl[]) { this.children.push(...nodes); }
   replaceChildren(...nodes: StubEl[]) { this.children = nodes; }
+  setAttribute(name: string, value: string) { this.attrs[name] = value; }
   addEventListener(type: string, fn: (e: any) => void) { (this.handlers[type] ??= []).push(fn); }
   set innerHTML(_: string) { throw new Error("innerHTML must never be used"); }
 }
 
-const IDS = ["notice", "full", "share", "heading", "source", "cards", "selection", "workspace", "project", "query", "recent", "search", "projects"];
+const IDS = ["notice", "full", "share", "heading", "source", "cards", "selection", "hint", "workspace", "project", "query", "recent", "search", "projects"];
 
 function harness(script: string = scriptSource) {
   const els = new Map<string, StubEl>(IDS.map((id) => [id, new StubEl("div")]));
@@ -111,6 +114,19 @@ describe("explorer page script, executed", () => {
     expect(cards[0].children.at(-1)!.textContent).toBe("Inspect");
     expect(cards[1].className).toBe("card held");
     expect(h.$("heading").textContent).toBe("Recent memories");
+  });
+
+  it("ships the project picker hidden, leaves it so after a plain read, and shows the no-selection hint", async () => {
+    expect(memoryExplorerHtml).toMatch(/<select id="project"[^>]* hidden>/);
+    const h = await loaded();
+    h.$("project").hidden = true; // as the template ships it
+    click(h.$("recent"));
+    await h.flush();
+    h.reply(h.toolCalls()[1].message.id, { content: [{ type: "text", text: LIST_TEXT }] });
+    await h.flush();
+    expect(h.$("project").hidden).toBe(true);
+    expect(h.$("hint").hidden).toBe(false);
+    expect(h.$("selection").hidden).toBe(true);
   });
 
   it("runs the bridge when a keepNames bundler left __name calls in it", async () => {
@@ -204,5 +220,103 @@ describe("explorer page script: held rows stay closed", () => {
     expect(h.$("selection").textContent).not.toContain("SECRET");
     expect(h.$("full").disabled).toBe(true);
     expect(h.$("share").disabled).toBe(true);
+  });
+});
+
+const PROJECTS_TEXT = "Projects you can read (2):\n\n- second-brain — Second Brain (personal) — notes\n- website — Website (shared)\n- <b>x — bad slug\n\nUse the slug as the project argument on remember, recall, and list_recent.";
+
+describe("explorer page script: friendlier states", () => {
+  it("shows a friendly empty state instead of raw text when there are no memories", async () => {
+    const h = await loaded("No entries found.");
+    const [state] = h.$("cards").children;
+    expect(state.className).toBe("state");
+    expect(state.children[0].textContent).toBe("No memories yet");
+    expect(state.children[1].textContent).toBe("Ask your AI to remember something and it will show up here.");
+    expect(h.$("cards").children).toHaveLength(1);
+    expect(h.$("cards").children.some((c) => c.tag === "pre")).toBe(false);
+  });
+
+  it("shows a friendly state for a search with no matches", async () => {
+    const h = await loaded();
+    h.$("query").value = "lisbon";
+    click(h.$("search"));
+    await h.flush();
+    h.reply(h.toolCalls()[1].message.id, { content: [{ type: "text", text: "Nothing found matching that query.\n\nreceipt: r1" }] });
+    await h.flush();
+    expect(h.$("cards").children[0].className).toBe("state");
+    expect(h.$("cards").children[0].children[0].textContent).toBe("Nothing matched that search");
+  });
+
+  it("explains a failed first read in plain language, with no raw error", async () => {
+    const h = harness();
+    await connect(h);
+    h.reply(h.toolCalls()[0].message.id, { isError: true, content: [{ type: "text", text: "SQLITE_ERROR: boom" }] });
+    await h.flush();
+    expect(h.$("cards").children[0].className).toBe("state");
+    expect(h.$("cards").children[0].children[0].textContent).toBe("Could not load your memories");
+    expect(h.$("notice").textContent).toBe("Could not read just now.");
+    expect(JSON.stringify(h.$("cards"))).not.toContain("SQLITE");
+  });
+
+  it("keeps rows on screen when a later read fails, and says they may be stale", async () => {
+    const h = await loaded();
+    click(h.$("recent"));
+    await h.flush();
+    h.reply(h.toolCalls()[1].message.id, { isError: true, content: [{ type: "text", text: "nope" }] });
+    await h.flush();
+    expect(h.$("cards").children).toHaveLength(2);
+    expect(h.$("notice").textContent).toBe("Could not read just now. What is shown may be out of date.");
+  });
+});
+
+describe("explorer page script: selected state and project picker", () => {
+  it("highlights the selected card, clears the previous one and swaps the hint for the text", async () => {
+    const h = await loaded(`1. [Jun 15, 2026 · claude]\nID: aaa\nfirst\n\n2. [Jun 14, 2026 · claude]\nID: bbb\nsecond`);
+    const [a, b] = h.$("cards").children;
+    click(rowButton(h, 0));
+    expect(a.className).toBe("card selected");
+    expect(rowButton(h, 0)).toMatchObject({ textContent: "Selected", attrs: { "aria-pressed": "true" } });
+    expect(h.$("hint").hidden).toBe(true);
+    expect(h.$("selection")).toMatchObject({ hidden: false, textContent: "first" });
+    click(rowButton(h, 1));
+    expect(a.className).toBe("card");
+    expect(rowButton(h, 0).textContent).toBe("Inspect");
+    expect(b.className).toBe("card selected");
+    // A new read drops the selection and brings the hint back.
+    click(h.$("recent"));
+    await h.flush();
+    expect(h.$("hint").hidden).toBe(false);
+    expect(h.$("selection").hidden).toBe(true);
+    expect(h.$("full").disabled).toBe(true);
+  });
+
+  it("reveals the project picker only after Projects returns projects, from textContent-only options", async () => {
+    const h = await loaded();
+    h.$("project").hidden = true; // as the template ships it
+    click(h.$("projects"));
+    await h.flush();
+    expect(h.toolCalls()[1].message.params).toMatchObject({ name: "list_projects" });
+    h.reply(h.toolCalls()[1].message.id, { content: [{ type: "text", text: PROJECTS_TEXT }] });
+    await h.flush();
+    const picker = h.$("project");
+    expect(picker.hidden).toBe(false);
+    expect(picker.children.map((o) => o.value)).toEqual(["", "second-brain", "website"]);
+    expect(picker.children.map((o) => o.textContent)).toEqual(["All projects", "second-brain", "website"]);
+    expect(h.$("cards").children.map((c) => c.children[0].textContent)).toEqual(["second-brain", "website"]);
+    // Choosing a project card filters the next recent read through the project argument.
+    click(h.$("cards").children[0].children.at(-1)!);
+    await h.flush();
+    expect(h.toolCalls()[2].message.params).toMatchObject({ name: "list_recent", arguments: { n: 10, project: "second-brain" } });
+  });
+
+  it("keeps the picker hidden when there are no projects", async () => {
+    const h = await loaded();
+    h.$("project").hidden = true;
+    click(h.$("projects"));
+    await h.flush();
+    h.reply(h.toolCalls()[1].message.id, { content: [{ type: "text", text: "No projects in scope. Passing a new project slug to remember creates one." }] });
+    await h.flush();
+    expect(h.$("project").hidden).toBe(true);
+    expect(h.$("cards").children[0].children[0].textContent).toBe("No projects yet");
   });
 });

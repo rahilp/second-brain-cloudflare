@@ -51,7 +51,7 @@ const HELD_NOTICE = "Held out of recall. Content hidden from AI tools until rele
 const MAX_ROWS = 10, MAX_PREVIEW = 600;
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); if (cls) n.className = cls; return n; };
-let ready = false, busy = false, shared = false, selected = null, started = false;
+let ready = false, busy = false, shared = false, selected = null, selectedRow = null, started = false, hasRows = false;
 const bridge = createHostBridge(window, {
   appName: "second-brain-memory-explorer", appVersion: "1.0.0", allowedTools: ALLOWED,
   onNotification(method, params) {
@@ -118,6 +118,15 @@ function parseRows(raw) {
   }
   return rows;
 }
+function showState(title, body) {
+  const s = el("div", undefined, "state");
+  s.append(el("strong", title), el("p", body));
+  $("cards").replaceChildren(s);
+}
+function paint(row, on) {
+  row.card.className = (row.held ? "card held" : "card") + (on ? " selected" : "");
+  if (!row.held) { row.button.textContent = on ? "Selected" : "Inspect"; row.button.setAttribute("aria-pressed", String(on)); }
+}
 function rowEl(row) {
   const c = el("article", undefined, row.held ? "card held" : "card");
   c.append(el("div", row.eyebrow, "eyebrow"));
@@ -127,32 +136,77 @@ function rowEl(row) {
   b.disabled = row.held;
   b.addEventListener("click", () => select(row));
   c.append(b);
+  row.card = c; row.button = b;
   return c;
 }
-function render(result, heading) {
+// list_projects lines look like "- slug \u2014 Name (layer) ...". Only a slug that
+// matches the same pattern the tools accept ever reaches the picker, as text.
+function parseProjects(raw) {
+  const out = [];
+  for (const line of String(raw || "").split("\n")) {
+    const m = /^- ([a-z0-9][a-z0-9_-]{0,99}) \u2014 (.+)$/.exec(line);
+    if (m && out.length < 50) out.push({ id: m[1], name: m[2].split(" (")[0].slice(0, 100) });
+  }
+  return out;
+}
+function fillProjects(projects) {
+  const sel = $("project"), keep = sel.value, all = el("option", "All projects");
+  all.value = "";
+  sel.replaceChildren(all, ...projects.map((p) => { const o = el("option", p.id); o.value = p.id; return o; }));
+  sel.value = projects.some((p) => p.id === keep) ? keep : "";
+  sel.hidden = projects.length === 0;
+}
+function render(result, heading, kind) {
   const text = textOf(result);
-  const rows = parseRows(text);
+  const rows = kind === "projects" ? [] : parseRows(text);
+  const projects = kind === "projects" ? parseProjects(text) : [];
+  hasRows = rows.length > 0 || projects.length > 0;
   $("heading").textContent = heading;
   $("source").textContent = text || "No text returned.";
   const list = $("cards");
   list.replaceChildren();
+  if (kind === "projects") fillProjects(projects);
   if (rows.length) for (const row of rows) list.append(rowEl(row));
-  else list.append(el("pre", text || "Nothing to show."));
+  else if (projects.length) for (const p of projects) {
+    const c = el("article", undefined, "card");
+    c.append(el("div", p.id, "eyebrow"), el("p", p.name));
+    const b = el("button", "Show its memories");
+    b.addEventListener("click", () => { $("project").value = p.id; void read("recent"); });
+    c.append(b); list.append(c);
+  }
+  else if (kind === "projects" && /^No projects/.test(text)) showState("No projects yet", "Projects appear here once a memory is saved to one. Ask your AI to remember something for a project.");
+  else if (kind === "recent" && /^No entries found/.test(text)) showState("No memories yet", "Ask your AI to remember something and it will show up here.");
+  else if (kind === "search" && text.includes("Nothing found matching that query.")) showState("Nothing matched that search", "Try different words, or choose Recent to see your latest memories.");
+  else if (!text) showState("Nothing to show", "The read came back empty. Try again in a moment.");
+  else list.append(el("pre", text));
+}
+function paintSelection(on) { $("selection").hidden = !on; $("hint").hidden = on; }
+function clearSelection() {
+  if (selectedRow) paint(selectedRow, false);
+  selectedRow = null; selected = null;
+  $("selection").textContent = ""; paintSelection(false);
 }
 function select(row) {
+  if (selectedRow && selectedRow !== row) paint(selectedRow, false);
+  selectedRow = row; paint(row, true);
   selected = { id: row.id, text: row.preview, held: row.held, full: false };
-  $("selection").textContent = selected.text;
+  $("selection").textContent = selected.text; paintSelection(true);
   update();
 }
 async function clearShared() {
   if (!shared) return;
   try { await bridge.updateModelContext([]); shared = false; } catch { notice("The host could not clear the context shared earlier."); }
 }
+function failed() {
+  if (hasRows) { notice("Could not read just now. What is shown may be out of date."); return; }
+  notice("Could not read just now.");
+  showState("Could not load your memories", "Something went wrong while reading from Second Brain. Choose Recent to try again.");
+}
 async function run(work) {
   if (!ready || busy) return null;
   busy = true; update(); notice("Reading…");
-  try { const r = await work(); notice(r && r.isError ? "The read failed." : "Done. Nothing was changed."); return r && r.isError ? null : r; }
-  catch { notice("The read failed. Results shown may be out of date."); return null; }
+  try { const r = await work(); if (r && r.isError) { failed(); return null; } notice("Done. Nothing was changed."); return r; }
+  catch { failed(); return null; }
   finally { busy = false; update(); }
 }
 function scope() {
@@ -161,20 +215,20 @@ function scope() {
 }
 async function read(kind) {
   await clearShared();
-  selected = null; $("selection").textContent = "Choose a result to inspect it."; update();
+  clearSelection(); update();
   const args = scope();
   if (kind === "search") {
     const query = $("query").value.trim();
     if (!query) { notice("Type what you want to find first."); return; }
     const r = await run(() => bridge.callTool("recall", Object.assign(args, { query, topK: 5 })));
-    if (r) render(r, "Search results");
+    if (r) render(r, "Search results", "search");
   } else if (kind === "projects") {
     delete args.project;
     const r = await run(() => bridge.callTool("list_projects", args));
-    if (r) render(r, "Projects");
+    if (r) render(r, "Projects", "projects");
   } else {
     const r = await run(() => bridge.callTool("list_recent", Object.assign(args, { n: 10 })));
-    if (r) render(r, "Recent memories");
+    if (r) render(r, "Recent memories", "recent");
   }
 }
 async function readFull() {
@@ -200,6 +254,7 @@ $("recent").addEventListener("click", () => { void read("recent"); });
 $("search").addEventListener("click", () => { void read("search"); });
 $("projects").addEventListener("click", () => { void read("projects"); });
 $("query").addEventListener("keydown", (e) => { if (e.key === "Enter") void read("search"); });
+$("workspace").addEventListener("change", () => { $("project").value = ""; });
 $("full").addEventListener("click", () => { void readFull(); });
 $("share").addEventListener("click", () => { void share(); });
 (async () => {
@@ -210,15 +265,16 @@ $("share").addEventListener("click", () => { void share(); });
     notice("Connected.");
     loadOnce();
   } catch {
-    notice("Open this view in a host that supports MCP Apps. The tools work without it.");
+    notice("Not connected.");
+    showState("Not connected", "This view needs a host that supports MCP Apps, such as Claude or ChatGPT. Your Second Brain tools still work in the chat.");
   }
 })();
 `;
 
 export const memoryExplorerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Memory Explorer</title><style>${explorerStyles}</style></head><body><main>
-<header><div><div class="eyebrow">Second Brain</div><h1>Memory Explorer</h1><p class="muted">Browse recent memories, search, and choose what to bring into the chat.</p></div><span class="badge">Read only</span></header>
-<div class="toolbar"><select id="workspace" aria-label="Layer"><option value="">All layers</option><option value="personal">Personal</option><option value="company">Company</option></select><input id="project" maxlength="100" placeholder="Project slug (optional)" aria-label="Project slug"><input id="query" type="search" maxlength="500" placeholder="What do you want to find?" aria-label="Search"><button data-read id="search" disabled>Search</button><button data-read id="recent" disabled>Recent</button><button data-read id="projects" disabled>Projects</button></div>
-<p id="notice" class="notice" role="status" aria-live="polite">Connecting…</p>
-<div class="grid"><section class="panel"><h2 id="heading">Results</h2><div id="cards" class="cards"></div><details><summary class="muted">Full tool reply</summary><pre id="source">Nothing read yet.</pre></details></section>
-<aside class="panel"><h2>Selected memory</h2><pre id="selection">Choose a result to inspect it.</pre><button id="full" disabled>Read full memory</button><button id="share" disabled>Use selected context in chat</button><p class="muted">This adds the selection to the context of your next message. It sends nothing and changes no memory.</p></aside></div>
+<header><div><div class="brand"><svg class="mark" width="20" height="20" viewBox="0 -53.35 270.27 270.27" aria-hidden="true" focusable="false"><path fill="#fd540a" d="M268.74,163.58l-215.87-3.24c-29.16-.43-52.56-24.16-52.87-53.22v-.02l95.03,1.42,142.95,5.69c5.87,2.72,11.13,6.51,15.58,11.15,9.6,9.85,15.4,23.37,15.17,38.21ZM270.26,57.5l-119.25-1.79-114.51-4.51C15.85,43.45,1.26,23.39,1.61,0l215.81,3.24c14.84.23,28.17,6.41,37.72,16.3,9.5,9.79,15.29,23.25,15.13,37.96Z"/><path fill="#fd6f12" d="M270.26,57.5v.25c-.29,14.7-6.47,27.97-16.24,37.47-5.4,5.23-11.93,9.36-19.11,11.93h-.06l-87.8.89h-.31l-51.59.49h-.12L0,107.11v-.02c0-.41.02-.84.04-1.26.87-22.44,15.52-41.36,35.64-48.48l125.21-1.26-9.87-.39,119.25,1.79Z"/></svg><span class="eyebrow">Second Brain</span></div><h1>Memory Explorer</h1><p class="muted">Browse recent memories, search, and choose what to bring into the chat.</p></div><span class="badge">Read only</span></header>
+<div class="toolbar"><div class="find"><input id="query" type="search" maxlength="500" placeholder="What do you want to find?" aria-label="Search"><button class="primary" data-read id="search" disabled>Search</button></div><div class="scope"><select id="workspace" aria-label="Layer"><option value="">All layers</option><option value="personal">Personal</option><option value="company">Company</option></select><select id="project" aria-label="Project" hidden><option value="">All projects</option></select><button data-read id="recent" disabled>Recent</button><button data-read id="projects" disabled>Projects</button></div></div>
+<p id="notice" class="notice" role="status" aria-live="polite">Connecting to your Second Brain…</p>
+<div class="grid"><section class="panel"><h2 id="heading">Results</h2><div id="cards" class="cards"><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div></div><details><summary class="muted">Full tool reply</summary><pre id="source">Nothing read yet.</pre></details></section>
+<aside class="panel"><h2>Selected memory</h2><p id="hint">Pick a memory from the list to read it here. You can then open the full text or add it to your next message.</p><pre id="selection" hidden></pre><button id="full" disabled>Read full memory</button><button class="primary" id="share" disabled>Use selected context in chat</button><p class="muted">This adds the selection to the context of your next message. It sends nothing and changes no memory.</p></aside></div>
 </main><script type="module">${pageScript}</script></body></html>`;
