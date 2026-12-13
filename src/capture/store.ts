@@ -838,6 +838,9 @@ export async function appendToEntry(
         // U6: the batch never landed, but the embed above already committed vector_ids-shaped ids
         // describing text that was never saved.
         await recoverFromLostAttempt(existingVectorIds, source, embedCtx, newVectorIds);
+        // A chunk an earlier short attempt embedded is referenced by no row either: retire it, as
+        // every other exit of this loop does.
+        await retireChunk();
         throw e;
       }
       if (changesOf(committed[1]) === 0) {

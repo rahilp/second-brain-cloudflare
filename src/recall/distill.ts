@@ -28,23 +28,30 @@ import { FTS_LIVENESS_SQL, ftsCountSafeToken, ftsEligibleToken, ftsMatchQuery, f
  */
 export const VOCABULARY_SCAN_CHARS = 4096;
 
-const GLUED_BEFORE_HASH = /^[A-Za-z0-9_/?=&.:%+~@;-]$/;
+/** Characters that put a glued `#` inside a URL: `/page/#top`, `?tab=#x`, `&#39`, `/a;#setup`. */
+const URLISH_BEFORE_HASH = /^[/?=&.:%+~@;]$/;
 
 /** [A-Za-z0-9_], plus `-` when hyphen is set: the UTF-16 units `[\w-]` matches without the u flag. */
 const isAsciiWordOrHyphen = (c: number, hyphen = true) =>
   (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || (hyphen && c === 45);
 
 /**
- * A `#` glued to a URL-ish or ASCII word character (`[A-Za-z0-9_/?=&.:%+~@;-]`) with an
- * ASCII word character somewhere after it in the same whitespace-delimited run:
- * `foo#bar`, `https://a/guide#intro`, `/page/#top`, `?tab=#x`, `&#39`, `/a;#setup`
- * (`;` because hashtag extraction does not open a hashtag after a glued `;` either),
- * `https://host/#/team/plan`. What follows it is a fragment or an identifier, not
- * language, so the fallback must not read a tag out of any of it: the `#` and the rest
- * of its run are blanked, with a space so the words either side are not joined.
- * A `#` with no ASCII word after it in its run (`C#`, `C#.`, `#東京`) is left for the
- * tags that contain it, and one that follows anything else (`[intro](#anchor),hello`,
- * after `(`) is left alone.
+ * Hides from the vocabulary fallback what follows a glued `#` when that is a URL
+ * fragment or an identifier, not language. Only a `#` glued to the character before it
+ * counts (`#東京`, `[intro](#anchor)` and a `#` opening a run are left alone), and per
+ * `#` (whitespace-delimited runs; `,` `'` `/` and CJK text do not end a run):
+ *
+ * - Inside a URL: the `#` follows a URL-ish character (`/page/#top`, `?tab=#x`, `&#39`,
+ *   `/a;#setup`, `https://host/#/team/plan`), or a `://` earlier in its run
+ *   (`https://a/guide#intro,hello`). Everything after it in the run is fragment, so the
+ *   `#` and the rest of the run are blanked, with a space so the words either side are
+ *   not joined; but only when an ASCII word character follows somewhere in the run.
+ * - Glued to an ASCII word character or `-` (`foo#bar`, `C#`): only the ASCII
+ *   word/hyphen run right after it is the identifier's tail, so only that is blanked,
+ *   with hyphens, so whatever precedes the `#` still has a word after it, exactly as
+ *   it did in the unblanked text (`c#bar` still does not name `c#`). The `#` itself
+ *   stays: `C#/.NET`, `C#'s`, `c#,f#` and `C#.` still name `c#`, `f#` and `.net`, as they
+ *   did before 4.2.1, and so does a CJK run (`東京のc#とf#`).
  *
  * Deliberately narrower than hashtag extraction's boundary rule (hashtagAt): that one
  * decides what becomes a tag, and refusing there leaves text in place; here refusing
@@ -52,13 +59,28 @@ const isAsciiWordOrHyphen = (c: number, hyphen = true) =>
  */
 function blankFragments(text: string): string {
   return text.replace(/\S+/g, run => {
+    if (!run.includes("#", 1)) return run;
+    const scheme = run.indexOf("://");
     let lastWord = run.length - 1;
     while (lastWord > 0 && !isAsciiWordOrHyphen(run.charCodeAt(lastWord), false)) lastWord--;
-    // A `#` at j needs a glued character before it and an ASCII word character after it.
-    for (let j = 1; j < lastWord; j++) {
-      if (run.charCodeAt(j) === 35 /* # */ && GLUED_BEFORE_HASH.test(run[j - 1])) return `${run.slice(0, j)} `;
+    let out = "";
+    let from = 0;
+    for (let j = 1; j < run.length; j++) {
+      if (run.charCodeAt(j) !== 35 /* # */) continue;
+      const before = run.charCodeAt(j - 1);
+      if (URLISH_BEFORE_HASH.test(run[j - 1]) || (scheme >= 0 && scheme < j)) {
+        if (j < lastWord) return `${out}${run.slice(from, j)} `;
+      } else if (isAsciiWordOrHyphen(before)) {
+        let end = j + 1;
+        while (end < run.length && isAsciiWordOrHyphen(run.charCodeAt(end))) end++;
+        if (end > j + 1) {
+          out += run.slice(from, j + 1) + "-".repeat(end - j - 1);
+          from = end;
+          j = end - 1;
+        }
+      }
     }
-    return run;
+    return out + run.slice(from);
   });
 }
 
@@ -160,7 +182,8 @@ function namedPunctuatedTags(lowerQuery: string, knownTags: readonly string[]): 
  * Hyphenated query tags are returned as written (`motion-idea`); the pre-4.2.1
  * spelling those rows were captured with (`motion`) is matched at comparison time by
  * queryTagOverlap, not added here, so this list stays one entry per intent. See that
- * function for why.
+ * function for why. That alias applies only to typed hashtags, so recall calls
+ * inferQueryTagSignals, which also says which tags those are.
  *
  * Never returns one of the Worker's own markers (isWorkerOwnedTag): hashtag
  * extraction already refuses them, and the vocabulary fallback filters them here.
@@ -170,8 +193,27 @@ function namedPunctuatedTags(lowerQuery: string, knownTags: readonly string[]): 
  * request's own critical path instead of behind it.
  */
 export async function inferQueryTags(query: string, env: Env, ctx?: ExecutionContext, identity?: Identity): Promise<string[]> {
+  return (await inferQueryTagSignals(query, env, ctx, identity)).tags;
+}
+
+/** inferQueryTags' result plus where each tag came from. */
+export interface QueryTagSignals {
+  /** Every tag the query names: exactly what inferQueryTags returns. */
+  tags: string[];
+  /**
+   * The subset of tags the person typed as `#hashtags`. Only these may match a row
+   * through their pre-4.2.1 spelling (math.ts queryTagOverlap, RerankOptions.typedHashtags):
+   * a typed `#motion-idea` was captured as `motion` before 4.2.1, but a tag the
+   * vocabulary fallback found in plain words (`notes about ai-agents`) was never
+   * typed, so it has no legacy spelling and must boost only rows carrying it exactly.
+   */
+  typed: string[];
+}
+
+/** inferQueryTags, also saying which tags were typed hashtags. Recall's ranking uses this one. */
+export async function inferQueryTagSignals(query: string, env: Env, ctx?: ExecutionContext, identity?: Identity): Promise<QueryTagSignals> {
   const { hashtags } = extractHashtags(query);
-  if (hashtags.length) return hashtags;
+  if (hashtags.length) return { tags: hashtags, typed: hashtags };
 
   // Cached (#288): this used to be a full table scan expanded per tag per row, on
   // every recall, and it was 82% of a recall's read cost.
@@ -184,7 +226,7 @@ export async function inferQueryTags(query: string, env: Env, ctx?: ExecutionCon
   // query (vocabularyScanText).
   const lowerQuery = vocabularyScanText(query);
 
-  return namedVocabularyTags(lowerQuery, knownTags);
+  return { tags: namedVocabularyTags(lowerQuery, knownTags), typed: [] };
 }
 
 /**

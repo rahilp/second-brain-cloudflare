@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { inferQueryTags, namedVocabularyTags, VOCABULARY_SCAN_CHARS } from "../../src/recall/distill";
+import { inferQueryTags, inferQueryTagSignals, namedVocabularyTags, VOCABULARY_SCAN_CHARS } from "../../src/recall/distill";
 import { extractHashtags } from "../../src/text/hashtags";
 import { makeTestEnv, makeTestDb } from "../helpers/make-env";
 
@@ -84,6 +84,17 @@ describe("inferQueryTags", () => {
     expect(await inferQueryTags("ideas tagged #motion-idea", env)).toEqual(["motion-idea"]);
   });
 
+  // Only typed hashtags may match a row's pre-4.2.1 spelling (queryTagOverlap), so recall
+  // must know which tags those are.
+  it("says which tags were typed as hashtags and which the vocabulary inferred", async () => {
+    const db = makeTestDb();
+    db.entries.push({ id: "e1", content: "Note", tags: '["motion", "ai", "ai-agents"]', source: "api", created_at: 1000, vector_ids: "[]", recall_count: 0, importance_score: 0 });
+    const env = makeTestEnv(db);
+    expect(await inferQueryTagSignals("ideas tagged #motion-idea", env)).toEqual({ tags: ["motion-idea"], typed: ["motion-idea"] });
+    expect(await inferQueryTagSignals("notes about ai-agents", env)).toEqual({ tags: ["ai-agents"], typed: [] });
+    expect(await inferQueryTags("notes about ai-agents", env)).toEqual(["ai-agents"]);
+  });
+
   describe("vocabulary fallback respects hashtag boundaries", () => {
     const envWith = (tags: string[]) => {
       const db = makeTestDb();
@@ -147,6 +158,61 @@ describe("inferQueryTags", () => {
 
     it("does not infer a tag from a # glued to a ;", async () => {
       expect(await inferQueryTags("https://example.com/a;#setup", envWith(["setup"]))).toEqual([]);
+    });
+
+    // Tags that contain `#` stay visible to the fallback, wherever they sit in a run.
+    it("still infers c#, f# and .net when punctuation or CJK text follows the #", async () => {
+      const env = envWith(["c#", "f#", ".net", "notes", "東京", "generics"]);
+      expect((await inferQueryTags("C#/.NET stack notes", env)).sort()).toEqual([".net", "c#", "notes"]);
+      expect((await inferQueryTags("C#'s generics", env)).sort()).toEqual(["c#", "generics"]);
+      expect((await inferQueryTags("c#,f# comparison", env)).sort()).toEqual(["c#", "f#"]);
+      expect((await inferQueryTags("東京のc#とf#の比較", env)).sort()).toEqual(["c#", "f#", "東京"]);
+      expect((await inferQueryTags("c#東京", env)).sort()).toEqual(["c#", "東京"]);
+    });
+
+    it("blanks only the identifier tail after a # glued to a word, never the # or what follows it", async () => {
+      const env = envWith(["bar", "c#", "baz", "notes"]);
+      expect(await inferQueryTags("foo#bar,notes", env)).toEqual(["notes"]);
+      expect(await inferQueryTags("foo#bar-baz", env)).toEqual([]);
+      // `c#bar` does not name `c#` (a word follows), exactly as without the blanking.
+      expect(await inferQueryTags("c#bar", env)).toEqual([]);
+    });
+
+    /**
+     * Outside URLs and glued `x#word` references, the fallback infers exactly what
+     * origin/main's did. The oracle is origin/main's inferQueryTags vocabulary rule
+     * (`git show origin/main:src/recall/distill.ts`): every known topic tag found with
+     * `(?<![\w-])tag(?![\w-])` in the lowercased query, in vocabulary order.
+     */
+    it("matches origin/main's vocabulary rule for random queries without URLs or glued x#word", async () => {
+      const known = ["c#", "f#", ".net", "notes", "work", "ai-agents", "ai", "plan", "東京", "大阪", "x", "s", "net", "generics"];
+      const env = envWith(known);
+      const { getTagVocabulary } = await import("../../src/tags/vocabulary");
+      const { isTopicTag } = await import("../../src/compression/eligibility");
+      const vocabulary = (await getTagVocabulary(env)).filter(t => isTopicTag(t));
+      const mainRule = (query: string) => {
+        const lowerQuery = query.toLowerCase();
+        return vocabulary.filter(t => new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lowerQuery));
+      };
+      const tokens = ["notes", "stack", "about", "plan", "Work", "generics", "ai-agents", "ai", "x", "comparison", "東京", "の", "比較", "大阪", "c#", "f#", "C#", "F#", ".net", ".NET", "s", "net"];
+      const seps = [" ", " ", "", "", "/", ",", "'", ".", ", ", "の"];
+      let seed = 0xc0ffee;
+      const rand = (n: number) => { seed = (seed * 1103515245 + 12345) >>> 0; return (seed >>> 8) % n; };
+      let checked = 0;
+      for (let i = 0; i < 3000; i++) {
+        let query = tokens[rand(tokens.length)];
+        for (let k = rand(7); k > 0; k--) {
+          const next = tokens[rand(tokens.length)];
+          let sep = seps[rand(seps.length)];
+          // A `#` glued to a following ASCII word is a reference (`c#x`), not language: excluded.
+          if (query.endsWith("#") && sep === "" && /^[\w-]/.test(next)) sep = " ";
+          query += sep + next;
+        }
+        if (extractHashtags(query).hashtags.length) continue; // the typed-hashtag path, not the fallback
+        checked++;
+        expect(await inferQueryTags(query, env), query).toEqual(mainRule(query));
+      }
+      expect(checked).toBeGreaterThan(2500);
     });
   });
 

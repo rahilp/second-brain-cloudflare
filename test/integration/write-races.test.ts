@@ -227,6 +227,30 @@ describe("write races: re-embed ordering (T-0089.10)", () => {
     expect(described.some(t => t.includes("SECRET-PLAN"))).toBe(false);
   });
 
+  it("a long append whose batch throws after an earlier short attempt embedded a chunk leaves that chunk retired", async () => {
+    await seed("e5", "short body", ["a"]);
+    const raw = env.DB as any;
+    let batches = 0;
+    // After the first read, a concurrent write makes the text long and changes the tags: the
+    // short attempt (chunk already inserted) loses its compare-and-set, the retry goes long,
+    // and that long attempt's batch throws.
+    const racing = racingEnv(async () => {
+      await d1.db.prepare(`UPDATE entries SET content = ?, tags = '["a","b"]' WHERE id = 'e5'`).bind("LONG BODY ".repeat(200)).run();
+    });
+    const failing = { ...racing, DB: { ...(racing.DB as any), batch: async (stmts: unknown[]) => {
+      if (++batches === 2) throw new Error("D1 batch failed");
+      return raw.batch(stmts);
+    } } } as unknown as Env;
+    await expect(appendToEntry(failing, "e5", "", "an addition", [], "api", DEFAULTS, undefined,
+      { workspaceId: wsId, actorId: ownerId }, { actorId: ownerId, channel: "rest" }, undefined, wsId)).rejects.toThrow("D1 batch failed");
+    expect(batches).toBe(2);
+    const row = await live("e5");
+    expect(row.content).not.toContain("an addition");
+    // Neither the short attempt's chunk nor the long attempt's re-embed is left live.
+    expect([...store.values()].filter(v => String(v.metadata?.content ?? "").includes("an addition"))).toEqual([]);
+    expect(deleted.length).toBeGreaterThan(0);
+  });
+
   it("ADV-7: a forget during a long append's embed leaves no vector of the forgotten text behind", async () => {
     await seed("g1", "PRIVATE MEDICAL NOTE ".repeat(80));
     const raw = env.DB as any;

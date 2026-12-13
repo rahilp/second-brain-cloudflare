@@ -21,6 +21,13 @@ export interface RerankOptions {
   d1Sources?: Map<string, string>;
   /** The query's classified intent (spec 14 5.8/B6): stale_penalty applies only under "current". */
   intent?: RecallIntent;
+  /**
+   * The query tags the person typed as `#hashtags` (inferQueryTagSignals' `typed`).
+   * Only these may match a row through their pre-4.2.1 spelling (queryTagOverlap);
+   * a tag the vocabulary fallback inferred from plain words never does. Empty or
+   * absent: exact tag matches only.
+   */
+  typedHashtags?: readonly string[];
 }
 
 // Recency-decay floors: the minimum fraction of its semantic relevance a memory
@@ -121,9 +128,16 @@ export function legacyHashtagAlias(queryTag: string): string | null {
 }
 
 /**
- * How many of the query's tags an entry carries, counting a hyphenated query tag
- * as present when the entry carries its pre-4.2.1 spelling (legacyHashtagAlias)
- * instead.
+ * How many of the query's tags an entry carries, counting a hyphenated query tag the
+ * person typed as a `#hashtag` (one of typedHashtags) as present when the entry
+ * carries its pre-4.2.1 spelling (legacyHashtagAlias) instead.
+ *
+ * Only typed hashtags get the alias, because only a typed `#motion-idea` was ever
+ * captured as `motion`. A tag the vocabulary fallback inferred from plain words
+ * (`notes about ai-agents` naming the known tag `ai-agents`) says nothing about a
+ * legacy spelling: aliasing it would boost every row tagged `ai` (`project-alpha`
+ * to `project`, `follow-up` to `follow`, `e-mail` to `e`). With typedHashtags empty
+ * this is exactly the exact-match count origin/main used.
  *
  * The alias lives here, in the comparison, and NOT as an extra inferred tag in
  * inferQueryTags' result, on purpose. Appending `motion` next to `motion-idea`
@@ -141,15 +155,16 @@ export function legacyHashtagAlias(queryTag: string): string | null {
  *   match, not two: that row carries one old tag, not two intents), or by a query tag
  *   the row also carries outright (`motion-art` on a row tagged `motion`, `motion-art`),
  *   so that row too scores what a row with either spelling does;
- * - with no hyphenated query tag this is exactly the old entry-side count.
+ * - with no hyphenated typed hashtag this is exactly the old entry-side count.
  *
  * Nothing filters on query tags today; this is ranking only, so the alias can
  * widen which rows get the boost but can never narrow or widen a result set.
  */
-export function queryTagOverlap(tags: readonly string[], queryTags: readonly string[]): number {
+export function queryTagOverlap(tags: readonly string[], queryTags: readonly string[], typedHashtags: readonly string[] = []): number {
   if (!queryTags.length || !tags.length) return 0;
   const have = new Set(tags);
   const asked = new Set(queryTags);
+  const typed = new Set(typedHashtags);
   let overlap = 0;
   // Legacy row tags already accounted for: the old spelling of a query tag the row also
   // carries outright, or one an earlier query tag's alias consumed.
@@ -157,11 +172,11 @@ export function queryTagOverlap(tags: readonly string[], queryTags: readonly str
   for (const q of asked) {
     if (!have.has(q)) continue;
     overlap++;
-    const alias = legacyHashtagAlias(q);
+    const alias = typed.has(q) ? legacyHashtagAlias(q) : null;
     if (alias) consumed.add(alias);
   }
   for (const q of asked) {
-    if (have.has(q)) continue;
+    if (have.has(q) || !typed.has(q)) continue;
     const alias = legacyHashtagAlias(q);
     if (!alias || asked.has(alias) || !have.has(alias) || consumed.has(alias)) continue;
     consumed.add(alias);
@@ -218,7 +233,7 @@ function scoredMultiplier(
     importance = 0.8 + (effectiveImp / 5) * 0.4;
   }
 
-  const overlap = queryTagOverlap(tags, queryTags);
+  const overlap = queryTagOverlap(tags, queryTags, options.typedHashtags);
   const tagBoost = overlap ? Math.min(config.TAG_BOOST_MAX, 1 + overlap * config.TAG_BOOST_STEP) : 1.0;
 
   const source = options.d1Sources?.get(parentId) ?? (typeof meta?.source === "string" ? meta.source : undefined);
