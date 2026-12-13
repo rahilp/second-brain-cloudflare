@@ -152,7 +152,8 @@ function readStrictConfig(file) {
   const raw = fs.readFileSync(file, 'utf8');
   if (!raw.trim()) return {};
   try {
-    return JSON.parse(raw);
+    // Notepad and Windows PowerShell 5.1 save UTF-8 with a byte-order mark.
+    return JSON.parse(raw.replace(/^\uFEFF/, ''));
   } catch (e) {
     throw new MergeConfigError(
       `it is not valid strict JSON (${e.message}). Devin configuration supports comments and trailing commas, but this installer will not rewrite or discard them. Add the hook entries manually, or remove the JSONC syntax and re-run.`,

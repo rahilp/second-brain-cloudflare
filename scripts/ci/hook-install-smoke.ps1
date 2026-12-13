@@ -24,7 +24,8 @@
     4. the first word of the command is a probe's launcher too: a script that
        reads the JSON a host pipes in and exits with a code of its own (2, the
        one a hook may use to block) shows that stdin reaches node and the exit
-       code comes back, in each shell;
+       code comes back, in each shell (PowerShell's -Command turns any non-zero
+       code into 1, with plain `node` too, so there it checks for non-zero);
     5. re-installing over the entries earlier releases wrote (a quoted node
        path, and for Claude Code the `& "..."` + "shell": "powershell" form)
        replaces them: one entry per hook, nothing of the old forms left, other
@@ -95,7 +96,13 @@ function Invoke-Native {
   $p = [System.Diagnostics.Process]::Start($psi)
   $outTask = $p.StandardOutput.ReadToEndAsync()
   $errTask = $p.StandardError.ReadToEndAsync()
-  try { $p.StandardInput.Write($StdIn); $p.StandardInput.Close() } catch {}
+  # Raw UTF-8 bytes: the reader's text writer would put a byte-order mark first.
+  try {
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($StdIn)
+    $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $p.StandardInput.BaseStream.Flush()
+    $p.StandardInput.Close()
+  } catch {}
   if (-not $p.WaitForExit($TimeoutSec * 1000)) {
     try { $p.Kill() } catch {}
     return [pscustomobject]@{ Code = -1; Out = ""; Err = "timed out after $TimeoutSec s" }
@@ -193,6 +200,14 @@ if (Get-Command pwsh -ErrorAction SilentlyContinue) {
 [void]$shells.Add(@{ Name = "cmd"; File = "cmd.exe"; Raw = $true })
 Check ($null -ne $gitBash) "Git Bash is installed on this runner"
 Check ($shells.Count -ge 4) "all four shells are available ($($shells.Count) found)"
+
+# `powershell -Command "<command>"` ends with 1 when the last command failed, whatever
+# code the native program gave (the plain `node` form does the same), so for the two
+# PowerShells a non-zero exit is what carries through; the others keep the exact code.
+function Exit-Propagated {
+  param([string]$Shell, [int]$Code)
+  if ($Shell -like "*PowerShell*") { $Code -ne 0 -and $Code -ne -1 } else { $Code -eq 2 }
+}
 
 function Run-InShell {
   param($Shell, [string]$Command, [string]$StdIn)
@@ -351,7 +366,7 @@ try {
 
         # 4. stdin and exit code through the first word of the command
         $probeRun = Run-InShell $sh ("{0} `"{1}`" 2" -f $form.Word, $probe) $payload
-        $ok = ($probeRun.Code -eq 2 -and $probeRun.Out -like "*got:*hook_event_name*")
+        $ok = (Exit-Propagated $sh.Name $probeRun.Code) -and ($probeRun.Out -like "*got:123:*ci-smoke*")
         $detail = "exit {0}; {1}{2}" -f $probeRun.Code, (First-Line $probeRun.Out), $(if ($probeRun.Err.Trim()) { " | stderr: " + (First-Line $probeRun.Err) } else { "" })
         Write-Host ("  {0} / {1}: stdin + exit 2 -> {2}" -f $sh.Name, $form.Label, $detail)
         [void]$report.Add([pscustomobject]@{ Tool = $tool.Name; Shell = $sh.Name; Form = $form.Label; What = "stdin and exit code 2"; Ok = $ok; Detail = $detail })
@@ -382,7 +397,7 @@ try {
   if ($recorded) {
     # OpenCode starts the bridge scripts with that path directly, no shell.
     $run = Invoke-Native $recorded @($probe, "2") $payload
-    $ok = ($run.Code -eq 2 -and $run.Out -like "*got:*hook_event_name*")
+    $ok = ($run.Code -eq 2 -and $run.Out -like "*got:123:*ci-smoke*")
     $detail = "exit {0}; {1}" -f $run.Code, (First-Line $run.Out)
     Write-Host "  spawned directly: $detail"
     [void]$report.Add([pscustomobject]@{ Tool = "OpenCode"; Shell = "no shell (spawn)"; Form = "private node (sb-node.exe launcher)"; What = "stdin and exit code 2"; Ok = $ok; Detail = $detail })
@@ -396,7 +411,7 @@ try {
   $oldWord = '"' + $realNode.Replace("\", "/") + '"'
   foreach ($sh in $shells) {
     $run = Run-InShell $sh ("{0} `"{1}`" 2" -f $oldWord, $probe) $payload
-    $works = ($run.Code -eq 2 -and $run.Out -like "*got:*")
+    $works = ((Exit-Propagated $sh.Name $run.Code) -and $run.Out -like "*got:*")
     $detail = "exit {0}; {1}{2}" -f $run.Code, (First-Line $run.Out), $(if ($run.Err.Trim()) { " | stderr: " + (First-Line $run.Err) } else { "" })
     Write-Host ("  {0}: {1}{2}" -f $sh.Name, $(if ($works) { "works" } else { "FAILS" }), " ($detail)")
     [void]$informational.Add([pscustomobject]@{ Shell = $sh.Name; Works = $works; Detail = $detail })
