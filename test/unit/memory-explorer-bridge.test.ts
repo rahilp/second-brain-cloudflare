@@ -146,6 +146,8 @@ describe("host bridge size and display mode", () => {
 describe("host bridge tool allowlist", () => {
   it("is exactly the four read tools", () => {
     expect([...EXPLORER_READ_TOOLS].sort()).toEqual(["get", "list_projects", "list_recent", "recall"]);
+    // The panel never calls the tool that opens it.
+    expect(EXPLORER_READ_TOOLS as readonly string[]).not.toContain("explore_memory");
   });
 
   it("refuses a tool outside the allowlist without posting", async () => {

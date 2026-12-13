@@ -1,9 +1,12 @@
 /**
- * Memory Explorer (MCP Apps UI on list_recent). Ported from the yusoofsh/secbrain fork.
+ * Memory Explorer (MCP Apps UI on explore_memory). Ported from the yusoofsh/secbrain fork.
  *
  * What this file holds still:
  *   - the static UI resource and its MCP Apps mime type;
- *   - list_recent's _meta.ui.resourceUri, so rendering hosts attach the panel;
+ *   - explore_memory's _meta.ui.resourceUri, so rendering hosts attach the panel,
+ *     and no UI on list_recent, which agents call on their own;
+ *   - explore_memory's description says when to call it and when not to;
+ *   - explore_memory's text reply is the recent list, held rows masked;
  *   - no tool result carries preview cards or any _meta.explorer: the panel loads
  *     its data through the host bridge, so the server adds nothing to any reply;
  *   - the text content of list_recent and recall is unchanged for every client.
@@ -43,7 +46,7 @@ async function withClient<T>(env: Env, identity: Identity | undefined, run: (c: 
 }
 
 describe("Memory Explorer resource and tool metadata", () => {
-  it("registers a static MCP Apps resource and attaches it to list_recent only", async () => {
+  it("registers a static MCP Apps resource and attaches it to explore_memory only", async () => {
     await withClient(makeTestEnv(makeTestDb()), undefined, async (client) => {
       const { resources } = await client.listResources();
       const listed = resources.find((r) => r.uri === MEMORY_EXPLORER_URI);
@@ -61,14 +64,33 @@ describe("Memory Explorer resource and tool metadata", () => {
       expect(content.text.toLowerCase()).not.toContain("secbrain");
 
       const { tools } = await client.listTools();
+      const explore = tools.find((t) => t.name === "explore_memory")!;
+      expect((explore._meta?.ui as { resourceUri: string }).resourceUri).toBe(MEMORY_EXPLORER_URI);
+      expect(explore._meta?.["openai/ui"]).toEqual({ entrypoints: [{ type: "global" }, { type: "thread" }] });
+      expect(explore.title).toBe("Explore Memory");
+      expect(explore.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+      expect(Object.keys(explore.inputSchema.properties ?? {})).toEqual([]);
+      // list_recent is plain text again: agents call it to orient and find ids, and it must not pop the panel.
       const listRecent = tools.find((t) => t.name === "list_recent")!;
-      expect((listRecent._meta?.ui as { resourceUri: string }).resourceUri).toBe(MEMORY_EXPLORER_URI);
-      expect(listRecent._meta?.["openai/ui"]).toEqual({ entrypoints: [{ type: "global" }, { type: "thread" }] });
-      // No other tool carries the UI, and no tool title changed: none of ours has a title.
+      expect(listRecent._meta).toBeUndefined();
+      // No other tool carries the UI or a title.
       for (const tool of tools) {
-        if (tool.name !== "list_recent") expect(tool._meta?.ui, tool.name).toBeUndefined();
+        if (tool.name === "explore_memory") continue;
+        expect(tool._meta?.ui, tool.name).toBeUndefined();
+        expect(tool._meta?.["openai/ui"], tool.name).toBeUndefined();
         expect(tool.title, tool.name).toBeUndefined();
       }
+    });
+  });
+
+  it("tells the agent to call explore_memory only when the user asks to browse", async () => {
+    await withClient(makeTestEnv(makeTestDb()), undefined, async (client) => {
+      const { tools } = await client.listTools();
+      const d = tools.find((t) => t.name === "explore_memory")!.description!;
+      expect(d).toMatch(/ONLY when the user explicitly asks to see, browse, review or explore their memories/);
+      expect(d).toContain("show me my memories");
+      expect(d).toMatch(/Do NOT call it to answer a question, look something up, find an ID, orient yourself or at session start/);
+      expect(d).toContain("use recall, list_recent or get");
     });
   });
 });
@@ -120,6 +142,26 @@ describe("list_recent and recall over a real store", () => {
 
       2. [held: instruction] ID: <id>, content hidden from AI tools until released; call get only if the user asks to see it"
     `);
+  });
+
+  it("explore_memory replies with the recent list as text, held rows masked, no _meta", async () => {
+    const result = await call("explore_memory");
+    expect(result._meta).toBeUndefined();
+    expect(result.content).toHaveLength(1);
+    const text = String(result.content[0].text);
+    expect(text.startsWith("Opened the Memory Explorer for the user. Their recent memories:\n\n")).toBe(true);
+    expect(text).toContain(PLAIN_TEXT);
+    expect(text).toContain(`[held: instruction] ID: ${heldId}, content hidden`);
+    expect(JSON.stringify(result)).not.toContain("Acme");
+    // The listing part is exactly what list_recent returns for the same n.
+    const listed = await call("list_recent", { n: 10 });
+    expect(text.endsWith(String(listed.content[0].text))).toBe(true);
+  });
+
+  it("explore_memory ignores arguments it does not declare", async () => {
+    const result = await call("explore_memory", { query: "Acme", in_trash: true });
+    expect(String(result.content[0].text)).toContain(PLAIN_TEXT);
+    expect(JSON.stringify(result)).not.toContain("Acme");
   });
 
   it("list_recent in_trash keeps its text-only reply", async () => {

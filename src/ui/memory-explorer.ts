@@ -1,14 +1,15 @@
 /**
- * Memory Explorer: a read-only MCP Apps view attached to list_recent.
+ * Memory Explorer: a read-only MCP Apps view attached to explore_memory only.
  *
  * Hosts that render MCP Apps (Claude on the web and desktop, ChatGPT) show it
- * beside a list_recent result. It browses and searches memories through the
+ * beside an explore_memory result. It is kept off list_recent, which agents
+ * call on their own to orient, so the panel opens only when the user asks. It browses and searches memories through the
  * read tools only (see EXPLORER_READ_TOOLS), opens one in full with get, and
  * can hand a selection to the chat: "Ask about this" posts it as a visible user
  * message (ui/message), "Add to my next message" attaches it quietly
  * (ui/update-model-context). Each shows only when the host offers it. Hosts that
  * do not render MCP Apps ignore the resource and the tool's _meta, and read
- * the same text content list_recent and recall have always returned.
+ * explore_memory's text: the recent list, as list_recent returns it.
  *
  * Ported from the Memory Explorer in yusoofsh/secbrain (MIT), by @yusoofsh.
  */
@@ -19,7 +20,7 @@ import { explorerStyles } from "./styles";
 export const MEMORY_EXPLORER_URI = "ui://second-brain/memory-explorer-v1.html";
 export const MEMORY_EXPLORER_MIME = "text/html;profile=mcp-app";
 
-/** Set on list_recent. `openai/ui` is an optional extra that other hosts ignore. */
+/** Set on explore_memory only. `openai/ui` is an optional extra that other hosts ignore. */
 export const memoryExplorerToolMeta = {
   ui: { resourceUri: MEMORY_EXPLORER_URI },
   "openai/ui": { entrypoints: [{ type: "global" }, { type: "thread" }] },

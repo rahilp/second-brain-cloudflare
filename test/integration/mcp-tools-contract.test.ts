@@ -26,6 +26,7 @@ const EXPECTED_TOOLS = [
   "remember",
   "recall",
   "list_recent",
+  "explore_memory",
   "list_teams",
   "list_projects",
   "get_prompt_capsule",

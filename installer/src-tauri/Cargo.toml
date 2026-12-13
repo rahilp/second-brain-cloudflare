@@ -1,6 +1,6 @@
 [package]
 name = "second-brain-desktop"
-version = "4.1.1"
+version = "4.2.0"
 description = "Second Brain desktop app — one-click setup and a native shell for your own memory dashboard"
 edition = "2021"
 rust-version = "1.82"
@@ -42,7 +42,7 @@ thiserror = "2"
 # .zip on Windows. Pure Rust; flate2 and tar are already in the tree.
 flate2 = "1"
 tar = "0.4"
-zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 log = { version = "0.4", features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]

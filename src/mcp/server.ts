@@ -202,6 +202,12 @@ const LIST_RECENT_DESCRIPTION =
   + "Pass in_trash: true to list memories in the trash (forgotten recently and not yet removed for good), for "
   + "example when the user asks to bring back something they deleted. Restore one with undo.";
 
+const EXPLORE_MEMORY_DESCRIPTION =
+  "Opens the Memory Explorer, a panel where the user browses and searches their memories. Call it ONLY when "
+  + "the user explicitly asks to see, browse, review or explore their memories (\"show me my memories\", \"open my "
+  + "second brain\", \"let me look through what you remember\"). Do NOT call it to answer a question, look "
+  + "something up, find an ID, orient yourself or at session start: use recall, list_recent or get.";
+
 const LIST_TEAMS_DESCRIPTION =
   "List the shared teams you belong to, with display names and workspace ids. Call this before remember or "
   + "share with workspace:\"company\" when the user has not named a team — especially when more than one team "
@@ -502,7 +508,7 @@ export function buildMcpServer(
   bearer?: string | null,
 ): McpServer {
   const server = new McpServer({ name: "second-brain", version: SB_VERSION });
-  // Memory Explorer (MCP Apps view on list_recent). Hosts that do not render MCP Apps ignore it.
+  // Memory Explorer (MCP Apps view, opened only by explore_memory). Hosts that do not render MCP Apps ignore it.
   registerMemoryExplorer(server);
 
   // Absent an Identity (direct construction in tests, or a caller that has not
@@ -1268,13 +1274,117 @@ export function buildMcpServer(
   );
 
   // ── list_recent ──────────────────────────────────────────────────────────
+  // The live listing, shared by list_recent and explore_memory so both apply the
+  // same scoping, author filter, held-row masking and size budget.
+  async function listRecentText({ n, tag, after, before, workspace, team, actor, project }: Omit<z.infer<z.ZodObject<typeof listRecentInput>>, "in_trash">): Promise<string> {
+    const teamRead = identity ? readTeamParam(team, identity, workspace) : {};
+    if (teamRead.error) return teamRead.error;
+    const projectRows = await resolveProjectArg(project, workspace, teamRead.teamId);
+    if (typeof projectRows === "string") return projectRows;
+    // The same author filter GET /list takes, through the same resolver, so a
+    // name means the same thing on both surfaces. An identity-less caller has
+    // no roster to resolve a name against and no actor_id worth trusting, so
+    // `actor` is ignored outright for it — the byte-identical pre-tenancy
+    // behaviour the scoping below keeps too. A name nobody on the team answers
+    // to is a text answer rather than a thrown error: this tool's contract is
+    // a text answer, and "no one matches that" is one.
+    // Trimmed here so the two surfaces agree on blank input: GET /list reads
+    // `?actor=` through the same `trim()` and treats what is left of a
+    // whitespace-only value as no filter at all. Without this, the same blank
+    // meant "everything" over HTTP and "no one matches that" over MCP.
+    const actorQuery = actor?.trim();
+    let actorId: string | undefined;
+    if (actorQuery && identity) {
+      const resolved = await resolveActorFilter(env, identity, actorQuery);
+      if (!resolved.ok) return `${resolved.error}.`;
+      actorId = resolved.actorId;
+    }
+    // Same inline scoping as GET /list (src/routes/recall.ts): the filter
+    // builder has no hook of its own, and its SQL always ends in ORDER BY.
+    // workspace_id and actor_id come back so the header can say which layer a
+    // row is in and who wrote it — the same two facts recall reports.
+    //
+    // The OUTER query's own WHERE/ORDER BY, not the first occurrence in the
+    // string: buildEntryFilterQuery's superseded_by subquery (T-0089.2.1)
+    // carries an earlier WHERE and ORDER BY of its own, which a first-match
+    // splice would target instead, landing a bare `workspace_id` inside a
+    // subquery that joins `edges` and `entries` — ambiguous between the two.
+    // The outer " ORDER BY" is always the LAST one; the subquery's own FROM
+    // is "FROM edges g JOIN entries s", never the literal "FROM entries", so
+    // the last occurrence of that is always the outer one too.
+    let { sql, bindings } = buildEntryFilterQuery({ n, tag, after, before, actor: actorId, project: projectRows });
+    if (identity) {
+      const scope = scopeWhereForRead(identity, { layer: workspace, teamId: teamRead.teamId });
+      const orderByAt = sql.lastIndexOf(" ORDER BY");
+      // scope-exempt: string search over sql, which buildEntryFilterQuery already produced and this block is about to scope; not a query of its own
+      const fromEntriesAt = sql.lastIndexOf("FROM entries");
+      const hasOuterWhere = sql.slice(fromEntriesAt, orderByAt).includes("WHERE");
+      sql = `${sql.slice(0, orderByAt)} ${hasOuterWhere ? "AND" : "WHERE"} ${scope.clause}${sql.slice(orderByAt)}`;
+      bindings = [...bindings.slice(0, -1), ...scope.bindings, ...bindings.slice(-1)];
+    }
+    const { results } = await env.DB.prepare(sql).bind(...bindings).all();
+
+    if (!results.length) return "No entries found.";
+
+    // Same size discipline as recall: browsing should not dump every entry in
+    // full. Oversized rows are cut and marked so the caller can fetch them.
+    const budgetCfg = await resolveConfig(env);
+    const blocks: string[] = [];
+    let used = 0;
+    let omitted = 0;
+    const rows = results as Record<string, any>[];
+    // One lookup for the page, and only when a company row is actually on it —
+    // a personal-only listing must not spend a subrequest naming nobody.
+    const labels = await labelsForRows(env, identity, rows);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const tags: string[] = JSON.parse(row.tags ?? "[]");
+      // Held rows are still listed — an id, never a text — so a person
+      // browsing sees that something is waiting without the agent ever
+      // reading what a planted note says (P7). A row is held by ANY
+      // quarantine: tag, whatever the reason; an unrecognized one still
+      // hides the text, labeled "unrecognized" rather than shown as safe.
+      const held = isHeld(tags);
+      const reasonLabel = held ? (heldReason(tags) ?? "unrecognized") : null;
+      const block = held
+        ? `${i + 1}. [held: ${reasonLabel}] ID: ${row.id as string}, content hidden from AI tools until released; call get only if the user asks to see it`
+        : (() => {
+            const s = snippetOf(row.content as string, budgetCfg.SNIPPET_MAX_CHARS);
+            const body = s.truncated ? `${s.text}${truncationNote(row.id as string, s)}` : s.text;
+            const validity = validitySummary({
+              createdAt: row.created_at as number,
+              validFrom: row.valid_from as number | null | undefined,
+              validUntil: row.valid_until as number | null | undefined,
+              tags,
+              supersededBy: parseSupersededBy(row.superseded_by_json as string | null | undefined),
+            });
+            const bracket = validityBracket(validity, budgetCfg.TIMEZONE);
+            return `${i + 1}. [${memoryHeader({
+              createdAt: row.created_at as number,
+              source: row.source as string,
+              tags,
+              workspace: layerOfRow(identity, row),
+              actorName: labels(row),
+            })}]${bracket ?? ""}\nID: ${row.id as string}\n${body}`;
+          })();
+      if (blocks.length && used + block.length > budgetCfg.RECALL_OUTPUT_BUDGET) {
+        omitted = rows.length - i;
+        break;
+      }
+      used += block.length;
+      blocks.push(block);
+    }
+    let text = blocks.join("\n\n");
+    if (omitted > 0) text += `\n\n${omitted} more entr${omitted > 1 ? "ies" : "y"} omitted to bound the response size. Lower n, or call get("<id>").`;
+    return text;
+  }
+
   server.registerTool(
     "list_recent",
     {
       description: LIST_RECENT_DESCRIPTION,
       inputSchema: listRecentInput,
       annotations: { readOnlyHint: true },
-      _meta: memoryExplorerToolMeta,
     },
     async ({ n, tag, after, before, workspace, team, actor, project, in_trash }) => {
       if (in_trash) {
@@ -1308,109 +1418,27 @@ export function buildMcpServer(
         return { content: [{ type: "text", text: `${blocks.join("\n\n")}\n\n${footer}` }] };
       }
 
-      const teamRead = identity ? readTeamParam(team, identity, workspace) : {};
-      if (teamRead.error) return { content: [{ type: "text", text: teamRead.error }] };
-      const projectRows = await resolveProjectArg(project, workspace, teamRead.teamId);
-      if (typeof projectRows === "string") return { content: [{ type: "text", text: projectRows }] };
-      // The same author filter GET /list takes, through the same resolver, so a
-      // name means the same thing on both surfaces. An identity-less caller has
-      // no roster to resolve a name against and no actor_id worth trusting, so
-      // `actor` is ignored outright for it — the byte-identical pre-tenancy
-      // behaviour the scoping below keeps too. A name nobody on the team answers
-      // to is a text answer rather than a thrown error: this tool's contract is
-      // a text answer, and "no one matches that" is one.
-      // Trimmed here so the two surfaces agree on blank input: GET /list reads
-      // `?actor=` through the same `trim()` and treats what is left of a
-      // whitespace-only value as no filter at all. Without this, the same blank
-      // meant "everything" over HTTP and "no one matches that" over MCP.
-      const actorQuery = actor?.trim();
-      let actorId: string | undefined;
-      if (actorQuery && identity) {
-        const resolved = await resolveActorFilter(env, identity, actorQuery);
-        if (!resolved.ok) return { content: [{ type: "text", text: `${resolved.error}.` }] };
-        actorId = resolved.actorId;
-      }
-      // Same inline scoping as GET /list (src/routes/recall.ts): the filter
-      // builder has no hook of its own, and its SQL always ends in ORDER BY.
-      // workspace_id and actor_id come back so the header can say which layer a
-      // row is in and who wrote it — the same two facts recall reports.
-      //
-      // The OUTER query's own WHERE/ORDER BY, not the first occurrence in the
-      // string: buildEntryFilterQuery's superseded_by subquery (T-0089.2.1)
-      // carries an earlier WHERE and ORDER BY of its own, which a first-match
-      // splice would target instead, landing a bare `workspace_id` inside a
-      // subquery that joins `edges` and `entries` — ambiguous between the two.
-      // The outer " ORDER BY" is always the LAST one; the subquery's own FROM
-      // is "FROM edges g JOIN entries s", never the literal "FROM entries", so
-      // the last occurrence of that is always the outer one too.
-      let { sql, bindings } = buildEntryFilterQuery({ n, tag, after, before, actor: actorId, project: projectRows });
-      if (identity) {
-        const scope = scopeWhereForRead(identity, { layer: workspace, teamId: teamRead.teamId });
-        const orderByAt = sql.lastIndexOf(" ORDER BY");
-        // scope-exempt: string search over sql, which buildEntryFilterQuery already produced and this block is about to scope; not a query of its own
-        const fromEntriesAt = sql.lastIndexOf("FROM entries");
-        const hasOuterWhere = sql.slice(fromEntriesAt, orderByAt).includes("WHERE");
-        sql = `${sql.slice(0, orderByAt)} ${hasOuterWhere ? "AND" : "WHERE"} ${scope.clause}${sql.slice(orderByAt)}`;
-        bindings = [...bindings.slice(0, -1), ...scope.bindings, ...bindings.slice(-1)];
-      }
-      const { results } = await env.DB.prepare(sql).bind(...bindings).all();
+      return { content: [{ type: "text", text: await listRecentText({ n, tag, after, before, workspace, team, actor, project }) }] };
+    }
+  );
 
-      if (!results.length) {
-        return { content: [{ type: "text", text: "No entries found." }] };
-      }
-
-      // Same size discipline as recall: browsing should not dump every entry in
-      // full. Oversized rows are cut and marked so the caller can fetch them.
-      const budgetCfg = await resolveConfig(env);
-      const blocks: string[] = [];
-      let used = 0;
-      let omitted = 0;
-      const rows = results as Record<string, any>[];
-      // One lookup for the page, and only when a company row is actually on it —
-      // a personal-only listing must not spend a subrequest naming nobody.
-      const labels = await labelsForRows(env, identity, rows);
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        const tags: string[] = JSON.parse(row.tags ?? "[]");
-        // Held rows are still listed — an id, never a text — so a person
-        // browsing sees that something is waiting without the agent ever
-        // reading what a planted note says (P7). A row is held by ANY
-        // quarantine: tag, whatever the reason; an unrecognized one still
-        // hides the text, labeled "unrecognized" rather than shown as safe.
-        const held = isHeld(tags);
-        const reasonLabel = held ? (heldReason(tags) ?? "unrecognized") : null;
-        const block = held
-          ? `${i + 1}. [held: ${reasonLabel}] ID: ${row.id as string}, content hidden from AI tools until released; call get only if the user asks to see it`
-          : (() => {
-              const s = snippetOf(row.content as string, budgetCfg.SNIPPET_MAX_CHARS);
-              const body = s.truncated ? `${s.text}${truncationNote(row.id as string, s)}` : s.text;
-              const validity = validitySummary({
-                createdAt: row.created_at as number,
-                validFrom: row.valid_from as number | null | undefined,
-                validUntil: row.valid_until as number | null | undefined,
-                tags,
-                supersededBy: parseSupersededBy(row.superseded_by_json as string | null | undefined),
-              });
-              const bracket = validityBracket(validity, budgetCfg.TIMEZONE);
-              return `${i + 1}. [${memoryHeader({
-                createdAt: row.created_at as number,
-                source: row.source as string,
-                tags,
-                workspace: layerOfRow(identity, row),
-                actorName: labels(row),
-              })}]${bracket ?? ""}\nID: ${row.id as string}\n${body}`;
-            })();
-        if (blocks.length && used + block.length > budgetCfg.RECALL_OUTPUT_BUDGET) {
-          omitted = rows.length - i;
-          break;
-        }
-        used += block.length;
-        blocks.push(block);
-      }
-      let text = blocks.join("\n\n");
-      if (omitted > 0) text += `\n\n${omitted} more entr${omitted > 1 ? "ies" : "y"} omitted to bound the response size. Lower n, or call get("<id>").`;
-
-      return { content: [{ type: "text", text }] };
+  // ── explore_memory ───────────────────────────────────────────────────────
+  // The only tool that opens the Memory Explorer panel. It is kept apart from
+  // list_recent because agents call list_recent on their own to orient and find
+  // ids, and the panel should appear only when the user asks to browse. Hosts
+  // without MCP Apps get the recent list as text, through list_recent's path.
+  server.registerTool(
+    "explore_memory",
+    {
+      title: "Explore Memory",
+      description: EXPLORE_MEMORY_DESCRIPTION,
+      inputSchema: {},
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: memoryExplorerToolMeta,
+    },
+    async () => {
+      const list = await listRecentText({ n: 10 });
+      return { content: [{ type: "text", text: `Opened the Memory Explorer for the user. Their recent memories:\n\n${list}` }] };
     }
   );
 
