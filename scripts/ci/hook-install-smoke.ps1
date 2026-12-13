@@ -83,10 +83,10 @@ function Quote-Arg {
 }
 
 function Invoke-Native {
-  param([string]$File, [string[]]$Arguments = @(), [string]$StdIn = "", [int]$TimeoutSec = 90, [string]$RawArguments = $null)
+  param([string]$File, [string[]]$Arguments = @(), [string]$StdIn = "", [int]$TimeoutSec = 90, [string]$RawArguments = "")
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $File
-  $psi.Arguments = if ($null -ne $RawArguments) { $RawArguments } else { ($Arguments | ForEach-Object { Quote-Arg $_ }) -join " " }
+  $psi.Arguments = if ($RawArguments) { $RawArguments } else { ($Arguments | ForEach-Object { Quote-Arg $_ }) -join " " }
   $psi.UseShellExecute = $false
   $psi.RedirectStandardInput = $true
   $psi.RedirectStandardOutput = $true
