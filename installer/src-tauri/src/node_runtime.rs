@@ -1019,6 +1019,71 @@ mod tests {
         assert_eq!(entries(&root), vec![RECORD_FILE.to_string()]);
     }
 
+    /// The one real check: downloads the pinned archive for this computer from
+    /// nodejs.org into a temporary folder (never the app's own), verifies and
+    /// unpacks it, runs it, then installs the Claude Code hooks with it into a
+    /// temporary HOME. Network, so opt-in:
+    /// `cargo test node_runtime::tests::e2e -- --ignored --nocapture`.
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore]
+    fn e2e_real_download_runs_and_registers_hooks_with_an_absolute_path() {
+        let base = temp_dir("e2e");
+        let root = base.join("Application Support").join("runtime");
+        let source = current_dist().expect("a supported platform").source();
+        eprintln!("downloading {}", source.url);
+        let mut last = 0;
+        let exe = tauri::async_runtime::block_on(ensure_at(&root, &source, &http_client().unwrap(), |got, total| {
+            let pct = got * 100 / total.max(1);
+            if pct >= last + 25 {
+                last = pct;
+                eprintln!("  {pct}%");
+            }
+        }))
+        .unwrap();
+        eprintln!("installed {}", exe.display());
+        assert_eq!(entries(&root), vec![version_dir_name()]);
+        let version = std::process::Command::new(&exe).arg("--version").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), format!("v{NODE_VERSION}"));
+
+        let integrations = base.join("Application Support").join("integrations");
+        crate::hook_install::extract(&integrations).unwrap();
+        let home = base.join("home");
+        fs::create_dir_all(&home).unwrap();
+        crate::cli_config::write_config(&home, "https://brain.example.workers.dev", "e2e-token").unwrap();
+        let out = std::process::Command::new("bash")
+            .args(["-c", &crate::hook_install::installer_script(&integrations, "claude-code-hooks")])
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("SECOND_BRAIN_NODE", &exe)
+            .env_remove("CLAUDE_SETTINGS_FILE")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        eprintln!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success());
+        let settings: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join(".claude/settings.json")).unwrap()).unwrap();
+        let start = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap();
+        eprintln!("registered: {start}");
+        assert_eq!(
+            start,
+            format!(
+                "\"{}\" \"{}/claude-code-hooks/session-start.js\"",
+                exe.display(),
+                integrations.display()
+            )
+        );
+        // The registered hook code loads on the private node.
+        let core = integrations.join("agent-hooks-core/core.js");
+        let loads = std::process::Command::new(&exe)
+            .args(["-e", &format!("require({:?}); console.log('ok')", core.display().to_string())])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&loads.stdout).trim(), "ok", "{}", String::from_utf8_lossy(&loads.stderr));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn runtime_lives_beside_the_integrations_folder() {
         let root = runtime_root().unwrap();
