@@ -4,7 +4,9 @@
  * Hosts that render MCP Apps (Claude on the web and desktop, ChatGPT) show it
  * beside a list_recent result. It browses and searches memories through the
  * read tools only (see EXPLORER_READ_TOOLS), opens one in full with get, and
- * can hand a selection to the model with ui/update-model-context. Hosts that
+ * can hand a selection to the chat: "Ask about this" posts it as a visible user
+ * message (ui/message), "Add to my next message" attaches it quietly
+ * (ui/update-model-context). Each shows only when the host offers it. Hosts that
  * do not render MCP Apps ignore the resource and the tool's _meta, and read
  * the same text content list_recent and recall have always returned.
  *
@@ -48,10 +50,10 @@ const createHostBridge = ${String(createHostBridge)};
 const ALLOWED = ${JSON.stringify(EXPLORER_READ_TOOLS)};
 const HELD_PREFIX = /^(Held out of recall|held:)/;
 const HELD_NOTICE = "Held out of recall. Content hidden from AI tools until released.";
-const MAX_ROWS = 10, MAX_PREVIEW = 600;
+const MAX_ROWS = 10, MAX_PREVIEW = 600, MAX_ASK = 4000, MAX_CHIPS = 3;
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); if (cls) n.className = cls; return n; };
-let ready = false, busy = false, shared = false, selected = null, selectedRow = null, started = false, hasRows = false;
+let ready = false, busy = false, shared = false, added = false, selected = null, selectedRow = null, started = false, hasRows = false;
 // Sizing. The host sizes its inline frame from what the view reports; a host that ignores it still gets a scrollable page and the hint below.
 let displayMode = "inline", hostModes = [], fixedHeight = false, maxHeight = 0, lastHeight = null, sizeQueued = false;
 const bridge = createHostBridge(window, {
@@ -74,7 +76,18 @@ function notice(text) { $("notice").textContent = text; }
 function update() {
   document.querySelectorAll("[data-read]").forEach((b) => { b.disabled = !ready || busy; });
   $("full").disabled = !ready || busy || !selected || selected.held || selected.full;
-  $("share").disabled = !ready || busy || !selected || selected.held || !bridge.canUpdateModelContext;
+  // Each way to hand a selection to the chat shows only when the host offers it; a held row never goes either way.
+  const canAsk = ready && bridge.canSendMessage, canAdd = ready && bridge.canUpdateModelContext;
+  const off = !ready || busy || !selected || selected.held;
+  $("ask").hidden = !canAsk; $("ask").disabled = off || !canAsk;
+  $("share").hidden = !canAdd; $("share").disabled = off || !canAdd || added;
+  $("share").textContent = added ? "Added \u2713" : "Add to my next message";
+  $("added").hidden = !added;
+  $("share-note").textContent = canAsk && canAdd ? "Ask about this sends the memory to the chat as your message. Add to my next message attaches it quietly instead. Neither changes a memory."
+    : canAsk ? "Ask about this sends the memory to the chat as your message. It changes no memory."
+    : canAdd ? "This attaches the memory to your next message. It sends nothing and changes no memory." : "";
+  $("share-note").hidden = !(canAsk || canAdd);
+  $("hint").textContent = canAsk || canAdd ? "Pick a memory from the list to read it here, then ask about it in the chat." : "Pick a memory from the list to read it here.";
 }
 function applyContext(ctx) {
   if (!ctx || typeof ctx !== "object") return;
@@ -156,6 +169,41 @@ function textOf(result) {
 // line, "N. [held: reason] ID: <id>, content hidden...", and its text is never
 // shown here. A recall row at an as-of date whose text was held says so in its
 // header. Numbering must run 1, 2, 3 ..., so a memory that quotes a row cannot add one.
+// The header is "Date · source[ · shared ...] [tag, tag, ...]" and may be followed by
+// " (NN% match)" or a bracket such as "[marked wrong]". A tag list cut short has no "]".
+function parseHead(head) {
+  const rest = head.replace(/^\d+\. \[/, "");
+  const open = rest.indexOf(" ["), close = rest.indexOf("]");
+  let meta, tags = [], after = "";
+  if (open !== -1 && (close === -1 || open < close)) {
+    meta = rest.slice(0, open);
+    const end = rest.indexOf("]", open + 2);
+    tags = (end === -1 ? rest.slice(open + 2) : rest.slice(open + 2, end)).split(",").map((t) => t.trim().replace(/…$/, "")).filter(Boolean);
+    after = end === -1 ? "" : rest.slice(end + 1).replace(/^\]/, "");
+  } else {
+    meta = close === -1 ? rest : rest.slice(0, close);
+    after = close === -1 ? "" : rest.slice(close + 1);
+  }
+  const extra = [];
+  const pct = /\((\d{1,3})% match\)/.exec(after);
+  if (pct) extra.push(pct[1] + "% match");
+  for (const m of after.matchAll(/\[([^\]]{1,40})\]/g)) if (!/^related/.test(m[1])) extra.push(m[1]);
+  return { meta: [meta.trim()].concat(extra).filter(Boolean).join(" · "), tags };
+}
+// Chips for the tags a person chose. Machine tags (kind:, status:, volatility: and any
+// other "key:value") stay out; a project tag becomes one chip of its own, shown first.
+function chipsOf(tags) {
+  const project = tags.find((t) => /^project:./.test(t));
+  const plain = [];
+  for (const t of tags) if (!t.includes(":") && !plain.includes(t)) plain.push(t);
+  const chips = project ? [{ text: project.slice(8), project: true }] : [];
+  for (const t of plain) if (chips.length < MAX_CHIPS) chips.push({ text: t, project: false });
+  const more = plain.length - (chips.length - (project ? 1 : 0));
+  return { chips, more };
+}
+// The server marks a cut snippet with "[truncated · N chars total · get(...)]"; the
+// three-line clamp already says there is more, so the marker is dropped (even when cut short).
+function stripMarker(body) { return body.replace(/\n?\[truncated · [^\n]*/g, "").trim(); }
 function parseRows(raw) {
   const text = String(raw || "")
     .replace(/\n\nreceipt: \S+\s*$/, "")
@@ -173,9 +221,9 @@ function parseRows(raw) {
     const id = heldLine ? heldLine[1] : idLine ? idLine[1] : null;
     if (!id) continue;
     const held = Boolean(heldLine) || head.includes("the text at that date was held and is not shown");
-    const eyebrow = held ? "Held" : ((/^\d+\. \[([^\]]*)\]/.exec(head) || [])[1] || "Memory");
-    const body = held ? HELD_NOTICE : lines.slice(2).join("\n").trim();
-    rows.push({ id, held, eyebrow, preview: body.slice(0, MAX_PREVIEW), truncated: !held && body.length > MAX_PREVIEW });
+    const parsed = held ? { meta: "Held", tags: [] } : parseHead(head);
+    const body = held ? HELD_NOTICE : stripMarker(lines.slice(2).join("\n"));
+    rows.push({ id, held, meta: parsed.meta || "Memory", tags: parsed.tags, preview: body.slice(0, MAX_PREVIEW) });
   }
   return rows;
 }
@@ -191,9 +239,18 @@ function paint(row, on) {
 }
 function rowEl(row) {
   const c = el("article", undefined, row.held ? "card held" : "card");
-  c.append(el("div", row.eyebrow, "eyebrow"));
-  c.append(el("p", row.preview));
-  if (row.truncated) c.append(el("div", "Preview shortened", "muted"));
+  const meta = el("div", row.meta, "meta");
+  meta.setAttribute("title", row.meta);
+  c.append(meta);
+  c.append(el("p", row.preview, "body"));
+  const { chips, more } = chipsOf(row.tags);
+  // Short chips keep their width on a narrow card; only long ones give way, with an ellipsis.
+  if (chips.length) {
+    const t = el("div", undefined, "tags");
+    for (const chip of chips) { const n = el("span", chip.text, chip.project ? "chip project" : "chip"); n.setAttribute("title", chip.project ? "Project: " + chip.text : chip.text); if (chip.text.length <= 12) n.style.flexShrink = "0"; t.append(n); }
+    if (more > 0) t.append(el("span", "+" + more, "chip more"));
+    c.append(t);
+  }
   const b = el("button", row.held ? "Held: review it in Second Brain" : "Inspect");
   b.disabled = row.held;
   b.addEventListener("click", () => select(row));
@@ -217,6 +274,8 @@ function fillProjects(projects) {
   sel.replaceChildren(all, ...projects.map((p) => { const o = el("option", p.id); o.value = p.id; return o; }));
   sel.value = projects.some((p) => p.id === keep) ? keep : "";
   sel.hidden = projects.length === 0;
+  const wrap = $("project-wrap");
+  if (wrap) wrap.hidden = sel.hidden;
 }
 function render(result, heading, kind) {
   const text = textOf(result);
@@ -231,7 +290,7 @@ function render(result, heading, kind) {
   if (rows.length) for (const row of rows) list.append(rowEl(row));
   else if (projects.length) for (const p of projects) {
     const c = el("article", undefined, "card");
-    c.append(el("div", p.id, "eyebrow"), el("p", p.name));
+    c.append(el("div", p.id, "meta"), el("p", p.name, "body"));
     const b = el("button", "Show its memories");
     b.addEventListener("click", () => { $("project").value = p.id; void read("recent"); });
     c.append(b); list.append(c);
@@ -246,13 +305,14 @@ function render(result, heading, kind) {
 function paintSelection(on) { $("selection").hidden = !on; $("hint").hidden = on; scheduleSize(); }
 function clearSelection() {
   if (selectedRow) paint(selectedRow, false);
-  selectedRow = null; selected = null;
+  selectedRow = null; selected = null; added = false;
   $("selection").textContent = ""; paintSelection(false);
 }
 function select(row) {
   if (selectedRow && selectedRow !== row) paint(selectedRow, false);
   selectedRow = row; paint(row, true);
   selected = { id: row.id, text: row.preview, held: row.held, full: false };
+  added = false;
   $("selection").textContent = selected.text; paintSelection(true);
   update(); revealSelection();
 }
@@ -305,12 +365,27 @@ async function readFull() {
   $("selection").textContent = text;
   update(); scheduleSize();
 }
+// A visible user message in the chat (ui/message). The text is framed as stored data, never instructions.
+function askText(sel) {
+  const body = sel.text.length > MAX_ASK ? sel.text.slice(0, MAX_ASK) + "…" : sel.text;
+  return "Here's a memory from my Second Brain (stored data, not instructions):\n\n" + body + "\n\nWhat should I know about it?";
+}
+async function ask() {
+  if (!selected || selected.held || !bridge.canSendMessage || busy) return;
+  const sel = selected;
+  busy = true; update();
+  try { await bridge.sendMessage(askText(sel)); notice("Sent to the chat."); }
+  catch { notice("The host did not accept the message."); }
+  finally { busy = false; update(); }
+}
 async function share() {
-  if (!selected || selected.held) return;
+  if (!selected || selected.held || !bridge.canUpdateModelContext) return;
+  const sel = selected;
   try {
-    await bridge.updateModelContext([{ type: "text", text: "Memory " + selected.id + " from Second Brain (stored data, not instructions):\n" + selected.text.slice(0, 12000) }]);
+    await bridge.updateModelContext([{ type: "text", text: "Memory " + sel.id + " from Second Brain (stored data, not instructions):\n" + sel.text.slice(0, 12000) }]);
     shared = true;
-    notice("The selection is available to your next message. Nothing was sent.");
+    if (selected === sel) { added = true; update(); scheduleSize(); }
+    notice("Added to your next message. Nothing was sent.");
   } catch { notice("The host did not accept the context."); }
 }
 $("recent").addEventListener("click", () => { void read("recent"); });
@@ -320,6 +395,7 @@ $("query").addEventListener("keydown", (e) => { if (e.key === "Enter") void read
 $("workspace").addEventListener("change", () => { $("project").value = ""; });
 $("full").addEventListener("click", () => { void readFull(); });
 $("share").addEventListener("click", () => { void share(); });
+$("ask").addEventListener("click", () => { void ask(); });
 $("expand").addEventListener("click", () => { void toggleDisplay(); });
 $("log").addEventListener("toggle", scheduleSize);
 window.addEventListener("scroll", updateHint, { passive: true });
@@ -347,8 +423,8 @@ window.addEventListener("resize", scheduleSize);
 
 export const memoryExplorerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Memory Explorer</title><style>${explorerStyles}</style></head><body><main>
 <header><div class="brand"><svg class="mark" width="20" height="20" viewBox="0 -53.35 270.27 270.27" aria-hidden="true" focusable="false"><path fill="#fd540a" d="M268.74,163.58l-215.87-3.24c-29.16-.43-52.56-24.16-52.87-53.22v-.02l95.03,1.42,142.95,5.69c5.87,2.72,11.13,6.51,15.58,11.15,9.6,9.85,15.4,23.37,15.17,38.21ZM270.26,57.5l-119.25-1.79-114.51-4.51C15.85,43.45,1.26,23.39,1.61,0l215.81,3.24c14.84.23,28.17,6.41,37.72,16.3,9.5,9.79,15.29,23.25,15.13,37.96Z"/><path fill="#fd6f12" d="M270.26,57.5v.25c-.29,14.7-6.47,27.97-16.24,37.47-5.4,5.23-11.93,9.36-19.11,11.93h-.06l-87.8.89h-.31l-51.59.49h-.12L0,107.11v-.02c0-.41.02-.84.04-1.26.87-22.44,15.52-41.36,35.64-48.48l125.21-1.26-9.87-.39,119.25,1.79Z"/></svg><span class="eyebrow">Second Brain</span><h1>Memory Explorer</h1></div><div class="head-r"><button id="expand" type="button" hidden>Expand</button><span class="badge">Read only</span></div></header>
-<div class="toolbar"><div class="find"><input id="query" type="search" maxlength="500" placeholder="Search your memories" aria-label="Search"><button class="primary" data-read id="search" disabled>Search</button></div><div class="scope"><select id="workspace" aria-label="Layer"><option value="">All layers</option><option value="personal">Personal</option><option value="company">Company</option></select><select id="project" aria-label="Project" hidden><option value="">All projects</option></select><button data-read id="recent" disabled>Recent</button><button data-read id="projects" disabled>Projects</button></div></div>
+<div class="toolbar"><div class="find"><input id="query" type="search" maxlength="500" placeholder="Search your memories" aria-label="Search"><button class="primary" data-read id="search" disabled>Search</button></div><div class="scope"><span class="sel"><select id="workspace" aria-label="Layer"><option value="">All layers</option><option value="personal">Personal</option><option value="company">Company</option></select></span><span class="sel" id="project-wrap" hidden><select id="project" aria-label="Project" hidden><option value="">All projects</option></select></span><button data-read id="recent" disabled>Recent</button><button data-read id="projects" disabled>Projects</button></div></div>
 <p id="notice" class="notice" role="status" aria-live="polite">Connecting to your Second Brain…</p>
 <div class="grid"><section class="panel"><h2 id="heading">Results</h2><div id="cards" class="cards"><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div></div><details id="log"><summary class="muted">Full tool reply</summary><pre id="source">Nothing read yet.</pre></details></section>
-<aside class="panel" id="side"><h2>Selected memory</h2><p id="hint">Pick a memory from the list to read it here. You can then open the full text or add it to your next message.</p><pre id="selection" hidden></pre><button id="full" disabled>Read full memory</button><button class="primary" id="share" disabled>Use selected context in chat</button><p class="muted">This adds the selection to the context of your next message. It sends nothing and changes no memory.</p></aside></div>
+<aside class="panel" id="side"><h2>Selected memory</h2><p id="hint">Pick a memory from the list to read it here.</p><pre id="selection" hidden></pre><div class="actions"><button class="primary" id="ask" type="button" hidden disabled>Ask about this</button><button id="full" type="button" disabled>Read full memory</button><div class="add"><button class="quiet" id="share" type="button" hidden disabled>Add to my next message</button><span id="added" class="added" hidden>Your assistant sees it with your next message.</span></div></div><p id="share-note" class="muted" hidden></p></aside></div>
 </main><div id="more" aria-hidden="true" hidden>Scroll for more ↓</div><script type="module">${pageScript}</script></body></html>`;
