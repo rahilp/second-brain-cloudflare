@@ -61,16 +61,63 @@ pub fn write_config(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(&path, serde_json::to_string_pretty(&root)? + "\n")?;
-    // The file holds the brain's bearer token, and the session hooks read it
-    // too. Owner-only, matching what integrations/*/install.sh write.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
+    write_owner_only(&path, (serde_json::to_string_pretty(&root)? + "\n").as_bytes())?;
     Ok(path)
 }
+
+/// Creates a new file that only its owner can read, failing if it exists. On
+/// unix the mode is part of the create call itself, so there is no moment when
+/// the file exists with wider permissions.
+pub(crate) fn create_owner_only(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Replaces `path` with `contents` through an owner-only temp file in the same
+/// folder, renamed into place. The file holds the brain's bearer token, and the
+/// session hooks read it too, so it is never world-readable, not even briefly:
+/// matching what integrations/*/install.sh write. On any failure the temp file
+/// is removed and the previous file, if any, is left as it was.
+pub(crate) fn write_owner_only(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("config.json");
+    let tmp = path.with_file_name(format!(
+        ".{name}.tmp-{}-{}",
+        std::process::id(),
+        TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut file = create_owner_only(&tmp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // umask can only remove bits, so this is a check, not a fix-up.
+            let mode = fs::metadata(&tmp)?.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "could not make the credentials file owner-only",
+                ));
+            }
+        }
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 // ── npm / brain resolution ────────────────────────────────────────────────
 
@@ -254,6 +301,57 @@ mod tests {
         let path = write_config(&home, URL, TOKEN).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn credentials_file_is_owner_only_from_the_moment_it_exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = temp_home();
+        let path = home.join("fresh.json");
+        // Still open and empty: the mode came with the create call.
+        let file = create_owner_only(&path).unwrap();
+        let mode = file.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(file);
+        // Never reuses an existing file, whose mode it would inherit.
+        assert!(create_owner_only(&path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_a_world_readable_config_leaves_it_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = temp_home();
+        let path = config_path(&home);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"defaultTags":["work"]}"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_config(&home, URL, TOKEN).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // No temp file is left beside it.
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["config.json".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_no_temp_file_and_the_old_config() {
+        let home = temp_home();
+        let path = config_path(&home);
+        // The target is a folder, so the final rename fails.
+        fs::create_dir_all(&path).unwrap();
+        assert!(write_owner_only(&path, b"{}").is_err());
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["config.json".to_string()]);
+        assert!(path.is_dir());
     }
 
     #[cfg(not(windows))]
