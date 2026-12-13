@@ -241,6 +241,7 @@ async function mcpSession(origin) {
     expect: /squash/,
   });
   await step("list_recent", "list recent", () => ({ n: 5 }), { expect: /Smoke check/ });
+  await step("explore_memory", "explore memory (text fallback)", () => ({}), { expect: /Opened the Memory Explorer[\s\S]*Smoke check/ });
   await step("get", "read one", (c) => ({ id: c.a }), { expect: /operations runbook/ });
   await step("append", "append", (c) => ({ id: c.a, addition: "It also covers rollback steps." }), {
     expect: /Appended/,

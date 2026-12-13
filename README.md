@@ -91,6 +91,7 @@ Search now finds the hard things: exact names, ticket numbers, versions, and phr
 | `digest` | Read the latest existing automatic summary for a project or tag |
 | `history` | Read a memory's recorded changes, with the text before each one |
 | `list_recent` | Browse recently saved memories |
+| `explore_memory` | Open the Memory Explorer, a read-only panel to browse and search memories, in apps that support MCP Apps (Claude on the web and desktop, ChatGPT). Called only when you ask to see or browse your memories |
 | `list_teams` | List shared teams you belong to (names and ids). In v3.0.0 this is one team; used by MCP clients for future multi-team support |
 | `list_projects` | List projects in scope, with display names, descriptions, and memory counts |
 | `get_prompt_capsule` | Read a deterministic core or project context projection for a gateway-controlled prompt prefix |

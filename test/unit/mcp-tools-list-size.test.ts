@@ -15,6 +15,9 @@
  *   - readOnlyHint on the ten read tools (test/unit/mcp-tool-annotations.test.ts),
  *     so approval-gating MCP clients run them unprompted: 32,889 bytes, moved
  *     deliberately below.
+ *   - explore_memory tool (Memory Explorer moved off list_recent, so the
+ *     panel opens only when the user asks to browse): 33,715 bytes, moved
+ *     deliberately below. No existing description or schema was changed.
  *
  * PINNED_MAX_BYTES is an absolute ceiling with headroom for further growth,
  * not a per-task delta budget (Task 7's own delta budget is satisfied and
@@ -46,7 +49,7 @@ async function toolsListBytes(): Promise<number> {
   }
 }
 
-const PINNED_MAX_BYTES = 33000;
+const PINNED_MAX_BYTES = 34000;
 
 describe("tools/list size", () => {
   it("stays within the pinned byte ceiling", async () => {
