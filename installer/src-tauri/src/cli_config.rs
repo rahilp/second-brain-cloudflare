@@ -62,6 +62,13 @@ pub fn write_config(
         fs::create_dir_all(parent)?;
     }
     fs::write(&path, serde_json::to_string_pretty(&root)? + "\n")?;
+    // The file holds the brain's bearer token, and the session hooks read it
+    // too. Owner-only, matching what integrations/*/install.sh write.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    }
     Ok(path)
 }
 
@@ -70,19 +77,59 @@ pub fn write_config(
 /// Runs a short probe/command through the user's login shell so it inherits
 /// their real PATH. Returns the process output, or an IO error if the shell
 /// itself couldn't be launched.
-fn login_shell_output(script: &str) -> std::io::Result<std::process::Output> {
+pub(crate) fn login_shell_output(script: &str) -> std::io::Result<std::process::Output> {
+    login_shell_command(script).output()
+}
+
+fn login_shell_command(script: &str) -> Command {
     #[cfg(windows)]
     {
-        Command::new("cmd").args(["/C", script]).output()
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", script]);
+        cmd
     }
     #[cfg(not(windows))]
     {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
-        Command::new(shell).args(["-lc", script]).output()
+        let mut cmd = Command::new(shell);
+        cmd.args(["-lc", script]);
+        cmd
     }
 }
 
-fn resolves(command: &str) -> bool {
+/// [`login_shell_output`] with a deadline. Returns `Ok(None)` when the command
+/// was still running at `timeout` and has been stopped. Stdin is closed, so a
+/// command that would prompt fails instead of waiting for input that cannot come.
+pub(crate) fn login_shell_output_timeout(
+    script: &str,
+    timeout: std::time::Duration,
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::process::Stdio;
+    let child = login_shell_command(script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result.map(Some),
+        Err(_) => {
+            #[cfg(windows)]
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+            #[cfg(not(windows))]
+            let _ = Command::new("kill").arg(pid.to_string()).output();
+            Ok(None)
+        }
+    }
+}
+
+pub(crate) fn resolves(command: &str) -> bool {
     #[cfg(windows)]
     let probe = format!("where {command}");
     #[cfg(not(windows))]
@@ -100,6 +147,25 @@ pub fn cli_installed() -> bool {
 /// `npm` resolvable → we can offer to install the CLI for them.
 pub fn npm_available() -> bool {
     resolves("npm")
+}
+
+/// `node` resolvable → the session hooks can run (every hook is a Node script).
+pub fn node_available() -> bool {
+    resolves("node")
+}
+
+/// Quotes one argument for the login shell the app runs commands through: a
+/// POSIX single-quoted string, or a double-quoted one for `cmd` on Windows.
+/// Only used for paths and URLs the app itself produced, never for secrets.
+pub(crate) fn shell_quote(arg: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("\"{}\"", arg.replace('"', ""))
+    }
+    #[cfg(not(windows))]
+    {
+        format!("'{}'", arg.replace('\'', r"'\''"))
+    }
 }
 
 /// Installs the CLI globally via npm. Returns npm's stdout on success, or an
@@ -178,6 +244,36 @@ mod tests {
         assert_eq!(parsed["workerUrl"], URL);
         assert_eq!(parsed["authToken"], TOKEN);
         assert_eq!(parsed["defaultTags"][0], "work");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = temp_home();
+        let path = write_config(&home, URL, TOKEN).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn timeout_stops_a_command_that_runs_too_long() {
+        let fast = login_shell_output_timeout("echo hi", std::time::Duration::from_secs(20))
+            .unwrap()
+            .expect("finished in time");
+        assert!(String::from_utf8_lossy(&fast.stdout).contains("hi"));
+        let start = std::time::Instant::now();
+        let slow = login_shell_output_timeout("exec sleep 30", std::time::Duration::from_millis(500)).unwrap();
+        assert!(slow.is_none());
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn shell_quote_survives_single_quotes() {
+        assert_eq!(shell_quote("/a b/c"), "'/a b/c'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
     }
 
     #[test]
