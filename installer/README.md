@@ -46,6 +46,8 @@ $env:SECOND_BRAIN_DRY_RUN="1"; npm run tauri dev  # Windows PowerShell
 
 Dry-run mode fakes every Cloudflare call (short pauses, canned results), skips the browser sign-in, and never touches the keychain or real tool configs. A "Demo mode" badge shows in the corner.
 
+Extra switches show states that depend on the computer: `SECOND_BRAIN_DEMO_NO_NODE=1` plays the one-time Node.js download, `SECOND_BRAIN_DEMO_CLI_OTHER_BRAIN=1` makes "Set up CLI" ask whether to switch from a different Second Brain, `SECOND_BRAIN_DEMO_OLD_MAC=1` shows the note for a Mac too old for automatic session saving, `SECOND_BRAIN_DEMO_CLI=<outcome>` (`installed`, `installedHere`, `offline`, `needsNewerMac`, `needsNewerLinux`, `cantRun`, `failed`) makes "Set up CLI" end that way (with `SECOND_BRAIN_DEMO_NO_NODE=1` it plays the download first), and `SECOND_BRAIN_DEMO_HOOKS=<outcome>` (`runtimeOffline`, `runtimeNeedsNewerMac`, `runtimeCantRun`, `failed`, `needsAttention`, `otherBrain`, ...) makes Connect report that result. All write nothing.
+
 ### Test against a real Cloudflare account
 
 Run without the env var, click through setup, and sign in with a real (or throwaway) Cloudflare account. Everything provisioning creates is free-tier and idempotent; to fully undo a test run, delete in the Cloudflare dashboard: the `second-brain` Worker, the `second-brain-db` D1 database, the `second-brain-oauth` KV namespace, and the `second-brain-vectors` Vectorize index. To make the app forget a completed setup, delete the `com.secondbrain.desktop` entries from Keychain Access (macOS) or Credential Manager (Windows).

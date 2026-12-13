@@ -3603,8 +3603,10 @@ version = "4.1.1"
 dependencies = [
  "base64 0.22.1",
  "dirs",
+ "flate2",
  "include_dir",
  "keyring",
+ "libc",
  "log",
  "rand 0.8.7",
  "reqwest 0.12.28",
@@ -3612,6 +3614,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -3623,7 +3626,9 @@ dependencies = [
  "thiserror 2.0.18",
  "tiny_http",
  "tokio",
+ "toml_edit 0.25.12+spec-1.1.0",
  "url",
+ "zip",
  "zxcvbn",
 ]
 
@@ -3751,6 +3756,7 @@ version = "1.0.150"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
 dependencies = [
+ "indexmap 2.14.0",
  "itoa",
  "memchr",
  "serde",
@@ -4839,6 +4845,7 @@ dependencies = [
  "indexmap 2.14.0",
  "toml_datetime 1.1.1+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.4",
 ]
 
@@ -6205,6 +6212,7 @@ checksum = "caa8cd6af31c3b31c6631b8f483848b91589021b28fffe50adada48d4f4d2ed1"
 dependencies = [
  "arbitrary",
  "crc32fast",
+ "flate2",
  "indexmap 2.14.0",
  "memchr",
 ]

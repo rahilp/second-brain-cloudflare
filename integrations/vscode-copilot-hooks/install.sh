@@ -119,7 +119,7 @@ let config = {};
 if (fs.existsSync(HOOKS_FILE)) {
   const raw = fs.readFileSync(HOOKS_FILE, 'utf8');
   if (raw.trim()) {
-    try { config = JSON.parse(raw); } catch (e) {
+    try { config = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch (e) {
       console.error(`Refusing to touch ${HOOKS_FILE}: it is not valid JSON (${e.message}).`);
       console.error('The Copilot hooks file must be plain JSON - no comments or trailing commas. Fix the file and re-run.');
       process.exit(1);

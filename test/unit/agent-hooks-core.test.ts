@@ -868,7 +868,10 @@ describe("capture spool: never lose a failed upload silently", () => {
     const names = readdirSync(target);
     expect(names).toHaveLength(2);
     expect(names.every((n: string) => n.endsWith(".json"))).toBe(true);
-    for (const n of names) expect(require("node:fs").statSync(join(target, n)).mode & 0o077).toBe(0);
+    // POSIX permission bits do not exist on NTFS (stat reports 0o666 there); the profile folder's ACL is what keeps others out.
+    if (process.platform !== "win32") {
+      for (const n of names) expect(require("node:fs").statSync(join(target, n)).mode & 0o077).toBe(0);
+    }
   });
 
   it("refuses to follow a symlinked spool directory, and reports the capture lost instead of kept", async () => {

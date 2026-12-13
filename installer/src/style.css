@@ -129,6 +129,7 @@
     --accent-press: var(--action-hover);
     --accent-ink: #ff9a61;
     --danger-soft: rgba(255, 122, 111, .16);
+    --ok: #7ddfaa;
     --ok-soft: rgba(75, 192, 135, .16);
   }
 
@@ -396,6 +397,10 @@ div[role="alert"]:not(:empty) {
    the rarer path). A transparent border on the base keeps every button the
    same size, so a hover or focus edge never nudges the layout. */
 button {
+  /* Buttons don't inherit color; without this, any button that sets no color
+     of its own (the brain picker's address rows, choice cards) falls back to
+     the system's black text, which disappears in dark mode. */
+  color: var(--text);
   font-family: var(--font-sans);
   font-size: var(--fs-body);
   font-weight: 600;
@@ -896,6 +901,21 @@ li.error .check-icon {
   justify-content: space-between;
   gap: var(--s-4);
   padding: var(--s-3) var(--s-1);
+}
+
+/* A row that asks a question: the text gets the full width and the answers
+   sit beneath it, instead of squeezing the text beside two buttons. */
+.row--ask {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.row--ask .row-actions {
+  flex-wrap: wrap;
+}
+
+.row-sub-note {
+  margin-top: var(--s-2);
 }
 
 .row + .row {
@@ -2146,7 +2166,7 @@ body.has-steprail .screen > *:not(.steprail) {
     /* The gutter is still held open on the right, so Ridge stands beside the
        task here exactly as he does at 940. The top clears the logo, which is
        pinned above the composition rather than in it. */
-    padding: clamp(56px, 10vh, 68px) var(--ridge-gutter) clamp(16px, 3.5vh, 24px)
+    padding: clamp(72px, 10vh, 80px) var(--ridge-gutter) clamp(16px, 3.5vh, 24px)
       var(--band-margin);
   }
 
@@ -2158,6 +2178,10 @@ body.has-steprail .screen > *:not(.steprail) {
   /* Paper, not ink: the same disc every other surface draws, one size down so
      it reads as a mark rather than as a heading. */
   body.has-steprail:has(.screen) .brand {
+    /* Absolute against #app, not fixed to the viewport: it scrolls away with
+       the page instead of riding over the heading and lede, and the 72px of
+       padding above keeps a clear gap beneath it at rest. */
+    position: absolute;
     top: var(--s-4);
     left: var(--band-margin);
     width: 40px;
@@ -2494,4 +2518,41 @@ body.has-steprail:has(.screen) .value-stats {
     margin-bottom: var(--s-3);
     padding: 6px var(--s-3);
   }
+}
+
+/* "Save my sessions automatically" sits above the tool rows it applies to. */
+.opt-in {
+  padding: var(--s-3) var(--s-1);
+  border-bottom: 0.5px solid var(--border);
+}
+
+.opt-in-label {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-weight: 600;
+  font-size: var(--fs-label);
+  cursor: pointer;
+}
+
+.opt-in-label input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent-btn);
+}
+
+.opt-in > .row-sub {
+  margin-left: calc(16px + var(--s-2));
+}
+
+.row-sub.row-note {
+  color: var(--accent-press);
+}
+
+/* Automatic saving cannot be set up on this computer: the box is off and the
+   note under it says why. */
+.opt-in-label:has(input:disabled) {
+  cursor: default;
+  color: var(--text-secondary);
 }
