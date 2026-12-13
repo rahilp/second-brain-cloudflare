@@ -2,6 +2,7 @@ import { MAX_INPUT_TAGS, MAX_INPUT_TAG_CHARS, projectSlugError, projectTagError,
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { resolveConfig, type Config } from "../config";
 import { z } from "zod";
+import { registerMemoryExplorer, memoryExplorerToolMeta } from "../ui/memory-explorer";
 import { SB_VERSION, type Env } from "../env";
 import { RECALL_MAX_TOP_K, SEMANTIC_UNAVAILABLE_DETAIL, VECTORIZE_FIX_HINT } from "../constants";
 import { buildEntryFilterQuery, captureEntry } from "../capture/entry";
@@ -501,6 +502,8 @@ export function buildMcpServer(
   bearer?: string | null,
 ): McpServer {
   const server = new McpServer({ name: "second-brain", version: SB_VERSION });
+  // Memory Explorer (MCP Apps view on list_recent). Hosts that do not render MCP Apps ignore it.
+  registerMemoryExplorer(server);
 
   // Absent an Identity (direct construction in tests, or a caller that has not
   // been taught tenancy yet) every write below lands in the legacy owner space
@@ -1271,6 +1274,7 @@ export function buildMcpServer(
       description: LIST_RECENT_DESCRIPTION,
       inputSchema: listRecentInput,
       annotations: { readOnlyHint: true },
+      _meta: memoryExplorerToolMeta,
     },
     async ({ n, tag, after, before, workspace, team, actor, project, in_trash }) => {
       if (in_trash) {
