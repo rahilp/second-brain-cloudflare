@@ -307,7 +307,10 @@ describe("user-prompt hook behavior", () => {
 
   it("does nothing without credentials or when capture is disabled", () => {
     const cacheDir = tmp();
-    expect(promptHook.runUserPrompt({ session_id: "s", prompt_id: "p", prompt: "hello" }, { env: {}, cacheDir }).reason).toBe("no-credentials");
+    // Point at a config file that does not exist, so a developer's real
+    // ~/.config/second-brain/config.json cannot supply credentials here.
+    const configPath = join(cacheDir, "missing-config.json");
+    expect(promptHook.runUserPrompt({ session_id: "s", prompt_id: "p", prompt: "hello" }, { env: {}, cacheDir, configPath }).reason).toBe("no-credentials");
     expect(promptHook.runUserPrompt(
       { session_id: "s", prompt_id: "p", prompt: "hello" },
       { env: { ...credsEnv, SECOND_BRAIN_HOOK_CAPTURE_DEVIN: "0" }, cacheDir },
