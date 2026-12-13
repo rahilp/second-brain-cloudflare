@@ -4022,6 +4022,8 @@ const I18N_ZH = {
     "sourceClaudeCode": "Claude Code 会话",
     "sourceCodexSession": "Codex 会话",
     "sourceCursorSession": "Cursor 会话",
+    "sourceDevinSession": "Devin 会话",
+    "sourceOpenCodeSession": "OpenCode 会话",
     "invalidResponse": "响应无效"
   },
   "danger": {
