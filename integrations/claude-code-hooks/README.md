@@ -175,6 +175,13 @@ Node does the JSON editing in both installers so the two cannot drift. The hook
 scripts themselves are plain Node and work either way once they are in
 `settings.json`.
 
+With `SECOND_BRAIN_NODE` set (the desktop app does this when there is no Node.js
+on the computer), `install.ps1` registers each hook as a PowerShell command,
+`& "C:/.../node.exe" "C:/.../session-start.js"` with `"shell": "powershell"`.
+A quoted program path at the start of a command is a syntax error in PowerShell,
+and the `&` form is a syntax error in bash, so the entry names its shell. With a
+plain `node` on PATH the entry keeps Claude Code's default shell.
+
 The credentials file is written with mode 600, which NTFS ignores; on Windows it
 is protected by the permissions of your user profile directory like any other
 file under `%USERPROFILE%`.

@@ -166,11 +166,23 @@ try {
     Write-Host "== SessionStart command, $form"
     $r = Install-Hooks @("-WorkerUrl", "http://127.0.0.1:9", "-Token", "ci-dummy-token-not-a-secret")
     Check ($r.Code -eq 0) "install ($form) exits 0 (got $($r.Code))"
-    $cmd = (Read-Settings).hooks.SessionStart[0].hooks[0].command
+    $hook = (Read-Settings).hooks.SessionStart[0].hooks[0]
+    $cmd = $hook.command
+    $declared = if ($hook.shell) { [string]$hook.shell } else { "(default)" }
     Write-Host "  command: $cmd"
+    Write-Host "  shell:   $declared"
+    if ($form -ne "plain node") {
+      # A quoted path in command position is a parse error in PowerShell, and the
+      # `& "..."` that fixes it is a parse error in bash, so the entry has to say
+      # which shell it is written for.
+      Check ($declared -eq "powershell" -and $cmd.StartsWith("& ")) "a private node.exe is registered as a PowerShell command (& call, shell: powershell)"
+    }
     Remove-Item -Force $configFile   # the hook must cope with no credentials
 
     foreach ($sh in $shells) {
+      # Claude Code starts an entry in the shell it names; the others do not apply.
+      $applies = ($declared -eq "(default)") -or ($declared -eq "powershell" -and $sh.Name -ne "Git Bash")
+      if (-not $applies) { continue }
       $run = Invoke-Native $sh.File ($sh.Args + @($cmd)) $payload
       $ok = ($run.Code -eq 0 -and $run.Out.Trim() -eq "")
       $line = "{0} / {1}: exit {2}{3}" -f $sh.Name, $form, $run.Code, $(if ($run.Err.Trim()) { " - " + ($run.Err.Trim() -split "`r?`n")[0] } else { "" })
@@ -203,12 +215,8 @@ foreach ($x in $report) { $lines += ("| {0} | {1} | {2} |" -f $x.Shell, $x.Form,
 $lines | ForEach-Object { Write-Host $_ }
 if ($env:GITHUB_STEP_SUMMARY) { $lines | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 }
 
-# Git Bash is Claude Code's default on Windows; every form must work there. The
-# PowerShell rows are reported above; they gate the build in the checks below.
-foreach ($x in $report) {
-  if ($x.Shell -eq "Git Bash") { Check $x.Ok "SessionStart command works in Git Bash ($($x.Form))" }
-  elseif ($x.Form -eq "plain node") { Check $x.Ok "SessionStart command works in $($x.Shell) (plain node)" }
-}
+foreach ($x in $report) { Check $x.Ok "SessionStart command works in $($x.Shell) ($($x.Form))" }
+Check (($report | Where-Object { $_.Shell -eq "Git Bash" }).Count -ge 1) "the Git Bash default was exercised"
 
 if ($failures.Count -gt 0) {
   Write-Host ""

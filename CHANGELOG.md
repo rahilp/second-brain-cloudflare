@@ -15,6 +15,11 @@ All notable changes to Second Brain are documented here. Version numbers match `
 - Each memory shows its date and source in plain type, up to three tag chips (project first, internal tags such as `kind:` and `status:` left out) with a "+N" count, and a three-line preview without the server's "[truncated …]" marker. The layer and project pickers have their own small chevron, and disabled buttons look disabled in light and dark.
 - Ported from the Memory Explorer in [yusoofsh/secbrain](https://github.com/yusoofsh/secbrain) by @yusoofsh. Thank you. Both projects are MIT licensed.
 
+**Fixes**
+
+- Windows: the OpenCode installer (`install.ps1`) no longer fails to load in PowerShell, and the hook installers accept a `settings.json` saved with a byte-order mark (Notepad and PowerShell 5.1 write one).
+- Windows: with the desktop app's own Node.js, the Claude Code hook is registered as a PowerShell command, because a quoted program path at the start of a command is a syntax error in PowerShell.
+
 ## [4.1.1] - 2026-12-12
 
 **Security**
