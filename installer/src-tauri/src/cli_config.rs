@@ -65,6 +65,44 @@ pub fn write_config(
     Ok(path)
 }
 
+/// What [`write_config_for_hooks`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedConfig {
+    Written,
+    /// The file belongs to a different Second Brain and was left as it was.
+    OtherBrain,
+}
+
+/// Two Worker addresses name the same brain. Case and trailing slashes are
+/// spelling, not identity.
+pub fn same_worker(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'))
+}
+
+/// [`write_config`] for the session hooks. The file is shared by the CLI and
+/// every tool's hooks, so a Connect only writes it when it is missing, names
+/// no brain, or already names this one. One that points at a different brain
+/// is left alone: repointing it would quietly move everything else on this
+/// computer to this brain. (The CLI row writes unconditionally, because
+/// pointing the CLI at this brain is what that button is for.)
+pub fn write_config_for_hooks(
+    home: &Path,
+    worker_url: &str,
+    auth_token: &str,
+) -> Result<SharedConfig, CliConfigError> {
+    let existing = match fs::read_to_string(config_path(home)) {
+        Ok(text) if !text.trim().is_empty() => {
+            let root: Value = serde_json::from_str(&text).map_err(|_| CliConfigError::Malformed)?;
+            root.get("workerUrl").and_then(Value::as_str).map(str::to_string)
+        }
+        _ => None,
+    };
+    match existing {
+        Some(url) if !url.trim().is_empty() && !same_worker(&url, worker_url) => Ok(SharedConfig::OtherBrain),
+        _ => write_config(home, worker_url, auth_token).map(|_| SharedConfig::Written),
+    }
+}
+
 /// Creates a new file that only its owner can read, failing if it exists. On
 /// unix the mode is part of the create call itself, so there is no moment when
 /// the file exists with wider permissions.
@@ -510,6 +548,62 @@ mod tests {
         let path = write_config(&home, URL, TOKEN).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    fn write_raw(home: &Path, text: &str) -> PathBuf {
+        let path = config_path(home);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn hooks_write_a_missing_config() {
+        let home = temp_home();
+        assert_eq!(write_config_for_hooks(&home, URL, TOKEN).unwrap(), SharedConfig::Written);
+        let parsed: Value =
+            serde_json::from_str(&fs::read_to_string(config_path(&home)).unwrap()).unwrap();
+        assert_eq!(parsed["workerUrl"], URL);
+    }
+
+    #[test]
+    fn hooks_refresh_a_config_for_the_same_brain() {
+        let home = temp_home();
+        let path = write_raw(
+            &home,
+            &format!(r#"{{"workerUrl":"{}/","authToken":"old","defaultTags":["w"]}}"#, URL.to_uppercase()),
+        );
+        assert_eq!(write_config_for_hooks(&home, URL, TOKEN).unwrap(), SharedConfig::Written);
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed["authToken"], TOKEN);
+        assert_eq!(parsed["defaultTags"][0], "w");
+    }
+
+    #[test]
+    fn hooks_write_a_config_that_names_no_brain() {
+        let home = temp_home();
+        write_raw(&home, r#"{"defaultTags":["w"]}"#);
+        assert_eq!(write_config_for_hooks(&home, URL, TOKEN).unwrap(), SharedConfig::Written);
+    }
+
+    /// Another brain's config is never silently repointed: the CLI and every
+    /// other tool's hooks read the same file.
+    #[test]
+    fn hooks_leave_another_brains_config_alone() {
+        let home = temp_home();
+        let original = r#"{"workerUrl":"https://other-brain.workers.dev","authToken":"theirs"}"#;
+        let path = write_raw(&home, original);
+        assert_eq!(
+            write_config_for_hooks(&home, URL, TOKEN).unwrap(),
+            SharedConfig::OtherBrain
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn same_worker_ignores_case_and_trailing_slashes() {
+        assert!(same_worker("https://A.workers.dev/", "https://a.workers.dev"));
+        assert!(!same_worker("https://a.workers.dev", "https://b.workers.dev"));
     }
 
     #[cfg(unix)]

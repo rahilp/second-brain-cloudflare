@@ -802,6 +802,9 @@ pub enum HooksOutcome {
     NodeMissing,
     /// MCP is connected, but the hook installer did not finish.
     Failed,
+    /// This computer's shared settings file belongs to a different Second
+    /// Brain, so the hooks were not set up rather than repoint it.
+    OtherBrain,
 }
 
 #[derive(serde::Serialize)]
@@ -849,9 +852,16 @@ fn install_hooks(tool: mcp_config::Tool, home: &std::path::Path) -> HooksOutcome
         log::warn!("hook install skipped: no stored connection on this computer");
         return HooksOutcome::Failed;
     };
-    if let Err(e) = cli_config::write_config(home, &info.worker_url, &info.auth_token) {
-        log::warn!("hook install: credentials file write failed: {e}");
-        return HooksOutcome::Failed;
+    match cli_config::write_config_for_hooks(home, &info.worker_url, &info.auth_token) {
+        Ok(cli_config::SharedConfig::Written) => {}
+        Ok(cli_config::SharedConfig::OtherBrain) => {
+            log::info!("hook install skipped: config.json points at a different Second Brain");
+            return HooksOutcome::OtherBrain;
+        }
+        Err(e) => {
+            log::warn!("hook install: credentials file write failed: {e}");
+            return HooksOutcome::Failed;
+        }
     }
     match hook_install::install(tool, &info.auth_token) {
         Ok(()) => HooksOutcome::Installed,
@@ -874,7 +884,8 @@ pub async fn connect_tool(
     let outcome = details_from_anywhere(&session)
         .ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
     let home = dirs::home_dir().ok_or_else(|| user_err(locale, Key::ErrorNoHomeFolder))?;
-    let want_hooks = install_hooks.unwrap_or(false);
+    // "Save my sessions automatically" is checked by default in the UI.
+    let want_hooks = install_hooks.unwrap_or(true);
     if session.dry_run {
         // Demo mode must not touch real tool configs, the credentials file or
         // the hook folder. It still reports the outcome the UI would show.
