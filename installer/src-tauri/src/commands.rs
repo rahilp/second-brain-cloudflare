@@ -818,9 +818,15 @@ const CODEX_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12
 
 fn connect_codex(home: &std::path::Path, mcp_url: &str) -> Result<(), mcp_config::McpConfigError> {
     let config = mcp_config::codex_home(home).join("config.toml");
-    if cli_config::resolves("codex") {
+    // `codex mcp add` is preferred: it also starts Codex's sign-in. Whatever
+    // it does, the file is checked afterwards and corrected if the entry is
+    // missing or points somewhere else.
+    mcp_config::connect_codex(&config, mcp_url, || {
+        if !cli_config::resolves("codex") {
+            return;
+        }
         match cli_config::login_shell_output_timeout(&mcp_config::codex_add_script(mcp_url), CODEX_ADD_TIMEOUT) {
-            Ok(Some(out)) if out.status.success() => return Ok(()),
+            Ok(Some(out)) if out.status.success() => {}
             Ok(Some(out)) => log::warn!(
                 "codex mcp add exited with {}: {}",
                 out.status,
@@ -829,11 +835,7 @@ fn connect_codex(home: &std::path::Path, mcp_url: &str) -> Result<(), mcp_config
             Ok(None) => log::info!("codex mcp add still waiting on sign-in; stopped it"),
             Err(e) => log::warn!("could not start codex mcp add: {e}"),
         }
-        if mcp_config::codex_has_entry(&config) {
-            return Ok(());
-        }
-    }
-    mcp_config::connect_codex_toml(&config, mcp_url)
+    })
 }
 
 /// Writes the shared credentials file, then installs the tool's session hooks
@@ -912,7 +914,7 @@ pub async fn connect_tool(
             match e {
                 mcp_config::McpConfigError::DevinConfigNotPlainJson => Key::ErrorDevinConfigNotPlainJson,
                 mcp_config::McpConfigError::OpenCodeConfigNotPlainJson => Key::ErrorOpenCodeConfigNotPlainJson,
-                mcp_config::McpConfigError::CodexEntryConflict => Key::ErrorCodexConfigConflict,
+                mcp_config::McpConfigError::CodexConfigNotToml => Key::ErrorCodexConfigNotToml,
                 _ => Key::ErrorMcpConfigFailed,
             },
         )

@@ -137,8 +137,8 @@ pub enum McpConfigError {
     DevinConfigNotPlainJson,
     #[error("OpenCode's settings file is not strict JSON; comments or trailing commas must be edited manually")]
     OpenCodeConfigNotPlainJson,
-    #[error("Codex already has a different second-brain entry; it must be edited manually")]
-    CodexEntryConflict,
+    #[error("Codex's config.toml does not parse; it must be fixed manually")]
+    CodexConfigNotToml,
 }
 
 /// Merges into an already-resolved config path. Tests use this directly so
@@ -249,67 +249,162 @@ fn codex_add_script_for(platform: ConfigPlatform, mcp_url: &str) -> String {
     }
 }
 
-/// True once Codex's config has a `[mcp_servers.second-brain]` table.
-pub fn codex_has_entry(config_toml: &Path) -> bool {
-    fs::read_to_string(config_toml)
-        .map(|text| codex_table_range(&text).is_some())
-        .unwrap_or(false)
+/// What Codex's `config.toml` says about the Second Brain server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexEntry {
+    Missing,
+    /// A plain URL entry with this address.
+    Matches,
+    /// Another address, or a different kind of server under our name.
+    Differs,
 }
 
-/// Line range of our table in `config.toml`, header included.
-fn codex_table_range(text: &str) -> Option<(usize, usize)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let headers = [
-        format!("[mcp_servers.{SERVER_KEY}]"),
-        format!("[mcp_servers.\"{SERVER_KEY}\"]"),
-    ];
-    let start = lines
-        .iter()
-        .position(|l| headers.iter().any(|h| l.trim() == h))?;
-    let end = lines[start + 1..]
-        .iter()
-        .position(|l| l.trim_start().starts_with('['))
-        .map(|i| start + 1 + i)
-        .unwrap_or(lines.len());
-    Some((start, end))
+/// Reads `config.toml`; `None` when there is no file yet. A file that does
+/// not parse is an error, so nothing is ever written over it.
+fn read_codex_doc(path: &Path) -> Result<Option<toml_edit::DocumentMut>, McpConfigError> {
+    match fs::read_to_string(path) {
+        Ok(text) => text
+            .parse::<toml_edit::DocumentMut>()
+            .map(Some)
+            .map_err(|_| McpConfigError::CodexConfigNotToml),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
-/// Fallback for when the `codex` command does not resolve: appends the table to
-/// `config.toml`. An existing table with the same URL is left as it is; one with
-/// a different URL is refused rather than rewritten, because a hand-edited TOML
-/// table can carry settings this function cannot see the meaning of.
-pub fn connect_codex_toml(path: &Path, mcp_url: &str) -> Result<(), McpConfigError> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
+/// Parsed, so every way TOML can spell the entry counts: a `[mcp_servers.x]`
+/// header however it is spaced or quoted, an inline table or dotted keys
+/// under `[mcp_servers]`, or dotted keys from the top.
+fn codex_entry_in(doc: &toml_edit::DocumentMut, mcp_url: &str) -> CodexEntry {
+    let Some(entry) = doc.get("mcp_servers").and_then(|s| s.get(SERVER_KEY)) else {
+        return CodexEntry::Missing;
     };
-    let url_line = format!("url = {}", Value::String(mcp_url.to_string()));
-    if let Some((start, end)) = codex_table_range(&text) {
-        let same = text
-            .lines()
-            .skip(start + 1)
-            .take(end - start - 1)
-            .any(|l| l.trim() == url_line);
-        return if same {
-            Ok(())
-        } else {
-            Err(McpConfigError::CodexEntryConflict)
-        };
+    let url = entry.get("url").and_then(|u| u.as_str());
+    if url == Some(mcp_url) && entry.get("command").is_none() {
+        CodexEntry::Matches
+    } else {
+        CodexEntry::Differs
     }
-    let mut next = text.clone();
-    if !next.is_empty() && !next.ends_with('\n') {
-        next.push('\n');
+}
+
+#[cfg(test)]
+fn codex_entry(config_toml: &Path, mcp_url: &str) -> Result<CodexEntry, McpConfigError> {
+    Ok(match read_codex_doc(config_toml)? {
+        Some(doc) => codex_entry_in(&doc, mcp_url),
+        None => CodexEntry::Missing,
+    })
+}
+
+/// Settings that belong to the address they were written for. They are
+/// dropped when the address changes, so a token for one brain is never sent
+/// to another.
+const CODEX_ADDRESS_BOUND_KEYS: [&str; 4] =
+    ["bearer_token_env_var", "bearer_token", "http_headers", "env_http_headers"];
+
+/// Points an existing entry at `mcp_url`, editing it where it stands. A
+/// command-based (stdio) entry under our name becomes a plain URL entry, since
+/// none of its keys apply to one; otherwise other settings (timeouts, enabled
+/// tools) are kept.
+fn codex_repoint(entry: &mut toml_edit::Item, mcp_url: &str) {
+    let Some(table) = entry.as_table_like_mut() else {
+        // Not a table at all (e.g. `second-brain = "x"`), which Codex cannot
+        // read either: replace it with one.
+        let mut inline = toml_edit::InlineTable::new();
+        inline.insert("url", mcp_url.into());
+        *entry = toml_edit::value(inline);
+        return;
+    };
+    let stdio = table.contains_key("command");
+    let drop: Vec<String> = table
+        .iter()
+        .map(|(k, _)| k.to_string())
+        .filter(|k| k != "url" && (stdio || CODEX_ADDRESS_BOUND_KEYS.contains(&k.as_str())))
+        .collect();
+    for key in drop {
+        table.remove(&key);
     }
-    if !next.is_empty() {
-        next.push('\n');
+    match table.get_mut("url").and_then(|u| u.as_value_mut()) {
+        Some(value) => {
+            // Keep the spacing and any comment that sat on the old value.
+            let decor = value.decor().clone();
+            *value = mcp_url.into();
+            *value.decor_mut() = decor;
+        }
+        None => {
+            table.insert("url", toml_edit::value(mcp_url));
+        }
     }
-    next.push_str(&format!("[mcp_servers.{SERVER_KEY}]\n{url_line}\n"));
+}
+
+/// Adds a new entry under `mcp_servers`, in whatever shape that table has.
+fn codex_insert(doc: &mut toml_edit::DocumentMut, mcp_url: &str) -> Result<(), McpConfigError> {
+    let has_content = !doc.as_table().is_empty() || !doc.to_string().trim().is_empty();
+    let servers = doc.entry("mcp_servers").or_insert_with(|| {
+        let mut t = toml_edit::Table::new();
+        t.set_implicit(true);
+        toml_edit::Item::Table(t)
+    });
+    if let Some(inline) = servers.as_inline_table_mut() {
+        let mut entry = toml_edit::InlineTable::new();
+        entry.insert("url", mcp_url.into());
+        inline.insert(SERVER_KEY, toml_edit::Value::InlineTable(entry));
+        return Ok(());
+    }
+    let servers = servers.as_table_mut().ok_or(McpConfigError::CodexConfigNotToml)?;
+    let mut entry = toml_edit::Table::new();
+    entry.insert("url", toml_edit::value(mcp_url));
+    if has_content {
+        // A blank line before the new section, as a person would write it.
+        entry.decor_mut().set_prefix("\n");
+    }
+    servers.insert(SERVER_KEY, toml_edit::Item::Table(entry));
+    Ok(())
+}
+
+/// Writes the Second Brain server into Codex's `config.toml`. The file is
+/// parsed and edited with `toml_edit`, which keeps the person's comments,
+/// spacing and ordering. An entry that already points at `mcp_url` leaves the
+/// file byte for byte as it was; one with another address is updated in
+/// place; a file that does not parse is refused and left untouched.
+pub fn connect_codex_toml(path: &Path, mcp_url: &str) -> Result<(), McpConfigError> {
+    let mut doc = read_codex_doc(path)?.unwrap_or_default();
+    match codex_entry_in(&doc, mcp_url) {
+        CodexEntry::Matches => return Ok(()),
+        CodexEntry::Differs => {
+            let entry = doc
+                .get_mut("mcp_servers")
+                .and_then(|s| s.get_mut(SERVER_KEY))
+                .expect("found above");
+            codex_repoint(entry, mcp_url);
+        }
+        CodexEntry::Missing => codex_insert(&mut doc, mcp_url)?,
+    }
+    let text = doc.to_string();
+    // Never write something Codex could not read back.
+    let check: toml_edit::DocumentMut = text.parse().map_err(|_| McpConfigError::CodexConfigNotToml)?;
+    if codex_entry_in(&check, mcp_url) != CodexEntry::Matches {
+        return Err(McpConfigError::CodexConfigNotToml);
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, next)?;
+    fs::write(path, text)?;
     Ok(())
+}
+
+/// Connects Codex: `try_cli` runs `codex mcp add` (the app passes a closure
+/// that does, when the `codex` command resolves), then the file is checked
+/// either way. Whether the command succeeded, failed or wrote somewhere else,
+/// the result is an entry with this exact address, or an error.
+pub fn connect_codex(
+    config_toml: &Path,
+    mcp_url: &str,
+    try_cli: impl FnOnce(),
+) -> Result<(), McpConfigError> {
+    // Refuse before running anything if the file cannot be edited safely.
+    read_codex_doc(config_toml)?;
+    try_cli();
+    connect_codex_toml(config_toml, mcp_url)
 }
 
 /// Merges the Second Brain server into the tool's MCP config and returns the
@@ -638,25 +733,51 @@ mod tests {
         );
     }
 
+    const OLD: &str = "https://old.workers.dev/mcp";
+
+    fn codex_file(home: &Path, text: &str) -> PathBuf {
+        let path = home.join(".codex").join("config.toml");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// The file still parses, has exactly one second-brain server, and it
+    /// points at `url`.
+    fn assert_one_entry(path: &Path, url: &str) -> toml_edit::DocumentMut {
+        let text = fs::read_to_string(path).unwrap();
+        let doc: toml_edit::DocumentMut = text.parse().expect("config.toml still parses");
+        assert_eq!(doc["mcp_servers"][SERVER_KEY]["url"].as_str(), Some(url), "{text}");
+        let keys = text.replace(url, "").replace(OLD, "").matches("second-brain").count();
+        assert_eq!(keys, 1, "one entry only:\n{text}");
+        doc
+    }
+
     #[test]
     fn codex_toml_fallback_appends_and_reconciles() {
         let home = temp_home();
-        let path = home.join(".codex").join("config.toml");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "model = \"o3\"\n\n[mcp_servers.other]\nurl = \"https://o/mcp\"").unwrap();
-        assert!(!codex_has_entry(&path));
+        let path = codex_file(
+            &home,
+            "# my settings\nmodel = \"o3\" # fast\n\n[mcp_servers.other]\nurl = \"https://o/mcp\"",
+        );
+        assert_eq!(codex_entry(&path, MCP).unwrap(), CodexEntry::Missing);
         connect_codex_toml(&path, MCP).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("model = \"o3\"\n\n[mcp_servers.other]\nurl = \"https://o/mcp\"\n"));
-        assert!(text.ends_with(&format!("\n[mcp_servers.second-brain]\nurl = \"{MCP}\"\n")));
-        assert!(codex_has_entry(&path));
-        // Same URL again: unchanged.
+        assert!(text.starts_with(
+            "# my settings\nmodel = \"o3\" # fast\n\n[mcp_servers.other]\nurl = \"https://o/mcp\"\n"
+        ));
+        assert!(text.ends_with(&format!("\n\n[mcp_servers.second-brain]\nurl = \"{MCP}\"\n")));
+        assert_eq!(codex_entry(&path, MCP).unwrap(), CodexEntry::Matches);
+        // Same URL again: byte for byte unchanged.
         connect_codex_toml(&path, MCP).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
-        // A different URL in an existing table is refused, file untouched.
-        let err = connect_codex_toml(&path, "https://new.workers.dev/mcp").unwrap_err();
-        assert!(matches!(err, McpConfigError::CodexEntryConflict));
-        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        // A new address updates the entry in place.
+        connect_codex_toml(&path, "https://new.workers.dev/mcp").unwrap();
+        assert_one_entry(&path, "https://new.workers.dev/mcp");
+        assert_eq!(
+            codex_entry(&path, MCP).unwrap(),
+            CodexEntry::Differs,
+        );
     }
 
     #[test]
@@ -668,6 +789,131 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             format!("[mcp_servers.second-brain]\nurl = \"{MCP}\"\n")
         );
+    }
+
+    #[test]
+    fn codex_toml_finds_a_spaced_header_with_a_trailing_comment() {
+        let home = temp_home();
+        let original = format!("[ mcp_servers . \"second-brain\" ]   # mine\nurl = \"{MCP}\"  # keep\n");
+        let path = codex_file(&home, &original);
+        assert_eq!(codex_entry(&path, MCP).unwrap(), CodexEntry::Matches);
+        connect_codex_toml(&path, MCP).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        let path = codex_file(&home, &original.replace(MCP, OLD));
+        connect_codex_toml(&path, MCP).unwrap();
+        assert_one_entry(&path, MCP);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("[ mcp_servers . \"second-brain\" ]   # mine\n"), "{text}");
+        assert!(text.contains("# keep"), "{text}");
+    }
+
+    #[test]
+    fn codex_toml_finds_an_inline_table_entry() {
+        let home = temp_home();
+        let path = codex_file(
+            &home,
+            &format!("[mcp_servers]\nother = {{ url = \"https://o/mcp\" }}\nsecond-brain = {{ url = \"{OLD}\" }}\n"),
+        );
+        assert_eq!(codex_entry(&path, MCP).unwrap(), CodexEntry::Differs);
+        connect_codex_toml(&path, MCP).unwrap();
+        let doc = assert_one_entry(&path, MCP);
+        assert_eq!(doc["mcp_servers"]["other"]["url"].as_str(), Some("https://o/mcp"));
+        assert!(fs::read_to_string(&path).unwrap().contains("second-brain = {"));
+    }
+
+    #[test]
+    fn codex_toml_finds_a_dotted_key_entry() {
+        let home = temp_home();
+        let path = codex_file(&home, &format!("[mcp_servers]\nsecond-brain.url = \"{OLD}\"\n"));
+        assert_eq!(codex_entry(&path, OLD).unwrap(), CodexEntry::Matches);
+        connect_codex_toml(&path, MCP).unwrap();
+        assert_one_entry(&path, MCP);
+        assert!(fs::read_to_string(&path).unwrap().contains("second-brain.url = "));
+
+        let path = codex_file(&home, &format!("model = \"o3\"\nmcp_servers.second-brain.url = \"{OLD}\"\n"));
+        connect_codex_toml(&path, MCP).unwrap();
+        assert_one_entry(&path, MCP);
+    }
+
+    #[test]
+    fn codex_toml_adds_beside_an_inline_servers_table() {
+        let home = temp_home();
+        let path = codex_file(&home, "mcp_servers = { other = { url = \"https://o/mcp\" } }\n");
+        connect_codex_toml(&path, MCP).unwrap();
+        let doc = assert_one_entry(&path, MCP);
+        assert_eq!(doc["mcp_servers"]["other"]["url"].as_str(), Some("https://o/mcp"));
+    }
+
+    #[test]
+    fn codex_toml_survives_multi_line_arrays() {
+        let home = temp_home();
+        // Lines inside the arrays start with `[`, which a line scanner takes
+        // for a table header.
+        let path = codex_file(
+            &home,
+            &format!(
+                "[mcp_servers.second-brain]\ncommand = \"npx\"\nargs = [\n  \"mcp-remote\",\n  \"{OLD}\",\n]\nenv = {{ A = \"1\" }}\n\n[mcp_servers.other]\nargs = [\n[\"x\"],\n]\nurl = \"https://o/mcp\"\n"
+            ),
+        );
+        assert_eq!(codex_entry(&path, MCP).unwrap(), CodexEntry::Differs);
+        connect_codex_toml(&path, MCP).unwrap();
+        let doc = assert_one_entry(&path, MCP);
+        let entry = doc["mcp_servers"][SERVER_KEY].as_table_like().unwrap();
+        // A stdio entry becomes a plain URL entry: none of its keys apply.
+        assert_eq!(entry.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>(), vec!["url"]);
+        assert_eq!(doc["mcp_servers"]["other"]["url"].as_str(), Some("https://o/mcp"));
+        assert!(fs::read_to_string(&path).unwrap().contains("[\"x\"]"));
+    }
+
+    #[test]
+    fn codex_toml_drops_credentials_for_the_old_address_but_keeps_settings() {
+        let home = temp_home();
+        let path = codex_file(
+            &home,
+            &format!(
+                "[mcp_servers.second-brain]\nurl = \"{OLD}\"\nbearer_token_env_var = \"OLD_TOKEN\"\nhttp_headers = {{ Authorization = \"Bearer x\" }}\nstartup_timeout_sec = 30\n"
+            ),
+        );
+        connect_codex_toml(&path, MCP).unwrap();
+        let doc = assert_one_entry(&path, MCP);
+        let entry = &doc["mcp_servers"][SERVER_KEY];
+        assert!(entry.get("bearer_token_env_var").is_none());
+        assert!(entry.get("http_headers").is_none());
+        assert_eq!(entry["startup_timeout_sec"].as_integer(), Some(30));
+    }
+
+    #[test]
+    fn codex_toml_that_does_not_parse_is_left_untouched() {
+        let home = temp_home();
+        let original = "[mcp_servers.other\nurl = \"https://o/mcp\"\n";
+        let path = codex_file(&home, original);
+        assert!(matches!(codex_entry(&path, MCP), Err(McpConfigError::CodexConfigNotToml)));
+        let err = connect_codex_toml(&path, MCP).unwrap_err();
+        assert!(matches!(err, McpConfigError::CodexConfigNotToml));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn codex_connect_fixes_a_stale_entry_after_the_codex_command_runs() {
+        let home = temp_home();
+        // `codex mcp add` failed and left the old entry.
+        let path = codex_file(&home, &format!("[mcp_servers.second-brain]\nurl = \"{OLD}\"\n"));
+        let mut ran = false;
+        connect_codex(&path, MCP, || ran = true).unwrap();
+        assert!(ran);
+        assert_one_entry(&path, MCP);
+
+        // `codex mcp add` "succeeded" but wrote somewhere else.
+        let path = codex_file(&home, "model = \"o3\"\n");
+        connect_codex(&path, MCP, || {}).unwrap();
+        assert_one_entry(&path, MCP);
+
+        // It did write the right entry: nothing more is changed.
+        let path = codex_file(&home, "model = \"o3\"\n");
+        let written = format!("model = \"o3\"\n[mcp_servers.second-brain]\nurl = \"{MCP}\"\n");
+        connect_codex(&path, MCP, || fs::write(&path, &written).unwrap()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
     }
 
     #[test]

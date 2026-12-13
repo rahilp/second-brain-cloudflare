@@ -131,7 +131,7 @@ pub enum Key {
     ErrorMcpConfigFailed,
     ErrorDevinConfigNotPlainJson,
     ErrorOpenCodeConfigNotPlainJson,
-    ErrorCodexConfigConflict,
+    ErrorCodexConfigNotToml,
     ErrorCliConfigFailed,
     ErrorInstallInterrupted,
     ErrorClipboardFailed,
@@ -287,8 +287,8 @@ pub fn t(locale: Locale, key: Key) -> &'static str {
         (Locale::En, Key::ErrorOpenCodeConfigNotPlainJson) => {
             "OpenCode's settings file is not strict JSON (it may contain comments or trailing commas). Add the MCP server manually in OpenCode instead."
         }
-        (Locale::En, Key::ErrorCodexConfigConflict) => {
-            "Codex already has a second-brain server with a different address. Update it in ~/.codex/config.toml, or run: codex mcp add second-brain --url followed by your connection link."
+        (Locale::En, Key::ErrorCodexConfigNotToml) => {
+            "Codex's settings file (~/.codex/config.toml) has a mistake in it, so it was left unchanged. Fix the file, or run: codex mcp add second-brain --url followed by your connection link."
         }
         (Locale::En, Key::ErrorCliConfigFailed) => {
             "We couldn't finish setting up the optional terminal command. Your Second Brain still works in the app."
@@ -500,8 +500,8 @@ would send your new password unprotected."
         (Locale::It, Key::ErrorOpenCodeConfigNotPlainJson) => {
             "Il file delle impostazioni di OpenCode non è JSON rigoroso (può contenere commenti o virgole finali). Aggiungi manualmente il server MCP in OpenCode."
         }
-        (Locale::It, Key::ErrorCodexConfigConflict) => {
-            "Codex ha già un server second-brain con un indirizzo diverso. Aggiornalo in ~/.codex/config.toml, oppure esegui: codex mcp add second-brain --url seguito dal tuo link di connessione."
+        (Locale::It, Key::ErrorCodexConfigNotToml) => {
+            "Il file delle impostazioni di Codex (~/.codex/config.toml) contiene un errore, quindi non è stato modificato. Correggi il file, oppure esegui: codex mcp add second-brain --url seguito dal tuo link di connessione."
         }
         (Locale::It, Key::ErrorCliConfigFailed) => {
             "Non è stato possibile completare la configurazione del comando opzionale per il terminale. Il tuo Second Brain funziona comunque nell'app."
@@ -725,7 +725,7 @@ mod tests {
             ErrorMcpConfigFailed,
             ErrorDevinConfigNotPlainJson,
             ErrorOpenCodeConfigNotPlainJson,
-            ErrorCodexConfigConflict,
+            ErrorCodexConfigNotToml,
             ErrorCliConfigFailed,
             ErrorInstallInterrupted,
             ErrorClipboardFailed,
