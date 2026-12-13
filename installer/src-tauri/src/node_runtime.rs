@@ -201,8 +201,219 @@ pub enum RuntimeError {
     UnsafeEntry(String),
     #[error("the installed Node.js does not run")]
     Broken,
+    /// Known before downloading anything: this system is too old for the
+    /// pinned Node.js, or an earlier attempt already showed it does not run
+    /// here (see [`Machine`] and the unusable marker).
+    #[error("Node.js cannot run on this computer ({0:?})")]
+    CantRun(CantRun),
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+/// Why the private Node.js is not going to be set up on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CantRun {
+    /// macOS older than [`MIN_MACOS`].
+    MacTooOld,
+    /// Linux with a C library older than [`MIN_GLIBC`], or musl.
+    LinuxTooOld,
+    /// Anything else: no build for this computer, a download that failed its
+    /// checksum, or one that was installed and did not run.
+    Other,
+}
+
+/// How a failed setup is told to the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The download did not get through: offline, a proxy, a stalled
+    /// connection. Trying again later can work.
+    Offline,
+    /// This computer cannot run it. Trying again does not help, and nothing is
+    /// downloaded again until something about the computer changes.
+    CantRun(CantRun),
+    /// Anything else (disk, permissions): trying again may work.
+    Other,
+}
+
+impl RuntimeError {
+    pub fn failure(&self) -> Failure {
+        match self {
+            RuntimeError::Download(_) | RuntimeError::TooLarge => Failure::Offline,
+            RuntimeError::CantRun(why) => Failure::CantRun(*why),
+            RuntimeError::Unsupported
+            | RuntimeError::Checksum
+            | RuntimeError::UnsafeEntry(_)
+            | RuntimeError::Broken => Failure::CantRun(CantRun::Other),
+            RuntimeError::NoDataDir | RuntimeError::Io(_) => Failure::Other,
+        }
+    }
+}
+
+// ── Can this computer run it? ───────────────────────────────────────────────
+
+/// `major.minor` of an operating system or C library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32);
+
+/// Node.js 26 needs macOS 13.5 (Ventura) or later.
+pub const MIN_MACOS: Version = Version(13, 5);
+/// Official Linux builds need glibc 2.28 or later, and are not built for musl.
+pub const MIN_GLIBC: Version = Version(2, 28);
+
+/// `13.5.1` -> 13.5, `15` -> 15.0.
+pub fn parse_version(text: &str) -> Option<Version> {
+    let mut parts = text.trim().split('.');
+    let major = parts.next()?.trim().parse().ok()?;
+    let minor = match parts.next() {
+        Some(m) => m.trim().parse().ok()?,
+        None => 0,
+    };
+    Some(Version(major, minor))
+}
+
+/// What the pinned Node.js cares about in this computer. Built by hand in
+/// tests, so the gating is checked for every system from any one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct System {
+    pub os: &'static str,
+    /// macOS product version, when known.
+    pub macos: Option<Version>,
+    /// glibc version on Linux, when known.
+    pub glibc: Option<Version>,
+    pub musl: bool,
+}
+
+impl System {
+    /// Blocking: macOS asks `sw_vers`.
+    pub fn current() -> System {
+        System {
+            os: std::env::consts::OS,
+            macos: macos_version(),
+            glibc: glibc_version(),
+            musl: cfg!(all(target_os = "linux", target_env = "musl")),
+        }
+    }
+
+    /// Too old to run the pinned Node.js. Unknown is not too old: a version
+    /// that could not be read does not block a download, and the run check
+    /// after it still catches a build that does not start.
+    pub fn too_old(&self) -> Option<CantRun> {
+        match self.os {
+            "macos" => self.macos.filter(|v| *v < MIN_MACOS).map(|_| CantRun::MacTooOld),
+            "linux" if self.musl || self.glibc.is_some_and(|v| v < MIN_GLIBC) => Some(CantRun::LinuxTooOld),
+            _ => None,
+        }
+    }
+
+    /// Changes when the computer's system changes (an OS update), so a
+    /// remembered failure stops applying once it could be different.
+    fn signature(&self) -> String {
+        let version = self.macos.or(self.glibc).map(|Version(a, b)| format!("{a}.{b}")).unwrap_or_default();
+        format!("{} {version}{}", self.os, if self.musl { " musl" } else { "" })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_version() -> Option<Version> {
+    let out = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| parse_version(&String::from_utf8_lossy(&out.stdout))).flatten()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macos_version() -> Option<Version> {
+    None
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn glibc_version() -> Option<Version> {
+    // SAFETY: returns a pointer to a static NUL-terminated string.
+    let text = unsafe {
+        let ptr = libc::gnu_get_libc_version();
+        if ptr.is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(ptr).to_str().ok()?
+    };
+    parse_version(text)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn glibc_version() -> Option<Version> {
+    None
+}
+
+/// The computer and the moment, handed in so tests can set both.
+#[derive(Debug, Clone)]
+pub struct Machine {
+    pub system: System,
+    /// Seconds since the Unix epoch.
+    pub now: u64,
+}
+
+impl Machine {
+    /// Blocking.
+    pub fn current() -> Machine {
+        Machine { system: System::current(), now: unix_now() }
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Why a Connect would not set up the private Node.js here, known without
+/// downloading anything. `None` = it is worth trying. Blocking (reads a file).
+pub fn cant_run_here(machine: &Machine, root: &Path) -> Option<CantRun> {
+    if current_dist().is_none() {
+        return Some(CantRun::Other);
+    }
+    machine.system.too_old().or_else(|| known_unusable(root, machine).then_some(CantRun::Other))
+}
+
+// ── A runtime that was tried and does not work here ─────────────────────────
+//
+// A download that fails its checksum, or an install that does not run
+// `node --version`, would otherwise be fetched again (58 MB) on every Connect.
+// The failure is written down instead, and Connect says so without
+// downloading. It stops applying when the pinned version changes, when the
+// computer's OS version changes, and after a week (a checksum can fail once
+// for reasons that pass).
+
+const UNUSABLE_FILE: &str = "unusable.json";
+const UNUSABLE_FOR_SECS: u64 = 7 * 24 * 3600;
+
+fn known_unusable(root: &Path, machine: &Machine) -> bool {
+    let Ok(text) = fs::read_to_string(root.join(UNUSABLE_FILE)) else {
+        return false;
+    };
+    let Ok(note) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    note["version"] == NODE_VERSION
+        && note["signature"] == machine.system.signature().as_str()
+        && note["at"].as_u64().is_some_and(|at| machine.now.saturating_sub(at) < UNUSABLE_FOR_SECS)
+}
+
+fn note_unusable(root: &Path, machine: &Machine, why: &str) {
+    let note = serde_json::json!({
+        "version": NODE_VERSION,
+        "signature": machine.system.signature(),
+        "at": machine.now,
+        "why": why,
+    });
+    let _ = fs::create_dir_all(root);
+    let _ = fs::write(root.join(UNUSABLE_FILE), note.to_string());
+}
+
+fn clear_unusable(root: &Path) {
+    let _ = fs::remove_file(root.join(UNUSABLE_FILE));
 }
 
 // ── Where it lives ──────────────────────────────────────────────────────────
@@ -240,14 +451,52 @@ pub fn system_is_usable(major: Option<u32>) -> bool {
     major.is_some_and(|m| m >= MIN_NODE_MAJOR)
 }
 
-/// Major version of the `node` the login shell resolves, if any. Blocking.
-pub fn system_node_major() -> Option<u32> {
-    let out = crate::cli_config::login_shell_output_timeout("node --version", Duration::from_secs(20))
+/// The person's own `node`, as the login shell resolves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemNode {
+    pub major: u32,
+    /// Where it lives, when the shell said so with an absolute path. The hooks
+    /// are registered with this, not a bare `node`, so they do not depend on
+    /// the PATH a tool happens to start them with.
+    pub path: Option<PathBuf>,
+}
+
+/// An absolute path, spelled for any platform: the shell's answer is parsed
+/// the same way wherever the tests run.
+fn looks_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
+}
+
+/// Reads the output of [`SYSTEM_NODE_SCRIPT`]: the version line, then where
+/// `node` is. Only the first path counts (`where` can list several).
+pub fn parse_system_node(output: &str) -> Option<SystemNode> {
+    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    let major = parse_major(lines.next()?)?;
+    let path = lines.next().filter(|l| looks_absolute(l)).map(PathBuf::from);
+    Some(SystemNode { major, path })
+}
+
+#[cfg(windows)]
+const SYSTEM_NODE_SCRIPT: &str = "node --version && where node";
+#[cfg(not(windows))]
+const SYSTEM_NODE_SCRIPT: &str = "node --version && command -v node";
+
+/// The `node` the login shell resolves, if any. Blocking.
+pub fn system_node() -> Option<SystemNode> {
+    let out = crate::cli_config::login_shell_output_timeout(SYSTEM_NODE_SCRIPT, Duration::from_secs(20))
         .ok()??;
     if !out.status.success() {
         return None;
     }
-    parse_major(&String::from_utf8_lossy(&out.stdout))
+    parse_system_node(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Major version of the `node` the login shell resolves, if any. Blocking.
+pub fn system_node_major() -> Option<u32> {
+    system_node().map(|n| n.major)
 }
 
 // ── Checking and unpacking ──────────────────────────────────────────────────
@@ -459,7 +708,7 @@ pub fn install_from_archive(
         if fs::symlink_metadata(&dest).is_ok() {
             let _ = fs::remove_dir_all(&dest);
         }
-        if let Err(e) = fs::rename(&staging, &dest) {
+        if let Err(e) = rename_with_retry(&staging, &dest, RENAME_BACKOFF, |from, to| fs::rename(from, to)) {
             let _ = fs::remove_dir_all(&staging);
             return Err(e.into());
         }
@@ -467,6 +716,36 @@ pub fn install_from_archive(
     })();
     let _ = fs::remove_file(archive);
     result
+}
+
+/// Waits between tries of the final rename. Antivirus and the search indexer
+/// often hold a freshly unpacked folder for a moment on Windows, which makes
+/// the rename fail with "access denied" for no lasting reason.
+const RENAME_BACKOFF: &[Duration] = &[
+    Duration::from_millis(100),
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+    Duration::from_millis(2000),
+];
+
+/// `rename`, tried again after each of `delays` while it keeps failing.
+fn rename_with_retry(
+    from: &Path,
+    to: &Path,
+    delays: &[Duration],
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut delays = delays.iter();
+    loop {
+        match rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => match delays.next() {
+                Some(wait) => std::thread::sleep(*wait),
+                None => return Err(e),
+            },
+        }
+    }
 }
 
 // ── Downloading ─────────────────────────────────────────────────────────────
@@ -534,10 +813,16 @@ fn reports_pinned_version(exe: &Path) -> bool {
     if !exe.is_file() {
         return false;
     }
-    std::process::Command::new(exe)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .output()
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--version").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console window flashing up behind the app.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.output()
         .map(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == format!("v{NODE_VERSION}"))
         .unwrap_or(false)
 }
@@ -596,12 +881,20 @@ fn remove_leftovers(root: &Path) {
 
 /// The pinned Node under `root`, downloading and installing it first when it
 /// is not there yet. Returns the node binary.
+///
+/// Nothing is downloaded when `machine` is too old for this Node.js, or when
+/// an earlier attempt already showed it does not work here: those return
+/// [`RuntimeError::CantRun`] at once, however many times Connect is clicked.
 pub async fn ensure_at(
     root: &Path,
     source: &Source,
     client: &reqwest::Client,
+    machine: &Machine,
     mut progress: impl FnMut(u64, u64) + Send,
 ) -> Result<PathBuf, RuntimeError> {
+    if let Some(why) = machine.system.too_old() {
+        return Err(RuntimeError::CantRun(why));
+    }
     let _guard = match INSTALL_LOCK.try_lock() {
         Ok(guard) => guard,
         Err(_) => {
@@ -614,6 +907,27 @@ pub async fn ensure_at(
     if let Some(exe) = installed(root) {
         return Ok(exe);
     }
+    // Checked under the lock: a Connect that waited for a download that then
+    // failed must not start the same download over.
+    if known_unusable(root, machine) {
+        return Err(RuntimeError::CantRun(CantRun::Other));
+    }
+    let result = fetch_and_install(root, source, client, progress).await;
+    match &result {
+        Ok(_) => clear_unusable(root),
+        Err(RuntimeError::Checksum) => note_unusable(root, machine, "checksum"),
+        Err(RuntimeError::Broken) => note_unusable(root, machine, "does not run"),
+        Err(_) => {}
+    }
+    result
+}
+
+async fn fetch_and_install(
+    root: &Path,
+    source: &Source,
+    client: &reqwest::Client,
+    progress: impl FnMut(u64, u64) + Send,
+) -> Result<PathBuf, RuntimeError> {
     fs::create_dir_all(root)?;
     remove_leftovers(root);
     let archive = root.join(format!(".download-{}", unique_suffix()));
@@ -637,46 +951,71 @@ pub async fn ensure_at(
 pub async fn ensure(progress: impl FnMut(u64, u64) + Send) -> Result<PathBuf, RuntimeError> {
     let root = runtime_root().ok_or(RuntimeError::NoDataDir)?;
     let dist = current_dist().ok_or(RuntimeError::Unsupported)?;
+    let machine = tauri::async_runtime::spawn_blocking(Machine::current)
+        .await
+        .map_err(|e| RuntimeError::Io(io::Error::other(e.to_string())))?;
     let client = http_client().map_err(|e| RuntimeError::Download(e.to_string()))?;
-    ensure_at(&root, &dist.source(), &client, progress).await
+    ensure_at(&root, &dist.source(), &client, &machine, progress).await
 }
 
 // ── Which tool uses which runtime ───────────────────────────────────────────
 
 const RECORD_FILE: &str = "registered.json";
 
-fn read_record(root: &Path) -> serde_json::Map<String, serde_json::Value> {
-    fs::read_to_string(root.join(RECORD_FILE))
+/// The record of which node each tool's hooks use. A missing file is an empty
+/// record; one that exists but cannot be read or understood is an error, never
+/// an empty record: clean-up decides what to delete from it, so a record that
+/// could not be read must not look like "nothing is in use".
+fn read_record(root: &Path) -> io::Result<serde_json::Map<String, serde_json::Value>> {
+    let text = match fs::read_to_string(root.join(RECORD_FILE)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e),
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
         .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "registered.json is not a record"))
 }
 
 /// Notes which node a tool's hooks were just registered with (`None` = the
-/// system's `node`). Called only after that tool's installer succeeded.
+/// system's `node`). Called only after that tool's installer succeeded. An
+/// error means nothing was written, and the caller must not clean up: see
+/// [`remove_unused`].
 pub fn record_hooks(root: &Path, tool_folder: &str, node: Option<&Path>) -> io::Result<()> {
     let _guard = RECORD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut record = read_record(root);
+    let mut record = read_record(root)?;
     record.insert(
         tool_folder.to_string(),
         node.map_or(serde_json::Value::Null, |p| p.display().to_string().into()),
     );
     fs::create_dir_all(root)?;
     let tmp = root.join(format!("{RECORD_FILE}.tmp-{}", unique_suffix()));
-    fs::write(&tmp, serde_json::to_string_pretty(&record)? + "\n")?;
-    fs::rename(&tmp, root.join(RECORD_FILE))
+    let written = fs::write(&tmp, serde_json::to_string_pretty(&record)? + "\n")
+        .and_then(|()| fs::rename(&tmp, root.join(RECORD_FILE)));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Deletes every `node-v*` folder no tool's hooks are recorded as using.
 /// Safe to call after any Connect: a version some tool still points at stays
 /// until that tool is connected again with the new one. Returns what it removed.
+///
+/// Deletes nothing unless the record was read: an unreadable or damaged
+/// record means "unknown", not "nothing is in use". Callers also run it only
+/// after their own [`record_hooks`] succeeded.
 pub fn remove_unused(root: &Path) -> Vec<PathBuf> {
     let _guard = RECORD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let in_use: Vec<PathBuf> = read_record(root)
-        .values()
-        .filter_map(|v| v.as_str().map(PathBuf::from))
-        .collect();
+    let record = match read_record(root) {
+        Ok(record) => record,
+        Err(e) => {
+            log::warn!("kept the Node.js runtime folders: could not read which tools use them: {e}");
+            return Vec::new();
+        }
+    };
+    let in_use: Vec<PathBuf> = record.values().filter_map(|v| v.as_str().map(PathBuf::from)).collect();
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
@@ -712,6 +1051,14 @@ mod tests {
     }
 
     const TOP: &str = "node-vT-test";
+
+    /// A computer new enough for the pinned Node.js, at a fixed moment.
+    fn machine() -> Machine {
+        Machine {
+            system: System { os: "macos", macos: Some(Version(14, 4)), glibc: None, musl: false },
+            now: 1_800_000_000,
+        }
+    }
 
     enum Item<'a> {
         Dir(&'a str),
@@ -985,14 +1332,15 @@ mod tests {
         let mut source = source_for(&bytes, ArchiveKind::TarGz);
         source.url = serve(200, bytes.clone());
         let mut seen = Vec::new();
-        let result = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), |got, total| {
+        let result = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), &machine(), |got, total| {
             seen.push((got, total))
         }));
         // The fake `node` does not print the pinned version, so the final run
         // check refuses it and removes the folder: proof that it ran, and that
         // a broken install is not kept.
         assert!(matches!(result, Err(RuntimeError::Broken)), "{result:?}");
-        assert!(entries(&root).is_empty(), "{:?}", entries(&root));
+        // Only the note that it does not run here is left (no download, no folder).
+        assert_eq!(entries(&root), vec![UNUSABLE_FILE.to_string()]);
         assert_eq!(seen.first(), Some(&(0, bytes.len() as u64)));
         assert_eq!(seen.last(), Some(&(bytes.len() as u64, bytes.len() as u64)));
     }
@@ -1009,12 +1357,12 @@ mod tests {
         ]);
         let mut source = source_for(&bytes, ArchiveKind::TarGz);
         source.url = serve(200, bytes.clone());
-        let exe = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), |_, _| {})).unwrap();
+        let exe = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), &machine(), |_, _| {})).unwrap();
         assert_eq!(exe, root.join(version_dir_name()).join("bin/node"));
         assert_eq!(entries(&root), vec![version_dir_name()]);
         // Already there: no second download (the URL now points nowhere).
         source.url = "http://127.0.0.1:9/unreachable".into();
-        let again = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), |_, _| {})).unwrap();
+        let again = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), &machine(), |_, _| {})).unwrap();
         assert_eq!(again, exe);
     }
 
@@ -1040,7 +1388,7 @@ mod tests {
                 std::thread::spawn(move || {
                     start.wait();
                     let mut seen = Vec::new();
-                    let exe = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), |got, total| {
+                    let exe = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), &machine(), |got, total| {
                         seen.push((got, total))
                     }));
                     (exe.unwrap(), seen)
@@ -1090,15 +1438,18 @@ mod tests {
             let root = temp_dir(tag);
             let mut source = source_for(&bytes, ArchiveKind::TarGz);
             source.url = serve(status, body);
-            let result = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), |_, _| {}));
+            let result = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), &machine(), |_, _| {}));
             assert!(result.is_err(), "{tag}");
-            assert!(entries(&root).is_empty(), "{tag}: {:?}", entries(&root));
+            // A tampered archive is also remembered (see `known_unusable`);
+            // nothing else is left behind.
+            let expected: Vec<String> = if tag == "tampered" { vec![UNUSABLE_FILE.to_string()] } else { vec![] };
+            assert_eq!(entries(&root), expected, "{tag}");
         }
         // Offline: nothing listening.
         let root = temp_dir("offline");
         let mut source = source_for(&bytes, ArchiveKind::TarGz);
         source.url = "http://127.0.0.1:9/node.tar.gz".into();
-        let result = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), |_, _| {}));
+        let result = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), &machine(), |_, _| {}));
         assert!(matches!(result, Err(RuntimeError::Download(_))), "{result:?}");
         assert!(entries(&root).is_empty());
     }
@@ -1138,6 +1489,221 @@ mod tests {
         assert_eq!(entries(&root), vec![RECORD_FILE.to_string()]);
     }
 
+    fn system(os: &'static str, macos: Option<Version>, glibc: Option<Version>, musl: bool) -> System {
+        System { os, macos, glibc, musl }
+    }
+
+    #[test]
+    fn versions_parse_and_old_systems_are_told_apart_from_unknown_ones() {
+        assert_eq!(parse_version("13.5.1\n"), Some(Version(13, 5)));
+        assert_eq!(parse_version("26.0"), Some(Version(26, 0)));
+        assert_eq!(parse_version("15"), Some(Version(15, 0)));
+        assert_eq!(parse_version("2.35"), Some(Version(2, 35)));
+        assert_eq!(parse_version("ubuntu"), None);
+        assert!(Version(13, 4) < MIN_MACOS && Version(13, 5) >= MIN_MACOS && Version(14, 0) >= MIN_MACOS);
+
+        let mac = |v| system("macos", v, None, false).too_old();
+        assert_eq!(mac(Some(Version(10, 15))), Some(CantRun::MacTooOld));
+        assert_eq!(mac(Some(Version(12, 7))), Some(CantRun::MacTooOld));
+        assert_eq!(mac(Some(Version(13, 4))), Some(CantRun::MacTooOld));
+        assert_eq!(mac(Some(Version(13, 5))), None);
+        assert_eq!(mac(Some(Version(26, 0))), None);
+        // Could not read it: not blocked on a guess.
+        assert_eq!(mac(None), None);
+
+        let linux = |glibc, musl| system("linux", None, glibc, musl).too_old();
+        assert_eq!(linux(Some(Version(2, 27)), false), Some(CantRun::LinuxTooOld));
+        assert_eq!(linux(Some(Version(2, 28)), false), None);
+        assert_eq!(linux(Some(Version(2, 39)), false), None);
+        assert_eq!(linux(None, true), Some(CantRun::LinuxTooOld));
+        assert_eq!(linux(None, false), None);
+        assert_eq!(system("windows", None, None, false).too_old(), None);
+    }
+
+    #[test]
+    fn every_failure_is_either_offline_or_cant_run_here() {
+        for offline in [RuntimeError::Download("x".into()), RuntimeError::TooLarge] {
+            assert_eq!(offline.failure(), Failure::Offline, "{offline}");
+        }
+        for cant in [
+            RuntimeError::Unsupported,
+            RuntimeError::Checksum,
+            RuntimeError::Broken,
+            RuntimeError::UnsafeEntry("x".into()),
+        ] {
+            assert_eq!(cant.failure(), Failure::CantRun(CantRun::Other), "{cant}");
+        }
+        assert_eq!(RuntimeError::CantRun(CantRun::MacTooOld).failure(), Failure::CantRun(CantRun::MacTooOld));
+        assert_eq!(RuntimeError::Io(io::Error::other("disk")).failure(), Failure::Other);
+    }
+
+    /// A Mac too old for Node.js 26 downloads nothing and leaves nothing.
+    #[test]
+    fn an_old_macos_downloads_nothing() {
+        let root = temp_dir("old-mac");
+        let bytes = good_tar();
+        let mut source = source_for(&bytes, ArchiveKind::TarGz);
+        let (url, requests) = serve_counting(bytes);
+        source.url = url;
+        let mut old = machine();
+        old.system.macos = Some(Version(12, 7));
+        for _ in 0..2 {
+            let result = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), &old, |_, _| {}));
+            assert!(matches!(result, Err(RuntimeError::CantRun(CantRun::MacTooOld))), "{result:?}");
+        }
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0, "downloaded on an unsupported Mac");
+        assert!(entries(&root).is_empty());
+        assert_eq!(cant_run_here(&old, &root), Some(CantRun::MacTooOld));
+    }
+
+    /// A download that cannot work here is fetched once, not on every Connect.
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_that_cannot_run_here_is_not_downloaded_again() {
+        let root = temp_dir("no-loop");
+        let bytes = good_tar(); // its fake node does not print the pinned version
+        let mut source = source_for(&bytes, ArchiveKind::TarGz);
+        let (url, requests) = serve_counting(bytes.clone());
+        source.url = url;
+        let requests_so_far = || requests.load(std::sync::atomic::Ordering::SeqCst);
+        let try_connect = |machine: &Machine, source: &Source| {
+            tauri::async_runtime::block_on(ensure_at(&root, source, &client(), machine, |_, _| {}))
+        };
+
+        assert!(matches!(try_connect(&machine(), &source), Err(RuntimeError::Broken)));
+        assert_eq!(requests_so_far(), 1);
+        assert!(entries(&root).contains(&UNUSABLE_FILE.to_string()));
+        // Every later Connect says so without touching the network.
+        for _ in 0..3 {
+            let again = try_connect(&machine(), &source);
+            assert!(matches!(again, Err(RuntimeError::CantRun(CantRun::Other))), "{again:?}");
+        }
+        assert_eq!(requests_so_far(), 1, "downloaded again");
+        assert_eq!(cant_run_here(&machine(), &root), Some(CantRun::Other));
+        assert_eq!(failure_of(try_connect(&machine(), &source)), Failure::CantRun(CantRun::Other));
+
+        // An OS update could change the answer, so it is tried once more.
+        let mut updated = machine();
+        updated.system.macos = Some(Version(15, 1));
+        assert_eq!(cant_run_here(&updated, &root), None);
+        assert!(matches!(try_connect(&updated, &source), Err(RuntimeError::Broken)));
+        assert_eq!(requests_so_far(), 2);
+
+        // So does a week passing.
+        let mut later = updated.clone();
+        later.now += UNUSABLE_FOR_SECS + 1;
+        assert_eq!(cant_run_here(&later, &root), None);
+    }
+
+    fn failure_of(result: Result<PathBuf, RuntimeError>) -> Failure {
+        result.unwrap_err().failure()
+    }
+
+    /// A checksum failure counts the same: fetched once, then remembered.
+    #[test]
+    fn a_failed_checksum_is_remembered_and_going_offline_is_not() {
+        let root = temp_dir("sum-once");
+        let bytes = good_tar();
+        let mut source = source_for(&bytes, ArchiveKind::TarGz);
+        source.sha256 = sha(b"something else");
+        let (url, requests) = serve_counting(bytes);
+        source.url = url;
+        let first = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), &machine(), |_, _| {}));
+        assert!(matches!(first, Err(RuntimeError::Checksum)), "{first:?}");
+        let second = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), &machine(), |_, _| {}));
+        assert!(matches!(second, Err(RuntimeError::CantRun(CantRun::Other))), "{second:?}");
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Offline is the opposite: nothing is remembered, the next Connect tries.
+        let offline_root = temp_dir("offline-retry");
+        source.url = "http://127.0.0.1:9/node.tar.gz".into();
+        for _ in 0..2 {
+            let r = tauri::async_runtime::block_on(ensure_at(&offline_root, &source, &client(), &machine(), |_, _| {}));
+            assert_eq!(r.unwrap_err().failure(), Failure::Offline);
+        }
+        assert!(entries(&offline_root).is_empty(), "{:?}", entries(&offline_root));
+    }
+
+    #[test]
+    fn the_final_rename_is_tried_again_when_something_is_holding_the_folder() {
+        let (from, to) = (Path::new("a"), Path::new("b"));
+        let none = [Duration::ZERO; 5];
+        let mut calls = 0;
+        let result = rename_with_retry(from, to, &none, |_, _| {
+            calls += 1;
+            if calls < 4 {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "held by antivirus"))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok());
+        assert_eq!(calls, 4);
+        // A rename that never works gives up with its own error after the last wait.
+        let mut calls = 0;
+        let result = rename_with_retry(from, to, &none, |_, _| {
+            calls += 1;
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "still held"))
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(calls, 6);
+        assert!(RENAME_BACKOFF.len() >= 3 && RENAME_BACKOFF.iter().sum::<Duration>() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_shells_answer_gives_the_version_and_an_absolute_path() {
+        let node = |s| parse_system_node(s);
+        assert_eq!(
+            node("v22.11.0\n/Users/me/.nvm/versions/node/v22.11.0/bin/node\n"),
+            Some(SystemNode { major: 22, path: Some(PathBuf::from("/Users/me/.nvm/versions/node/v22.11.0/bin/node")) })
+        );
+        // Windows: `where` can list several; the first one is the one that runs.
+        assert_eq!(
+            node("v20.1.0\r\nC:\\Program Files\\nodejs\\node.exe\r\nD:\\other\\node.exe\r\n"),
+            Some(SystemNode { major: 20, path: Some(PathBuf::from("C:\\Program Files\\nodejs\\node.exe")) })
+        );
+        // An alias or function answers with a bare word: no path, still usable.
+        assert_eq!(node("v18.0.0\nnode\n"), Some(SystemNode { major: 18, path: None }));
+        assert_eq!(node("v18.0.0\n"), Some(SystemNode { major: 18, path: None }));
+        assert_eq!(node("zsh: command not found: node"), None);
+        assert!(looks_absolute("\\\\server\\share\\node.exe") && !looks_absolute("node") && !looks_absolute("./node"));
+    }
+
+    /// Clean-up decides what to delete from the record of who uses what. A
+    /// record it could not read means "unknown", never "nothing is in use".
+    #[test]
+    fn clean_up_deletes_nothing_when_the_record_cannot_be_read() {
+        let root = temp_dir("gc-unreadable");
+        let in_use = root.join("node-v26.13.1");
+        let old = root.join("node-v24.0.0");
+        for dir in [&in_use, &old] {
+            fs::create_dir_all(dir.join("bin")).unwrap();
+        }
+        record_hooks(&root, "claude-code-hooks", Some(&in_use.join("bin/node"))).unwrap();
+
+        // Damaged: not JSON, or not a record.
+        for damaged in ["{ not json", "[1,2]", "\"text\""] {
+            fs::write(root.join(RECORD_FILE), damaged).unwrap();
+            assert!(remove_unused(&root).is_empty(), "{damaged}");
+            assert!(in_use.exists() && old.exists(), "{damaged}");
+            // And a Connect cannot overwrite it with a record that forgets the others.
+            assert!(record_hooks(&root, "cursor-hooks", None).is_err(), "{damaged}");
+            assert_eq!(fs::read_to_string(root.join(RECORD_FILE)).unwrap(), damaged);
+        }
+        // Unreadable: the record is a folder where a file should be.
+        fs::remove_file(root.join(RECORD_FILE)).unwrap();
+        fs::create_dir(root.join(RECORD_FILE)).unwrap();
+        assert!(remove_unused(&root).is_empty());
+        assert!(record_hooks(&root, "cursor-hooks", None).is_err());
+        assert!(in_use.exists() && old.exists());
+        assert!(entries(&root).iter().all(|n| !n.contains(".tmp-")), "{:?}", entries(&root));
+
+        // Once a good record is back, clean-up works again.
+        fs::remove_dir(root.join(RECORD_FILE)).unwrap();
+        record_hooks(&root, "claude-code-hooks", Some(&in_use.join("bin/node"))).unwrap();
+        assert_eq!(remove_unused(&root), vec![old.clone()]);
+    }
+
     /// The one real check: downloads the pinned archive for this computer from
     /// nodejs.org into a temporary folder (never the app's own), verifies and
     /// unpacks it, runs it, then installs the Claude Code hooks with it into a
@@ -1152,7 +1718,7 @@ mod tests {
         let source = current_dist().expect("a supported platform").source();
         eprintln!("downloading {}", source.url);
         let mut last = 0;
-        let exe = tauri::async_runtime::block_on(ensure_at(&root, &source, &http_client().unwrap(), |got, total| {
+        let exe = tauri::async_runtime::block_on(ensure_at(&root, &source, &http_client().unwrap(), &Machine::current(), |got, total| {
             let pct = got * 100 / total.max(1);
             if pct >= last + 25 {
                 last = pct;
