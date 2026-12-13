@@ -136,14 +136,26 @@ const ALLOWED = ${JSON.stringify(EXPLORER_READ_TOOLS)};
 const HELD_PREFIX = /^(Held out of recall|held:)/;
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); if (cls) n.className = cls; return n; };
-let ready = false, busy = false, shared = false, selected = null;
+let ready = false, busy = false, shared = false, selected = null, gotResult = false;
 const bridge = createHostBridge(window, {
   appName: "second-brain-memory-explorer", appVersion: "1.0.0", allowedTools: ALLOWED,
   onNotification(method, params) {
-    if (method === "ui/notifications/tool-result" && !busy) render(params, "Recent memories");
+    if (method === "ui/notifications/tool-result") onHostResult(params);
     else if (method === "ui/notifications/host-context-changed") applyContext(params);
   },
 });
+// The host's own tool result. Without cards (a host or server that sends none),
+// the view fetches the same list itself through the bridge's read-only allowlist.
+function hasCards(result) {
+  const cards = result && result._meta && result._meta.explorer && result._meta.explorer.cards;
+  return Array.isArray(cards) && cards.length > 0;
+}
+function onHostResult(result) {
+  gotResult = true;
+  if (busy) return;
+  if (hasCards(result)) render(result, "Recent memories");
+  else void read("recent");
+}
 function notice(text) { $("notice").textContent = text; }
 function update() {
   document.querySelectorAll("[data-read]").forEach((b) => { b.disabled = !ready || busy; });
@@ -169,9 +181,11 @@ function textOf(result) {
 function cardEl(card) {
   const c = el("article", undefined, card.held ? "card held" : "card");
   const date = typeof card.createdAt === "number" ? new Date(card.createdAt) : null;
-  const when = date && Number.isFinite(date.valueOf()) ? date.toLocaleDateString() : "Unknown date";
   const layer = card.workspace === "company" ? "Company" : card.workspace === "personal" ? "Personal" : "Memory";
-  c.append(el("div", layer + " · " + when + (typeof card.source === "string" ? " · " + card.source : ""), "eyebrow"));
+  const parts = [layer];
+  if (date && Number.isFinite(date.valueOf())) parts.push(date.toLocaleDateString());
+  if (typeof card.source === "string") parts.push(card.source);
+  c.append(el("div", parts.join(" · "), "eyebrow"));
   c.append(el("p", typeof card.preview === "string" ? card.preview : ""));
   if (card.truncated) c.append(el("div", "Preview shortened", "muted"));
   const b = el("button", card.held ? "Held: review it in Second Brain" : "Inspect");
@@ -259,6 +273,8 @@ $("share").addEventListener("click", () => { void share(); });
     applyContext(init && init.hostContext);
     ready = true; update();
     notice("Connected. Results from the chat appear here, or choose a read.");
+    // A host that sends no tool result (or none with cards) still gets the recent list.
+    window.setTimeout(() => { if (!gotResult && !busy) void read("recent"); }, 1500);
   } catch {
     notice("Open this view in a host that supports MCP Apps. The tools work without it.");
   }
