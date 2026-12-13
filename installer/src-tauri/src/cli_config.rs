@@ -119,70 +119,278 @@ pub(crate) fn write_owner_only(path: &Path, contents: &[u8]) -> std::io::Result<
 
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-// ── npm / brain resolution ────────────────────────────────────────────────
+// ── Running commands ──────────────────────────────────────────────────────
 
-/// Runs a short probe/command through the user's login shell so it inherits
-/// their real PATH. Returns the process output, or an IO error if the shell
-/// itself couldn't be launched.
-pub(crate) fn login_shell_output(script: &str) -> std::io::Result<std::process::Output> {
-    login_shell_command(script).output()
+/// Which OS a command line is built for. Building is kept apart from running
+/// so the Windows command lines are unit-tested on every platform.
+// Each variant is constructed only on its own platform's build (and in tests
+// on every platform), so dead-code analysis always sees one side unused.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    Unix,
 }
 
-fn login_shell_command(script: &str) -> Command {
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", script]);
+impl Platform {
+    pub fn current() -> Self {
+        #[cfg(windows)]
+        {
+            Platform::Windows
+        }
+        #[cfg(not(windows))]
+        {
+            Platform::Unix
+        }
+    }
+}
+
+/// One argument of an [`Invocation`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Arg {
+    /// Quoted by the standard library as one argument.
+    Plain(String),
+    /// Put on the Windows command line exactly as written
+    /// (`CommandExt::raw_arg`). `cmd.exe` does not parse the `\"` escapes the
+    /// standard quoting produces, so its script must reach it verbatim. On
+    /// other platforms this is the same as `Plain`.
+    Verbatim(String),
+}
+
+/// A program and its arguments, built without running anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    pub program: String,
+    pub args: Vec<Arg>,
+}
+
+/// Output kept per stream. Anything past it is read and dropped, so a chatty
+/// command can neither fill memory nor stall on a full pipe.
+const OUTPUT_LIMIT: usize = 1 << 20;
+/// How long to keep reading output after the command exits, for a background
+/// process it left behind that still holds the pipes.
+const PIPE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// Between SIGTERM and SIGKILL on a timeout.
+#[cfg(unix)]
+const TERM_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
+/// The cap for commands that have no deadline of their own (an npm install).
+const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+impl Invocation {
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        for arg in &self.args {
+            match arg {
+                Arg::Plain(a) => {
+                    cmd.arg(a);
+                }
+                Arg::Verbatim(a) => {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        cmd.raw_arg(a);
+                    }
+                    #[cfg(not(windows))]
+                    cmd.arg(a);
+                }
+            }
+        }
         cmd
     }
-    #[cfg(not(windows))]
-    {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
-        let mut cmd = Command::new(shell);
-        cmd.args(["-lc", script]);
-        cmd
+
+    /// Runs with stdin closed (a prompt fails instead of waiting for input
+    /// that cannot come) and a deadline. Returns `Ok(None)` when the deadline
+    /// passed; by then the command and everything it started has been stopped.
+    ///
+    /// The command runs in its own process group (unix) so a timeout reaches
+    /// the shell's children too: SIGTERM to the group, then SIGKILL after a
+    /// short grace for anything that ignored it. On Windows the process tree
+    /// is killed. Output is read on separate threads with a size bound, and a
+    /// background process that keeps the pipes open after the command exits
+    /// delays the result by at most a couple of seconds.
+    pub fn run(&self, timeout: std::time::Duration) -> std::io::Result<Option<std::process::Output>> {
+        use std::process::Stdio;
+        use std::time::Instant;
+        let mut cmd = self.command();
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.spawn()?;
+        let stdout = Capture::start(child.stdout.take());
+        let stderr = Capture::start(child.stderr.take());
+
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break None;
+            }
+            std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(20)));
+        };
+        let Some(status) = status else {
+            kill_tree(&mut child);
+            return Ok(None);
+        };
+        let until = Instant::now() + PIPE_GRACE;
+        Ok(Some(std::process::Output {
+            status,
+            stdout: stdout.finish(until),
+            stderr: stderr.finish(until),
+        }))
     }
+}
+
+/// One output stream, read to EOF on its own thread.
+struct Capture {
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl Capture {
+    fn start<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> Capture {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (tx, done) = std::sync::mpsc::channel();
+        let shared = buf.clone();
+        std::thread::spawn(move || {
+            if let Some(mut pipe) = pipe {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let mut buf = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            let room = OUTPUT_LIMIT.saturating_sub(buf.len());
+                            buf.extend_from_slice(&chunk[..n.min(room)]);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+            let _ = tx.send(());
+        });
+        Capture { buf, done }
+    }
+
+    /// Everything read so far, once the stream ends or `until` passes. The
+    /// reader thread is left to finish on its own if something still holds
+    /// the pipe.
+    fn finish(self, until: std::time::Instant) -> Vec<u8> {
+        let wait = until.saturating_duration_since(std::time::Instant::now());
+        let _ = self.done.recv_timeout(wait);
+        let mut buf = self.buf.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *buf)
+    }
+}
+
+#[cfg(unix)]
+fn kill_tree(child: &mut std::process::Child) {
+    // `process_group(0)` made the child the leader of a group whose id is its pid.
+    let group = -(child.id() as libc::pid_t);
+    // SAFETY: kill(2) with a negative pid signals that process group; no
+    // memory is involved.
+    unsafe { libc::kill(group, libc::SIGTERM) };
+    let until = std::time::Instant::now() + TERM_GRACE;
+    let mut leader_gone = false;
+    while std::time::Instant::now() < until {
+        if !leader_gone {
+            leader_gone = matches!(child.try_wait(), Ok(Some(_)));
+        }
+        // Once the leader is reaped, signal 0 tells whether anyone is left.
+        // While it is not, its pid stays reserved, so the group id cannot be
+        // reused under us.
+        if leader_gone && unsafe { libc::kill(group, 0) } != 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    unsafe { libc::kill(group, libc::SIGKILL) };
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn kill_tree(child: &mut std::process::Child) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Runs `script` through the user's login shell so it inherits their real PATH
+/// (GUI apps on macOS start with a bare one that hides npm, Homebrew, nvm and
+/// Volta). On Windows, through `cmd.exe`. `shell` is `$SHELL`.
+pub fn login_shell_for(platform: Platform, script: &str, shell: Option<String>) -> Invocation {
+    match platform {
+        // `/S /C "<script>"`: cmd drops exactly the outer quote pair and runs
+        // the rest as typed, inner quotes included. `/D` skips AutoRun.
+        Platform::Windows => Invocation {
+            program: "cmd.exe".into(),
+            args: vec![
+                Arg::Plain("/D".into()),
+                Arg::Plain("/S".into()),
+                Arg::Plain("/C".into()),
+                Arg::Verbatim(format!("\"{script}\"")),
+            ],
+        },
+        Platform::Unix => Invocation {
+            program: shell
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/bin/bash".to_string()),
+            args: vec![Arg::Plain("-lc".into()), Arg::Plain(script.into())],
+        },
+    }
+}
+
+pub(crate) fn login_shell(script: &str) -> Invocation {
+    login_shell_for(Platform::current(), script, std::env::var("SHELL").ok())
+}
+
+/// Runs a short probe/command through the user's login shell. Returns the
+/// process output, or an IO error if the shell couldn't be launched or the
+/// command was still running after [`DEFAULT_TIMEOUT`].
+pub(crate) fn login_shell_output(script: &str) -> std::io::Result<std::process::Output> {
+    login_shell(script).run(DEFAULT_TIMEOUT)?.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::TimedOut, "the command took too long and was stopped")
+    })
 }
 
 /// [`login_shell_output`] with a deadline. Returns `Ok(None)` when the command
-/// was still running at `timeout` and has been stopped. Stdin is closed, so a
-/// command that would prompt fails instead of waiting for input that cannot come.
+/// was still running at `timeout` and has been stopped.
 pub(crate) fn login_shell_output_timeout(
     script: &str,
     timeout: std::time::Duration,
 ) -> std::io::Result<Option<std::process::Output>> {
-    use std::process::Stdio;
-    let child = login_shell_command(script)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    match rx.recv_timeout(timeout) {
-        Ok(result) => result.map(Some),
-        Err(_) => {
-            #[cfg(windows)]
-            let _ = Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .output();
-            #[cfg(not(windows))]
-            let _ = Command::new("kill").arg(pid.to_string()).output();
-            Ok(None)
-        }
-    }
+    login_shell(script).run(timeout)
 }
+
+// ── npm / brain resolution ────────────────────────────────────────────────
 
 pub(crate) fn resolves(command: &str) -> bool {
     #[cfg(windows)]
     let probe = format!("where {command}");
     #[cfg(not(windows))]
     let probe = format!("command -v {command}");
-    login_shell_output(&probe)
-        .map(|o| o.status.success())
+    login_shell_output_timeout(&probe, std::time::Duration::from_secs(30))
+        .map(|o| o.is_some_and(|o| o.status.success()))
         .unwrap_or(false)
 }
 
@@ -201,18 +409,18 @@ pub fn node_available() -> bool {
     resolves("node")
 }
 
-/// Quotes one argument for the login shell the app runs commands through: a
-/// POSIX single-quoted string, or a double-quoted one for `cmd` on Windows.
-/// Only used for paths and URLs the app itself produced, never for secrets.
+/// Quotes one argument for the shell [`login_shell_for`] uses on `platform`:
+/// a POSIX single-quoted string, or a double-quoted one for `cmd`. Only used
+/// for paths and URLs the app itself produced, never for secrets.
+pub(crate) fn shell_quote_for(platform: Platform, arg: &str) -> String {
+    match platform {
+        Platform::Windows => format!("\"{}\"", arg.replace('"', "")),
+        Platform::Unix => format!("'{}'", arg.replace('\'', r"'\''")),
+    }
+}
+
 pub(crate) fn shell_quote(arg: &str) -> String {
-    #[cfg(windows)]
-    {
-        format!("\"{}\"", arg.replace('"', ""))
-    }
-    #[cfg(not(windows))]
-    {
-        format!("'{}'", arg.replace('\'', r"'\''"))
-    }
+    shell_quote_for(Platform::current(), arg)
 }
 
 /// Installs the CLI globally via npm. Returns npm's stdout on success, or an
@@ -365,6 +573,135 @@ mod tests {
         let slow = login_shell_output_timeout("exec sleep 30", std::time::Duration::from_millis(500)).unwrap();
         assert!(slow.is_none());
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    fn sh(script: &str) -> Invocation {
+        Invocation {
+            program: "/bin/sh".into(),
+            args: vec![Arg::Plain("-c".into()), Arg::Plain(script.into())],
+        }
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(unix)]
+    fn wait_for_file(path: &Path) -> String {
+        for _ in 0..200 {
+            if let Ok(text) = fs::read_to_string(path) {
+                if text.ends_with('\n') {
+                    return text.trim().to_string();
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{path:?} never appeared");
+    }
+
+    /// The child and its grandchild both ignore SIGTERM; only the process-group
+    /// SIGKILL that follows can stop them.
+    #[cfg(unix)]
+    #[test]
+    fn timeout_kills_the_whole_group_even_when_sigterm_is_ignored() {
+        let home = temp_home();
+        let pidfile = home.join("grandchild.pid");
+        let script = format!(
+            "trap '' TERM; PF={pf}; export PF; sh -c 'echo $$ > \"$PF\"; exec sleep 60' & wait; wait",
+            pf = shell_quote(&pidfile.display().to_string())
+        );
+        let start = std::time::Instant::now();
+        let out = sh(&script)
+            .run(std::time::Duration::from_millis(800))
+            .unwrap();
+        assert!(out.is_none(), "reported as timed out");
+        assert!(start.elapsed() < std::time::Duration::from_secs(8));
+        let pid = wait_for_file(&pidfile);
+        let gone = (0..300).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            !alive(&pid)
+        });
+        assert!(gone, "grandchild {pid} survived the timeout");
+    }
+
+    /// A background process that keeps stdout open must not hold the caller
+    /// past the command's own exit.
+    #[cfg(unix)]
+    #[test]
+    fn a_lingering_grandchild_holding_the_pipes_does_not_block() {
+        let home = temp_home();
+        let pidfile = home.join("lingering.pid");
+        let script = format!(
+            "sleep 30 & echo $! > {pf}; echo done",
+            pf = shell_quote(&pidfile.display().to_string())
+        );
+        let start = std::time::Instant::now();
+        let out = sh(&script)
+            .run(std::time::Duration::from_secs(20))
+            .unwrap()
+            .expect("the command itself finished");
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("done"));
+        let pid = wait_for_file(&pidfile);
+        let _ = std::process::Command::new("kill").arg(&pid).status();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn captured_output_is_bounded() {
+        let out = sh("head -c 3000000 /dev/zero; echo err >&2")
+            .run(std::time::Duration::from_secs(20))
+            .unwrap()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), OUTPUT_LIMIT);
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "err");
+    }
+
+    #[test]
+    fn windows_login_shell_passes_the_script_to_cmd_verbatim() {
+        let script = "codex mcp add second-brain --url \"https://x.workers.dev/mcp\"";
+        let inv = login_shell_for(Platform::Windows, script, None);
+        assert_eq!(inv.program, "cmd.exe");
+        assert_eq!(
+            inv.args,
+            vec![
+                Arg::Plain("/D".into()),
+                Arg::Plain("/S".into()),
+                Arg::Plain("/C".into()),
+                // /S strips exactly the outer pair; the inner quotes reach cmd
+                // as typed instead of as \" escapes it does not understand.
+                Arg::Verbatim(format!("\"{script}\"")),
+            ]
+        );
+    }
+
+    #[test]
+    fn unix_login_shell_uses_the_users_shell() {
+        let inv = login_shell_for(Platform::Unix, "echo hi", Some("/bin/zsh".into()));
+        assert_eq!(inv.program, "/bin/zsh");
+        assert_eq!(
+            inv.args,
+            vec![Arg::Plain("-lc".into()), Arg::Plain("echo hi".into())]
+        );
+        let fallback = login_shell_for(Platform::Unix, "echo hi", None);
+        assert_eq!(fallback.program, "/bin/bash");
+    }
+
+    #[test]
+    fn quoting_follows_the_target_platform() {
+        assert_eq!(shell_quote_for(Platform::Unix, "it's"), r"'it'\''s'");
+        assert_eq!(
+            shell_quote_for(Platform::Windows, "C:\\A \"B\"\\x"),
+            "\"C:\\A B\\x\""
+        );
     }
 
     #[cfg(not(windows))]
