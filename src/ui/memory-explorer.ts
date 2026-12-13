@@ -47,9 +47,11 @@ const __name = (f) => f;
 const createHostBridge = ${String(createHostBridge)};
 const ALLOWED = ${JSON.stringify(EXPLORER_READ_TOOLS)};
 const HELD_PREFIX = /^(Held out of recall|held:)/;
+const HELD_NOTICE = "Held out of recall. Content hidden from AI tools until released.";
+const MAX_ROWS = 10, MAX_PREVIEW = 600;
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); if (cls) n.className = cls; return n; };
-let ready = false, busy = false, shared = false, selected = null, gotResult = false;
+let ready = false, busy = false, shared = false, selected = null, started = false;
 const bridge = createHostBridge(window, {
   appName: "second-brain-memory-explorer", appVersion: "1.0.0", allowedTools: ALLOWED,
   onNotification(method, params) {
@@ -57,17 +59,14 @@ const bridge = createHostBridge(window, {
     else if (method === "ui/notifications/host-context-changed") applyContext(params);
   },
 });
-// The host's own tool result. Without cards (a host or server that sends none),
-// the view fetches the same list itself through the bridge's read-only allowlist.
-function hasCards(result) {
-  const cards = result && result._meta && result._meta.explorer && result._meta.explorer.cards;
-  return Array.isArray(cards) && cards.length > 0;
-}
-function onHostResult(result) {
-  gotResult = true;
-  if (busy) return;
-  if (hasCards(result)) render(result, "Recent memories");
-  else void read("recent");
+// The host's own tool result is only a signal that the view is open: the data
+// always comes from a read through the bridge's read-only allowlist. The first
+// of "host result" and "connected" starts that one read; the other is ignored.
+function onHostResult() { loadOnce(); }
+function loadOnce() {
+  if (started || !ready) return;
+  started = true;
+  void read("recent");
 }
 function notice(text) { $("notice").textContent = text; }
 function update() {
@@ -91,34 +90,57 @@ function textOf(result) {
   const content = result && Array.isArray(result.content) ? result.content : [];
   return content.filter((c) => c && c.type === "text").map((c) => String(c.text)).join("\n");
 }
-function cardEl(card) {
-  const c = el("article", undefined, card.held ? "card held" : "card");
-  const date = typeof card.createdAt === "number" ? new Date(card.createdAt) : null;
-  const layer = card.workspace === "company" ? "Company" : card.workspace === "personal" ? "Personal" : "Memory";
-  const parts = [layer];
-  if (date && Number.isFinite(date.valueOf())) parts.push(date.toLocaleDateString());
-  if (typeof card.source === "string") parts.push(card.source);
-  c.append(el("div", parts.join(" · "), "eyebrow"));
-  c.append(el("p", typeof card.preview === "string" ? card.preview : ""));
-  if (card.truncated) c.append(el("div", "Preview shortened", "muted"));
-  const b = el("button", card.held ? "Held: review it in Second Brain" : "Inspect");
-  b.disabled = Boolean(card.held);
-  b.addEventListener("click", () => select(card));
+// Rows come from the text the tools already return, never from extra data. A
+// list_recent row is "N. [header]\nID: <id>\n<snippet>"; a held one is a single
+// line, "N. [held: reason] ID: <id>, content hidden...", and its text is never
+// shown here. A recall row at an as-of date whose text was held says so in its
+// header. Numbering must run 1, 2, 3 ..., so a memory that quotes a row cannot add one.
+function parseRows(raw) {
+  const text = String(raw || "")
+    .replace(/\n\nreceipt: \S+\s*$/, "")
+    .replace(/\n\n\d+ more (?:entr(?:y|ies)|match(?:es)?) omitted to bound[\s\S]*$/, "");
+  const chunks = [];
+  for (const line of text.split("\n")) {
+    if (line.startsWith((chunks.length + 1) + ". [")) chunks.push([line]);
+    else if (chunks.length) chunks[chunks.length - 1].push(line);
+  }
+  const rows = [];
+  for (const lines of chunks.slice(0, MAX_ROWS)) {
+    const head = lines[0];
+    const heldLine = /^\d+\. \[held: [^\]]*\] ID: ([\w-]{1,80}),/.exec(head);
+    const idLine = heldLine ? null : /^ID: ([\w-]{1,80})$/.exec(lines[1] || "");
+    const id = heldLine ? heldLine[1] : idLine ? idLine[1] : null;
+    if (!id) continue;
+    const held = Boolean(heldLine) || head.includes("the text at that date was held and is not shown");
+    const eyebrow = held ? "Held" : ((/^\d+\. \[([^\]]*)\]/.exec(head) || [])[1] || "Memory");
+    const body = held ? HELD_NOTICE : lines.slice(2).join("\n").trim();
+    rows.push({ id, held, eyebrow, preview: body.slice(0, MAX_PREVIEW), truncated: !held && body.length > MAX_PREVIEW });
+  }
+  return rows;
+}
+function rowEl(row) {
+  const c = el("article", undefined, row.held ? "card held" : "card");
+  c.append(el("div", row.eyebrow, "eyebrow"));
+  c.append(el("p", row.preview));
+  if (row.truncated) c.append(el("div", "Preview shortened", "muted"));
+  const b = el("button", row.held ? "Held: review it in Second Brain" : "Inspect");
+  b.disabled = row.held;
+  b.addEventListener("click", () => select(row));
   c.append(b);
   return c;
 }
 function render(result, heading) {
   const text = textOf(result);
-  const cards = result && result._meta && result._meta.explorer && result._meta.explorer.cards;
+  const rows = parseRows(text);
   $("heading").textContent = heading;
   $("source").textContent = text || "No text returned.";
   const list = $("cards");
   list.replaceChildren();
-  if (Array.isArray(cards) && cards.length) for (const card of cards.slice(0, 10)) list.append(cardEl(card));
+  if (rows.length) for (const row of rows) list.append(rowEl(row));
   else list.append(el("pre", text || "Nothing to show."));
 }
-function select(card) {
-  selected = { id: String(card.id), text: String(card.preview || ""), held: Boolean(card.held), full: false };
+function select(row) {
+  selected = { id: row.id, text: row.preview, held: row.held, full: false };
   $("selection").textContent = selected.text;
   update();
 }
@@ -185,9 +207,8 @@ $("share").addEventListener("click", () => { void share(); });
     const init = await bridge.initialize();
     applyContext(init && init.hostContext);
     ready = true; update();
-    notice("Connected. Results from the chat appear here, or choose a read.");
-    // A host that sends no tool result (or none with cards) still gets the recent list.
-    window.setTimeout(() => { if (!gotResult && !busy) void read("recent"); }, 1500);
+    notice("Connected.");
+    loadOnce();
   } catch {
     notice("Open this view in a host that supports MCP Apps. The tools work without it.");
   }
