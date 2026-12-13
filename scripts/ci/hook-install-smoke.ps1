@@ -195,9 +195,10 @@ try {
   # With a credential for a port nothing listens on, the hook must fail without
   # blocking (any exit code but 2) and promptly.
   Write-Host "== SessionStart command, credentials for an unreachable worker (Git Bash, plain node)"
+  $r = Install-Hooks @("-WorkerUrl", "http://127.0.0.1:9", "-Token", "ci-dummy-token-not-a-secret")
+  Check ($r.Code -eq 0) "install (unreachable worker) exits 0 (got $($r.Code))"
   $env:SECOND_BRAIN_URL = "http://127.0.0.1:9"
   $env:SECOND_BRAIN_TOKEN = "ci-dummy-token-not-a-secret"
-  $r = Install-Hooks
   $cmd = (Read-Settings).hooks.SessionStart[0].hooks[0].command
   $clock = [System.Diagnostics.Stopwatch]::StartNew()
   $run = Invoke-Native $gitBash @("-c", $cmd) $payload
@@ -216,7 +217,7 @@ $lines | ForEach-Object { Write-Host $_ }
 if ($env:GITHUB_STEP_SUMMARY) { $lines | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 }
 
 foreach ($x in $report) { Check $x.Ok "SessionStart command works in $($x.Shell) ($($x.Form))" }
-Check (($report | Where-Object { $_.Shell -eq "Git Bash" }).Count -ge 1) "the Git Bash default was exercised"
+Check (@($report | Where-Object { $_.Shell -eq "Git Bash" }).Count -ge 1) "the Git Bash default was exercised"
 
 if ($failures.Count -gt 0) {
   Write-Host ""
