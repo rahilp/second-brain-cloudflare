@@ -71,9 +71,10 @@ export function explorerCards(items: readonly ExplorerCardInput[]): ExplorerCard
       preview,
       truncated: !item.held && (item.truncated || text.length > preview.length),
       held: item.held,
-      source: typeof item.source === "string" ? item.source.slice(0, 80) : null,
+      // The text output names no source or date for a held row, so neither does its card.
+      source: !item.held && typeof item.source === "string" ? item.source.slice(0, 80) : null,
       workspace: item.workspace === "company" ? "company" : item.workspace === "personal" ? "personal" : "unknown",
-      createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : null,
+      createdAt: !item.held && typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : null,
     });
   }
   return cards;

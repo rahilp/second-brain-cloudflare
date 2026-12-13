@@ -29,7 +29,7 @@ import { VOLATILITY_VALUES, withVolatility, type Volatility } from "../memory/vo
 import { WHEN_KIND_VALUES, parseExplicitWhen } from "../when/input";
 import { recallEntries } from "../recall/search";
 import { maybeMarkFollowed, maybeMarkFollowedMany } from "../recall/log";
-import { renderRecallText, memoryHeader, validityBracket, standingSection } from "../recall/render";
+import { renderRecall, memoryHeader, validityBracket, standingSection } from "../recall/render";
 import { parseSupersededBy, validitySummary } from "../recall/validity-view";
 import { RECALL_OUTPUT_BUDGET, SNIPPET_MAX_CHARS, snippetOf, truncationNote } from "../recall/snippet";
 import { buildPromptCapsule } from "../prompt-capsule/build";
@@ -1263,9 +1263,11 @@ export function buildMcpServer(
         return { content: [{ type: "text", text: notice + standingText + `Nothing found matching that query.\n\nreceipt: ${receipt}` }] };
       }
 
+      const { text: recallText, rendered } = renderRecall(matches, insight, { queryTokens, config: cfg, compoundStale, asOf: asOfHeader, standing, receipt });
       return {
-        content: [{ type: "text", text: notice + renderRecallText(matches, insight, { queryTokens, config: cfg, compoundStale, asOf: asOfHeader, standing, receipt }) }],
-        _meta: explorerResultMeta(recallCards(matches, { queryTokens, maxChars: cfg.SNIPPET_MAX_CHARS })),
+        content: [{ type: "text", text: notice + recallText }],
+        // Cards come from the matches the text kept, so a card never shows a row the text cut.
+        _meta: explorerResultMeta(recallCards(rendered, { queryTokens, maxChars: cfg.SNIPPET_MAX_CHARS })),
       };
     }
   );
