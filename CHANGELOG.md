@@ -7,6 +7,9 @@ All notable changes to Second Brain are documented here. Version numbers match `
 **New**
 
 - Devin CLI and Devin Desktop support: session hooks recall project context when a local session starts and save the conversation when it ends, installed with a non-destructive merge into Devin's user config that preserves existing hooks. The desktop app can also connect Devin's MCP configuration alongside Claude Code and Cursor. Cloud sessions are not captured (Devin does not fire `SessionEnd` there); they can still use the MCP `recall` tool. See [`integrations/devin-hooks/`](integrations/devin-hooks/).
+- Memory Explorer: a read-only panel that opens in the chat when an AI tool calls `list_recent`, in apps that support MCP Apps (Claude on the web and desktop, ChatGPT). Browse and search recent memories, filter by personal or company layer and by project, open one memory in full, and press "Use selected context in chat" to add it to the context of your next message. Nothing is sent and no memory changes. The panel can call only `list_recent`, `recall`, `get` and `list_projects`. Cursor, Codex, OpenCode, Devin and other clients that don't render MCP Apps get the same text replies as before.
+- Previews in the panel come from the same text the tools already show. A memory held out of recall shows only a notice, never its text, and the panel won't open it in full or add it to the chat.
+- Ported from the Memory Explorer in [yusoofsh/secbrain](https://github.com/yusoofsh/secbrain) by @yusoofsh. Thank you. Both projects are MIT licensed.
 
 ## [4.1.1] - 2026-12-12
 
