@@ -51,9 +51,15 @@ function quoteCommandPath(file) {
   return `'${normalized.replace(/'/g, "'\\''")}'`;
 }
 
+// SECOND_BRAIN_NODE names an absolute node binary for a computer where node is
+// not on PATH (the desktop app's private runtime). Unset = a bare `node`.
+function nodeCommand(env = process.env) {
+  return env.SECOND_BRAIN_NODE ? quoteCommandPath(env.SECOND_BRAIN_NODE) : 'node';
+}
+
 function hookCommand(hooksDir, script) {
   const dir = normalizePathForCommand(hooksDir).replace(/\/+$/, '');
-  return `node ${quoteCommandPath(`${dir}/${script}`)}`;
+  return `${nodeCommand()} ${quoteCommandPath(`${dir}/${script}`)}`;
 }
 
 function managedEntries(hooksDir) {
@@ -208,6 +214,7 @@ module.exports = {
   SCRIPT_TIMEOUTS,
   resolveUserConfigFile,
   hookCommand,
+  nodeCommand,
   isOurCommand,
   removeOurHooks,
   mergeConfig,

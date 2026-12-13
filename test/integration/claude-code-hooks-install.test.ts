@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { cleanTemp } from "../helpers/tmp";
+import { privateNode, PATH_WITHOUT_TEST_NODE } from "../helpers/private-node";
 
 afterEach(cleanTemp);
 
@@ -28,6 +29,19 @@ describe.skipIf(!hasBash)("integrations/claude-code-hooks/install.sh", () => {
       stdio: ["ignore", "pipe", "pipe"], encoding: "utf8",
     });
   const read = () => JSON.parse(readFileSync(settings, "utf8"));
+
+  it("with SECOND_BRAIN_NODE, runs and registers that node, so it works with no node on PATH", () => {
+    const node = privateNode(home);
+    const r = run(["https://w.example", "tok"], { SECOND_BRAIN_NODE: node, PATH: PATH_WITHOUT_TEST_NODE });
+    expect(r.status, r.stderr).toBe(0);
+    const s = read();
+    expect(s.hooks.SessionStart[0].hooks[0].command).toBe(`"${node}" "${HOOKS}/session-start.js"`);
+    expect(s.hooks.SessionEnd[0].hooks[0].command).toBe(`"${node}" "${HOOKS}/session-end.js"`);
+    // Re-running without it goes back to a bare node and keeps one entry each.
+    expect(run(["https://w.example", "tok"]).status).toBe(0);
+    expect(read().hooks.SessionStart).toHaveLength(1);
+    expect(read().hooks.SessionStart[0].hooks[0].command).toBe(`node "${HOOKS}/session-start.js"`);
+  });
 
   it("writes both hooks with the timeout and matcher the CLI needs, and no token anywhere in settings.json", () => {
     const r = run(["https://w.example/", "tok"]);

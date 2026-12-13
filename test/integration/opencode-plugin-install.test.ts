@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { cleanTemp } from "../helpers/tmp";
+import { privateNode, PATH_WITHOUT_TEST_NODE } from "../helpers/private-node";
 
 afterEach(cleanTemp);
 
@@ -48,6 +49,38 @@ describe.skipIf(!hasBash)("integrations/opencode-plugin/install.sh", () => {
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
     });
+
+  it("with SECOND_BRAIN_NODE, runs with that node and records it for the plugin's bridge scripts", () => {
+    const node = privateNode(home);
+    const opencodeDir = join(home, ".config", "opencode");
+    mkdirSync(opencodeDir, { recursive: true });
+    writeFileSync(join(opencodeDir, "second-brain.json"), '{ "captureIdleSeconds": 30 }\n');
+    const r = run(["https://w.example", "tok"], { SECOND_BRAIN_NODE: node, PATH: PATH_WITHOUT_TEST_NODE });
+    expect(r.status, r.stderr).toBe(0);
+    expect(lstatSync(target).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(join(opencodeDir, "second-brain.json"), "utf8"))).toEqual({
+      captureIdleSeconds: 30,
+      node,
+    });
+  });
+
+  it("without SECOND_BRAIN_NODE, writes no plugin settings file", () => {
+    expect(run(["https://w.example", "tok"]).status).toBe(0);
+    expect(existsSync(join(home, ".config", "opencode", "second-brain.json"))).toBe(false);
+  });
+
+  it("leaves a second-brain.jsonc untouched and still installs", () => {
+    const node = privateNode(home);
+    const opencodeDir = join(home, ".config", "opencode");
+    mkdirSync(opencodeDir, { recursive: true });
+    const jsonc = '{\n  // mine\n  "recall": false,\n}\n';
+    writeFileSync(join(opencodeDir, "second-brain.jsonc"), jsonc);
+    const r = run(["https://w.example", "tok"], { SECOND_BRAIN_NODE: node });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(opencodeDir, "second-brain.jsonc"), "utf8")).toBe(jsonc);
+    expect(r.stderr).toContain("second-brain.jsonc");
+    expect(existsSync(join(opencodeDir, "second-brain.json"))).toBe(false);
+  });
 
   it("links the plugin into OpenCode's automatic plugin directory", () => {
     const r = run(["https://w.example/", "tok"]);

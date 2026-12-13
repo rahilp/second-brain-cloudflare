@@ -29,6 +29,10 @@ HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOKS_FILE="${CURSOR_HOOKS_FILE:-$HOME/.cursor/hooks.json}"
 CONFIG_DIR="$HOME/.config/second-brain"
 CONFIG_FILE="$CONFIG_DIR/config.json"
+# SECOND_BRAIN_NODE: absolute path to a node binary, for a computer where node
+# is not on PATH (the desktop app's private runtime). It runs this installer's
+# own steps and is written into the registered hook command. Unset = `node`.
+NODE_BIN="${SECOND_BRAIN_NODE:-node}"
 
 MODE="install"
 case "${1:-}" in
@@ -37,13 +41,13 @@ case "${1:-}" in
   -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
 esac
 
-if ! command -v node >/dev/null 2>&1; then
+if ! command -v "$NODE_BIN" >/dev/null 2>&1; then
   echo "Error: Node.js is required to run the hook scripts." >&2
   exit 1
 fi
 
 if [[ "$MODE" == "check" ]]; then
-  exec node "$HOOKS_DIR/check.js"
+  exec "$NODE_BIN" "$HOOKS_DIR/check.js"
 fi
 
 if [[ "$MODE" == "install" ]]; then
@@ -66,7 +70,7 @@ if [[ "$MODE" == "install" ]]; then
       exit 1
     fi
     mkdir -p "$CONFIG_DIR"
-    WORKER_URL="$WORKER_URL" TOKEN="$TOKEN" CONFIG_FILE="$CONFIG_FILE" node - <<'NODEEOF'
+    WORKER_URL="$WORKER_URL" TOKEN="$TOKEN" CONFIG_FILE="$CONFIG_FILE" "$NODE_BIN" - <<'NODEEOF'
 const fs = require('fs');
 const { WORKER_URL, TOKEN, CONFIG_FILE } = process.env;
 let existing = {};
@@ -83,7 +87,7 @@ fi
 
 mkdir -p "$(dirname "$HOOKS_FILE")"
 
-HOOKS_FILE="$HOOKS_FILE" HOOKS_DIR="$HOOKS_DIR" MODE="$MODE" node - <<'NODEEOF'
+HOOKS_FILE="$HOOKS_FILE" HOOKS_DIR="$HOOKS_DIR" MODE="$MODE" "$NODE_BIN" - <<'NODEEOF'
 const fs = require('fs');
 const { HOOKS_FILE, HOOKS_DIR, MODE } = process.env;
 
@@ -115,10 +119,11 @@ for (const ev of EVENTS) {
 
 if (MODE !== 'uninstall') {
   const q = (p) => `"${p.replace(/"/g, '\\"')}"`;
+  const nodeCmd = process.env.SECOND_BRAIN_NODE ? q(process.env.SECOND_BRAIN_NODE) : 'node';
   config.version = config.version || 1;
-  config.hooks.sessionStart.push({ command: `node ${q(`${HOOKS_DIR}/session-start.js`)}` });
-  config.hooks.sessionEnd.push({ command: `node ${q(`${HOOKS_DIR}/session-end.js`)} --event=sessionEnd` });
-  config.hooks.stop.push({ command: `node ${q(`${HOOKS_DIR}/session-end.js`)} --event=stop` });
+  config.hooks.sessionStart.push({ command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-start.js`)}` });
+  config.hooks.sessionEnd.push({ command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-end.js`)} --event=sessionEnd` });
+  config.hooks.stop.push({ command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-end.js`)} --event=stop` });
 }
 for (const ev of EVENTS) if (!config.hooks[ev].length) delete config.hooks[ev];
 if (!Object.keys(config.hooks).length) delete config.hooks;

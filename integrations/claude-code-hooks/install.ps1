@@ -58,9 +58,13 @@ $HomeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 $SettingsFile = if ($env:CLAUDE_SETTINGS_FILE) { $env:CLAUDE_SETTINGS_FILE } else { Join-Path $HomeDir ".claude/settings.json" }
 $ConfigDir = Join-Path $HomeDir ".config/second-brain"
 $ConfigFile = Join-Path $ConfigDir "config.json"
+# SECOND_BRAIN_NODE: absolute path to node.exe, for a computer where node is
+# not on PATH (the desktop app's private runtime). It runs this installer's own
+# steps and is written into the registered hook command. Unset = `node`.
+$Node = if ($env:SECOND_BRAIN_NODE) { $env:SECOND_BRAIN_NODE } else { "node" }
 $Mode = if ($Uninstall) { "uninstall" } else { "install" }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command $Node -ErrorAction SilentlyContinue)) {
   Stop-WithError "Error: Node.js is required to run the hook scripts."
 }
 
@@ -69,7 +73,7 @@ if ($Check) {
   # a terminating error, so PowerShell 7.4 must not throw on it.
   $PSNativeCommandUseErrorActionPreference = $false
   $ErrorActionPreference = "Continue"
-  & node (Join-Path $HooksDir "check.js")
+  & $Node (Join-Path $HooksDir "check.js")
   exit $LASTEXITCODE
 }
 
@@ -86,7 +90,7 @@ function Invoke-NodeScript {
     # Both assignments are function-local.
     $PSNativeCommandUseErrorActionPreference = $false
     $ErrorActionPreference = "Continue"
-    & node $tmp 2>&1 | Out-Host
+    & $Node $tmp 2>&1 | Out-Host
     return $LASTEXITCODE
   } finally {
     Remove-Item -Force -ErrorAction SilentlyContinue $tmp
@@ -138,14 +142,15 @@ delete settings['second-brain-hooks']; // the old idempotency marker
 
 if (MODE !== 'uninstall') {
   const q = (p) => `"${p.replace(/"/g, '\\"')}"`;
+  const nodeCmd = process.env.SECOND_BRAIN_NODE ? q(process.env.SECOND_BRAIN_NODE.replace(/\\/g, '/')) : 'node';
   settings.hooks.SessionStart.push({
     matcher: 'startup|clear|compact',
-    hooks: [{ type: 'command', command: `node ${q(`${HOOKS_DIR}/session-start.js`)}` }],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-start.js`)}` }],
   });
   settings.hooks.SessionEnd.push({
     // SessionEnd hooks share a 1.5 s budget unless an entry asks for more; the
     // capture waits on an embedding and often a model call before the reply.
-    hooks: [{ type: 'command', command: `node ${q(`${HOOKS_DIR}/session-end.js`)}`, timeout: 30 }],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-end.js`)}`, timeout: 30 }],
   });
 }
 for (const ev of ['SessionStart', 'SessionEnd']) if (!settings.hooks[ev].length) delete settings.hooks[ev];
