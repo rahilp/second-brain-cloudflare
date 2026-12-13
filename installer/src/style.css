@@ -2495,3 +2495,33 @@ body.has-steprail:has(.screen) .value-stats {
     padding: 6px var(--s-3);
   }
 }
+
+/* "Save my sessions automatically" sits above the tool rows it applies to. */
+.opt-in {
+  padding: var(--s-3) var(--s-1);
+  border-bottom: 0.5px solid var(--border);
+}
+
+.opt-in-label {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-weight: 600;
+  font-size: var(--fs-label);
+  cursor: pointer;
+}
+
+.opt-in-label input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent-btn);
+}
+
+.opt-in > .row-sub {
+  margin-left: calc(16px + var(--s-2));
+}
+
+.row-sub.row-note {
+  color: var(--accent-press);
+}

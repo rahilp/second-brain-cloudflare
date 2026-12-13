@@ -460,6 +460,14 @@ export type Messages = {
     claudeCode: string;
     cursor: string;
     devin: string;
+    codex: string;
+    opencode: string;
+    saveSessions: string;
+    saveSessionsHint: string;
+    saveSessionsNoNode: string;
+    doneWithHooks: string;
+    hooksNeedNode: string;
+    hooksFailed: string;
     cliTitle: string;
     chatgpt: string;
     claudeWeb: string;

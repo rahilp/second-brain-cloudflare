@@ -16,6 +16,27 @@ export interface ToolStatus {
   claudeCode: boolean;
   cursor: boolean;
   devin: boolean;
+  codex: boolean;
+  opencode: boolean;
+  /** `node` resolves on this computer; the session hooks need it. */
+  nodeAvailable: boolean;
+}
+
+/** What `connect_tool` did with the session hooks once MCP was connected. */
+export type HooksOutcome = "notRequested" | "installed" | "nodeMissing" | "failed";
+
+/** Sentence shown under a tool row after a successful Connect. */
+export function connectedMessage(hooks: HooksOutcome): string {
+  switch (hooks) {
+    case "installed":
+      return t("tools.doneWithHooks");
+    case "nodeMissing":
+      return t("tools.hooksNeedNode");
+    case "failed":
+      return t("tools.hooksFailed");
+    default:
+      return t("tools.doneRestart");
+  }
 }
 
 export interface CliStatus {
@@ -179,6 +200,20 @@ export function emailButton(details: ConnectionDetails): HTMLButtonElement {
 export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLElement {
   const container = h("div", { class: "card" });
 
+  // Opt-in, unchecked by default: session capture sends conversation text to
+  // the brain, so nobody gets it without choosing it.
+  const saveSessions = h("input", { type: "checkbox", id: "save-sessions" });
+  const optIn = h("div", { class: "opt-in" }, [
+    h("label", { class: "opt-in-label", for: "save-sessions" }, [
+      saveSessions,
+      h("span", {}, [t("tools.saveSessions")]),
+    ]),
+    h("div", { class: "row-sub" }, [t("tools.saveSessionsHint")]),
+  ]);
+  if (!tools.nodeAvailable) {
+    optIn.append(h("div", { class: "row-sub row-note" }, [t("tools.saveSessionsNoNode")]));
+  }
+
   const localTool = (title: string, id: string, installed: boolean) => {
     const sub = h("div", { class: "row-sub" }, [
       installed ? t("tools.autoSetup") : t("tools.notOnComputer"),
@@ -194,9 +229,17 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
         btn.disabled = true;
         btn.textContent = t("common.connecting");
         try {
-          await invoke("connect_tool", { tool: id });
+          const result = await invoke<{ hooks: HooksOutcome }>("connect_tool", {
+            tool: id,
+            installHooks: saveSessions.checked,
+          });
           btn.textContent = t("common.connected");
-          sub.textContent = t("tools.doneRestart");
+          sub.textContent = connectedMessage(result.hooks);
+          // MCP is connected either way. A hooks warning leaves the button live
+          // so the person can retry after installing Node.js.
+          const warn = result.hooks === "nodeMissing" || result.hooks === "failed";
+          sub.classList.toggle("row-note", warn);
+          btn.disabled = !warn;
         } catch (e) {
           btn.textContent = t("common.connect");
           btn.disabled = false;
@@ -318,9 +361,12 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
   };
 
   container.append(
+    optIn,
     localTool(t("tools.claudeCode"), "claude-code", tools.claudeCode),
     localTool(t("tools.cursor"), "cursor", tools.cursor),
     localTool(t("tools.devin"), "devin", tools.devin),
+    localTool(t("tools.codex"), "codex", tools.codex),
+    localTool(t("tools.opencode"), "opencode", tools.opencode),
     cliRow(),
     webTool(t("tools.chatgpt"), "https://chatgpt.com/#settings/Connectors"),
     webTool(t("tools.claudeWeb"), "https://claude.ai/settings/connectors"),
