@@ -714,7 +714,10 @@ export const en: Messages = {
     saveSessionsNoNode: "This needs Node.js, which isn't installed on this computer. Connect will still add the link.",
     doneWithHooks: "Done. Restart the tool. It will recall your context when a session starts and save the session when it ends.",
     hooksNeedNode: "Connected. Automatic recall and saving need Node.js. Install it from nodejs.org, then click Connect again.",
-    hooksFailed: "Connected, but automatic recall and saving couldn't be set up. Click Connect to try again.",
+    hooksFailed: "Connected, but automatic recall and saving couldn't be set up. Click Connect again to retry.",
+    hooksOtherBrain:
+      "Connected. Automatic saving wasn't turned on: this computer already saves sessions to a different Second Brain, and that setting was left as it is.",
+    connectAgain: "Connect again",
     cliTitle: "Second Brain CLI",
     chatgpt: "ChatGPT",
     claudeWeb: "Claude (web & desktop)",

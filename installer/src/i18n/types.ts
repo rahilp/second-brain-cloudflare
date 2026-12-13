@@ -468,6 +468,8 @@ export type Messages = {
     doneWithHooks: string;
     hooksNeedNode: string;
     hooksFailed: string;
+    hooksOtherBrain: string;
+    connectAgain: string;
     cliTitle: string;
     chatgpt: string;
     claudeWeb: string;

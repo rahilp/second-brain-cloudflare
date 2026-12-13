@@ -23,7 +23,7 @@ export interface ToolStatus {
 }
 
 /** What `connect_tool` did with the session hooks once MCP was connected. */
-export type HooksOutcome = "notRequested" | "installed" | "nodeMissing" | "failed";
+export type HooksOutcome = "notRequested" | "installed" | "nodeMissing" | "failed" | "otherBrain";
 
 /** Sentence shown under a tool row after a successful Connect. */
 export function connectedMessage(hooks: HooksOutcome): string {
@@ -34,6 +34,8 @@ export function connectedMessage(hooks: HooksOutcome): string {
       return t("tools.hooksNeedNode");
     case "failed":
       return t("tools.hooksFailed");
+    case "otherBrain":
+      return t("tools.hooksOtherBrain");
     default:
       return t("tools.doneRestart");
   }
@@ -200,9 +202,9 @@ export function emailButton(details: ConnectionDetails): HTMLButtonElement {
 export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLElement {
   const container = h("div", { class: "card" });
 
-  // Opt-in, unchecked by default: session capture sends conversation text to
-  // the brain, so nobody gets it without choosing it.
-  const saveSessions = h("input", { type: "checkbox", id: "save-sessions" });
+  // Checked by default; the hint beneath says plainly that conversation text
+  // goes to the person's own brain, and unticking it before Connect opts out.
+  const saveSessions = h("input", { type: "checkbox", id: "save-sessions", checked: "" });
   const optIn = h("div", { class: "opt-in" }, [
     h("label", { class: "opt-in-label", for: "save-sessions" }, [
       saveSessions,
@@ -233,13 +235,15 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
             tool: id,
             installHooks: saveSessions.checked,
           });
-          btn.textContent = t("common.connected");
           sub.textContent = connectedMessage(result.hooks);
-          // MCP is connected either way. A hooks warning leaves the button live
-          // so the person can retry after installing Node.js.
-          const warn = result.hooks === "nodeMissing" || result.hooks === "failed";
+          // MCP is connected either way. The button stays live so the person
+          // can tick "Save my sessions automatically" afterwards, or retry
+          // once Node.js is installed, and click again.
+          const warn = result.hooks !== "notRequested" && result.hooks !== "installed";
           sub.classList.toggle("row-note", warn);
-          btn.disabled = !warn;
+          btn.textContent = t("tools.connectAgain");
+          btn.setAttribute("aria-label", `${t("tools.connectAgain")} ${title}`);
+          btn.disabled = false;
         } catch (e) {
           btn.textContent = t("common.connect");
           btn.disabled = false;

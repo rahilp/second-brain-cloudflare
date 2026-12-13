@@ -687,8 +687,11 @@ export const it: Messages = {
       "Quando colleghi un'app qui sotto, all'inizio di ogni sessione recupera dal tuo Second Brain quello che le serve e alla fine salva un breve riepilogo. In questo modo il testo delle tue conversazioni viene inviato al tuo Second Brain.",
     saveSessionsNoNode: "Serve Node.js, che non è installato su questo computer. Collega aggiungerà comunque il link.",
     doneWithHooks: "Fatto. Riavvia lo strumento. Recupererà il tuo contesto all'inizio di ogni sessione e salverà la sessione alla fine.",
-    hooksNeedNode: "Collegato. Il recupero e il salvataggio automatici richiedono Node.js. Installalo da nodejs.org, poi fai clic di nuovo su Collega.",
-    hooksFailed: "Collegato, ma non è stato possibile configurare il recupero e il salvataggio automatici. Fai clic su Collega per riprovare.",
+    hooksNeedNode: "Collegato. Il recupero e il salvataggio automatici richiedono Node.js. Installalo da nodejs.org, poi fai clic su Collega di nuovo.",
+    hooksFailed: "Collegato, ma non è stato possibile configurare il recupero e il salvataggio automatici. Fai clic su Collega di nuovo per riprovare.",
+    hooksOtherBrain:
+      "Collegato. Il salvataggio automatico non è stato attivato: questo computer salva già le sessioni in un altro Second Brain, e quell'impostazione è rimasta com'era.",
+    connectAgain: "Collega di nuovo",
     cliTitle: "Second Brain CLI",
     chatgpt: "ChatGPT",
     claudeWeb: "Claude (web e desktop)",
