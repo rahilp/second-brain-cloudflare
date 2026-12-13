@@ -289,4 +289,50 @@ mod tests {
         assert_eq!(scrub("bad tok-123 here", "tok-123"), "bad [redacted] here");
         assert_eq!(scrub("nothing", ""), "nothing");
     }
+
+    /// End to end on a throwaway HOME: extract, write credentials the way the
+    /// app does, then run every bundled installer with no arguments. Needs
+    /// `node` and `bash` on PATH, so it is opt-in:
+    /// `cargo test hook_install::tests::e2e -- --ignored`.
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore]
+    fn e2e_every_installer_runs_against_a_temp_home() {
+        let root = temp_root();
+        let home = root.parent().unwrap().join("home");
+        fs::create_dir_all(&home).unwrap();
+        extract(&root).unwrap();
+        let token = "e2e-secret-token-value";
+        cli_config::write_config(&home, "https://brain.example.workers.dev", token).unwrap();
+        for tool in [Tool::ClaudeCode, Tool::Cursor, Tool::Codex, Tool::OpenCode, Tool::Devin] {
+            let script = installer_script(&root, folder_for(tool));
+            assert!(!script.contains(token));
+            let out = std::process::Command::new("bash")
+                .args(["-c", &script])
+                .env("HOME", &home)
+                .env_remove("XDG_CONFIG_HOME")
+                .env_remove("CODEX_HOME")
+                .env_remove("OPENCODE_CONFIG_DIR")
+                .env_remove("CLAUDE_SETTINGS_FILE")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            eprintln!("--- {tool:?}\n{stdout}{stderr}");
+            assert!(out.status.success(), "{tool:?} installer failed");
+            assert!(!stdout.contains(token) && !stderr.contains(token));
+        }
+        let claude = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+        assert!(claude.contains(&root.join("claude-code-hooks/session-start.js").display().to_string()));
+        let link = home.join(".config/opencode/plugins/second-brain");
+        assert_eq!(
+            fs::canonicalize(&link).unwrap(),
+            fs::canonicalize(root.join("opencode-plugin")).unwrap()
+        );
+        // A refresh keeps every registered path valid.
+        extract(&root).unwrap();
+        assert!(link.join("index.js").is_file());
+        assert!(root.join("claude-code-hooks/session-start.js").is_file());
+    }
 }
