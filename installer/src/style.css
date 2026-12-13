@@ -903,6 +903,21 @@ li.error .check-icon {
   padding: var(--s-3) var(--s-1);
 }
 
+/* A row that asks a question: the text gets the full width and the answers
+   sit beneath it, instead of squeezing the text beside two buttons. */
+.row--ask {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.row--ask .row-actions {
+  flex-wrap: wrap;
+}
+
+.row-sub-note {
+  margin-top: var(--s-2);
+}
+
 .row + .row {
   border-top: 0.5px solid var(--border);
 }

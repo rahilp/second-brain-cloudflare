@@ -315,6 +315,10 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
       [t("tools.setupCli")],
     );
     actions.append(setupBtn);
+    const row = h("div", { class: "row" }, [
+      h("div", {}, [h("div", { class: "row-title" }, [cliTitle]), sub]),
+      actions,
+    ]);
 
     void (async () => {
       let status: CliStatus;
@@ -362,6 +366,7 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
         setupBtn.disabled = true;
         setupBtn.textContent = t("tools.settingUp");
         actions.replaceChildren(setupBtn);
+        row.classList.remove("row--ask");
         let result: CliConnect;
         try {
           result = await invoke<CliConnect>("connect_cli", { force });
@@ -383,6 +388,7 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
             void runSetup(true);
           });
           keepBtn.addEventListener("click", () => {
+            row.classList.remove("row--ask");
             setupBtn.disabled = false;
             setupBtn.textContent = t("tools.setupCli");
             actions.replaceChildren(setupBtn);
@@ -390,10 +396,10 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
           });
           sub.replaceChildren(
             t("tools.cliOtherBrain", { host: result.host }),
-            h("br"),
-            t("tools.cliOtherBrainHooks"),
+            h("div", { class: "row-sub-note" }, [t("tools.cliOtherBrainHooks")]),
           );
           actions.replaceChildren(switchBtn, keepBtn);
+          row.classList.add("row--ask");
           return;
         }
 
@@ -403,10 +409,7 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
       setupBtn.addEventListener("click", () => void runSetup(false));
     })();
 
-    return h("div", { class: "row" }, [
-      h("div", {}, [h("div", { class: "row-title" }, [cliTitle]), sub]),
-      actions,
-    ]);
+    return row;
   };
 
   const webTool = (title: string, settingsUrl: string) => {
