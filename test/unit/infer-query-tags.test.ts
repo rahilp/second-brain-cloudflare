@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { inferQueryTags, VOCABULARY_SCAN_CHARS } from "../../src/recall/distill";
+import { inferQueryTags, namedVocabularyTags, VOCABULARY_SCAN_CHARS } from "../../src/recall/distill";
 import { extractHashtags } from "../../src/text/hashtags";
 import { makeTestEnv, makeTestDb } from "../helpers/make-env";
 
@@ -127,9 +127,22 @@ describe("inferQueryTags", () => {
       expect((await inferQueryTags("notes on C# and #東京 trips", env)).sort()).toEqual(["c#", "東京"]);
     });
 
-    it("blanks only the fragment, not the rest of the token after it", async () => {
+    it("blanks the whole rest of a URL fragment's run, compound fragments included", async () => {
+      const env = envWith(["team", "plan", "x", "intro", "hello"]);
+      expect(await inferQueryTags("see https://host/#/team/plan", env)).toEqual([]);
+      expect(await inferQueryTags("see https://host/#x/plan", env)).toEqual([]);
+      expect(await inferQueryTags("see https://host/app#!/team?plan=1", env)).toEqual([]);
+      // `,` is a legal fragment character: the run after the `#` is all fragment.
+      expect(await inferQueryTags("see https://a/guide#intro,hello", env)).toEqual([]);
+      // Only that run: the next word is language again.
+      expect(await inferQueryTags("https://host/#/team plan", env)).toEqual(["plan"]);
+    });
+
+    it("leaves a # that does not follow a glued URL-ish character, or has no word after it", async () => {
       expect(await inferQueryTags("[intro](#anchor),hello", envWith(["hello"]))).toEqual(["hello"]);
-      expect(await inferQueryTags("see https://a/guide#intro,hello", envWith(["hello", "intro"]))).toEqual(["hello"]);
+      const env = envWith(["c#", "東京"]);
+      expect(await inferQueryTags("C#.", env)).toEqual(["c#"]);
+      expect(await inferQueryTags("x#東京", env)).toEqual(["東京"]);
     });
 
     it("does not infer a tag from a # glued to a ;", async () => {
@@ -176,6 +189,37 @@ describe("inferQueryTags", () => {
         const expected = known.filter(t => new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lower));
         expect(await inferQueryTags(q, env), q).toEqual(expected);
       }
+    });
+  });
+
+  describe("namedVocabularyTags", () => {
+    const viaRegex = (lower: string, tags: string[]) =>
+      tags.filter(t => new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lower));
+
+    // The single-pass lookup must agree with the per-tag regex it replaced, for every kind of
+    // tag it handles (word, printable-ASCII punctuated, anything else) and every boundary.
+    it("matches exactly what the per-tag boundary regex matches (randomized)", () => {
+      let seed = 0x5eed;
+      const rand = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
+      const alphabet = ["a", "b", "A", "B", "1", "_", "-", ":", "#", ".", "+", " ", "/", "é", "東", "K", "İ", "ſ", "\u212a", "(", "*", "?"];
+      const pick = (len: number) => Array.from({ length: len }, () => alphabet[rand(alphabet.length)]).join("");
+      for (let round = 0; round < 400; round++) {
+        const tags = Array.from({ length: 1 + rand(40) }, () => pick(1 + rand(5))).filter(t => t.trim());
+        for (let q = 0; q < 10; q++) {
+          const lower = pick(rand(40)).toLowerCase();
+          expect(namedVocabularyTags(lower, tags), JSON.stringify({ lower, tags })).toEqual(viaRegex(lower, tags));
+        }
+      }
+    });
+
+    it("folds punctuated ASCII tags into the single pass: 1,024 of them, cold, under 50 ms", () => {
+      const tags = Array.from({ length: 1024 }, (_, i) => `t${i}:x`);
+      const lower = ("t4:x t5:xy " + "lorem t9:x9 ipsum ".repeat(300)).slice(0, VOCABULARY_SCAN_CHARS);
+      const t = performance.now();
+      const got = namedVocabularyTags(lower, tags);
+      expect(performance.now() - t).toBeLessThan(50);
+      expect(got).toEqual(["t4:x"]);
+      expect(got).toEqual(viaRegex(lower, tags));
     });
   });
 

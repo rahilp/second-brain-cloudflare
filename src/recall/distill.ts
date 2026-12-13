@@ -28,21 +28,39 @@ import { FTS_LIVENESS_SQL, ftsCountSafeToken, ftsEligibleToken, ftsMatchQuery, f
  */
 export const VOCABULARY_SCAN_CHARS = 4096;
 
+const GLUED_BEFORE_HASH = /^[A-Za-z0-9_/?=&.:%+~@;-]$/;
+
+/** [A-Za-z0-9_], plus `-` when hyphen is set: the UTF-16 units `[\w-]` matches without the u flag. */
+const isAsciiWordOrHyphen = (c: number, hyphen = true) =>
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || (hyphen && c === 45);
+
 /**
- * A `#` glued to a URL-ish or ASCII word character (`[A-Za-z0-9_/?=&.:%+~@;-]`) and
- * followed by an ASCII word character: `foo#bar`, `https://a/guide#intro`,
- * `/page/#top`, `?tab=#x`, `&#39`, `/a;#setup` (`;` because hashtag extraction does
- * not open a hashtag after a glued `;` either). What follows it is a fragment or an identifier, not
- * language, so the fallback must not read a tag out of it. Only the `#` and the ASCII
- * word/hyphen run after it are blanked, with a space so the words either side are not
- * joined: `[intro](#anchor),hello` keeps `hello` (the `#` follows `(`), and a `#` with
- * no ASCII word after it (`C#`, `#東京`) is left for the tags that contain it.
+ * A `#` glued to a URL-ish or ASCII word character (`[A-Za-z0-9_/?=&.:%+~@;-]`) with an
+ * ASCII word character somewhere after it in the same whitespace-delimited run:
+ * `foo#bar`, `https://a/guide#intro`, `/page/#top`, `?tab=#x`, `&#39`, `/a;#setup`
+ * (`;` because hashtag extraction does not open a hashtag after a glued `;` either),
+ * `https://host/#/team/plan`. What follows it is a fragment or an identifier, not
+ * language, so the fallback must not read a tag out of any of it: the `#` and the rest
+ * of its run are blanked, with a space so the words either side are not joined.
+ * A `#` with no ASCII word after it in its run (`C#`, `C#.`, `#東京`) is left for the
+ * tags that contain it, and one that follows anything else (`[intro](#anchor),hello`,
+ * after `(`) is left alone.
  *
  * Deliberately narrower than hashtag extraction's boundary rule (hashtagAt): that one
  * decides what becomes a tag, and refusing there leaves text in place; here refusing
  * hides text from the fallback, so it hides only what is surely not language.
  */
-const NON_HASHTAG_FRAGMENT = /(?<=[A-Za-z0-9_/?=&.:%+~@;-])#(?=[A-Za-z0-9_])[A-Za-z0-9_-]*/g;
+function blankFragments(text: string): string {
+  return text.replace(/\S+/g, run => {
+    let lastWord = run.length - 1;
+    while (lastWord > 0 && !isAsciiWordOrHyphen(run.charCodeAt(lastWord), false)) lastWord--;
+    // A `#` at j needs a glued character before it and an ASCII word character after it.
+    for (let j = 1; j < lastWord; j++) {
+      if (run.charCodeAt(j) === 35 /* # */ && GLUED_BEFORE_HASH.test(run[j - 1])) return `${run.slice(0, j)} `;
+    }
+    return run;
+  });
+}
 
 /** The query text the vocabulary fallback reads: capped, fragments blanked, lowercased. */
 function vocabularyScanText(query: string): string {
@@ -53,11 +71,87 @@ function vocabularyScanText(query: string): string {
     while (cut > 0 && /[\w-]/.test(text[cut]) && /[\w-]/.test(text[cut - 1])) cut--;
     text = text.slice(0, cut);
   }
-  return text.replace(NON_HASHTAG_FRAGMENT, " ").toLowerCase();
+  return blankFragments(text).toLowerCase();
 }
 
 /** A tag made only of `\w` and `-`: named by the query exactly when it is one of the query's [\w-] runs. */
 const WORD_TAG = /^[\w-]+$/;
+
+/** Printable ASCII: for these tags a case-insensitive regex match is a lowercase string match. */
+const PRINTABLE_ASCII = /^[\x20-\x7e]+$/;
+
+/**
+ * Which of knownTags the (lowercased) query names: those that occur with no word
+ * character or hyphen on either side, `(?<![\w-])tag(?![\w-])` case-insensitively.
+ * Exported for tests, which hold it to exactly that regex.
+ *
+ * One pass over the query serves all but the rarest tags:
+ *
+ * - A tag made only of [\w-] is named exactly when it is one of the query's maximal
+ *   [\w-] runs: a Set lookup.
+ * - Another printable-ASCII tag (`c#`, `status:x`, `a.b`) is indexed by its first token
+ *   (its leading [\w-] run, or its first character). An occurrence must start where the
+ *   query has that same token at a boundary, so the query's run starts and other
+ *   characters are looked up once each and only the tags indexed there are compared.
+ *   For an ASCII tag, the case-insensitive regex (no u flag) matches no non-ASCII query
+ *   character and ASCII letters only by case, so startsWith on the lowercased tag
+ *   against the lowercased query is the same test.
+ * - Anything else (`東京`, `café`) keeps the per-tag regex; those are few.
+ */
+export function namedVocabularyTags(lowerQuery: string, knownTags: readonly string[]): string[] {
+  let runs: Set<string> | null = null;
+  let punctuated: Set<string> | null = null;
+  return knownTags.filter(t => {
+    if (WORD_TAG.test(t)) {
+      runs ??= new Set(lowerQuery.match(/[\w-]+/g));
+      return runs.has(t.toLowerCase());
+    }
+    if (PRINTABLE_ASCII.test(t)) {
+      punctuated ??= namedPunctuatedTags(lowerQuery, knownTags);
+      return punctuated.has(t.toLowerCase());
+    }
+    return new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lowerQuery);
+  });
+}
+
+/** The token starting at p: its maximal [\w-] run from p, or the one character there. */
+function tokenFrom(s: string, p: number): string {
+  if (!isAsciiWordOrHyphen(s.charCodeAt(p))) return s[p];
+  let q = p + 1;
+  while (q < s.length && isAsciiWordOrHyphen(s.charCodeAt(q))) q++;
+  return s.slice(p, q);
+}
+
+/** The lowercased printable-ASCII, non-[\w-] tags of knownTags that lowerQuery names. */
+function namedPunctuatedTags(lowerQuery: string, knownTags: readonly string[]): Set<string> {
+  const byFirstToken = new Map<string, Set<string>>();
+  for (const t of knownTags) {
+    if (WORD_TAG.test(t) || !PRINTABLE_ASCII.test(t)) continue;
+    const lower = t.toLowerCase();
+    const first = tokenFrom(lower, 0);
+    let set = byFirstToken.get(first);
+    if (!set) byFirstToken.set(first, (set = new Set()));
+    set.add(lower);
+  }
+  const named = new Set<string>();
+  const n = lowerQuery.length;
+  for (let p = 0; p < n; ) {
+    const word = isAsciiWordOrHyphen(lowerQuery.charCodeAt(p));
+    const token = tokenFrom(lowerQuery, p);
+    const candidates = byFirstToken.get(token);
+    if (candidates) {
+      // A run starts at p, so nothing [\w-] is before it; a lone character needs the check.
+      const before = word || p === 0 || !isAsciiWordOrHyphen(lowerQuery.charCodeAt(p - 1));
+      if (before) {
+        for (const t of candidates) {
+          if (!named.has(t) && lowerQuery.startsWith(t, p) && !(p + t.length < n && isAsciiWordOrHyphen(lowerQuery.charCodeAt(p + t.length)))) named.add(t);
+        }
+      }
+    }
+    p += token.length;
+  }
+  return named;
+}
 
 /**
  * Tags the query names, for the ranking boost (math.ts queryTagOverlap) and the graph
@@ -90,19 +184,7 @@ export async function inferQueryTags(query: string, env: Env, ctx?: ExecutionCon
   // query (vocabularyScanText).
   const lowerQuery = vocabularyScanText(query);
 
-  // A tag is named when it occurs with no word character or hyphen on either side:
-  // (?<![\w-])tag(?![\w-]). For a tag made only of [\w-] that is exactly "the tag is
-  // one of the query's maximal [\w-] runs", so one tokenisation of the query answers
-  // every such tag by Set lookup. A tag with any other character in it (`c#`,
-  // `status:x`, `東京`) keeps the per-tag regex; those are few.
-  let runs: Set<string> | null = null;
-  return knownTags.filter(t => {
-    if (WORD_TAG.test(t)) {
-      runs ??= new Set(lowerQuery.match(/[\w-]+/g));
-      return runs.has(t.toLowerCase());
-    }
-    return new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lowerQuery);
-  });
+  return namedVocabularyTags(lowerQuery, knownTags);
 }
 
 /**

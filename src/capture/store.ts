@@ -332,15 +332,20 @@ export async function updateEntryContent(
   // "" (COALESCE-equivalent), so the pin must match that or a legitimate legacy row's every write
   // reports "moved" forever. Normalize once here rather than trust every call site to.
   const pinnedWorkspaceId = authorizedWorkspaceId ?? "";
-  // The content this write stores and the hashtags lifted out of it. Extracted ONCE, on the first
-  // read (below), and reused by every retry: the stored text is then identical on every attempt,
-  // so an embedding an earlier attempt made of it is still an embedding of what a retry commits.
+  // The content this write stores and the hashtags lifted out of it, as the latest attempt extracted
+  // them. Every attempt extracts from the caller's own input against the tags IT read, so the text
+  // it commits is exactly what an uncontended update of that row would store: a hashtag that no
+  // longer fits because a concurrent writer took the last tag slot stays in the text, never dropped
+  // from both text and tags. Unless the tags moved across the limit the text is the same as the
+  // previous attempt's, so that attempt's embedding is still an embedding of what this one commits.
   let extracted: { finalContent: string; hashtags: string[] } | null = null;
 
-  // The row this write embedded from. The commit compares-and-sets on it (and on the vector_ids read),
-  // so a second writer that committed in between is never overwritten in D1. Cleared whenever the
-  // upload is discarded, so no later attempt reads it as "already embedded" and commits without one.
-  let embeddedFrom: string | null = null;
+  // The row this write embedded from, and the text it embedded. The commit compares-and-sets on the
+  // row (and on the vector_ids read), so a second writer that committed in between is never
+  // overwritten in D1; the text is what the upload describes, so a re-extraction that changes it
+  // embeds again. Cleared whenever the upload is discarded, so no later attempt reads it as
+  // "already embedded" and commits without one.
+  let embeddedFrom: { content: string; text: string } | null = null;
   let reembedded: StoredEntry | null = null;
   let last: { row: Record<string, any>; vectorIds: string[]; embedCtx: WriteContext } | null = null;
   // A lost, failed or superseded attempt's own upload: its ids are this attempt's alone (round 6),
@@ -392,16 +397,25 @@ export async function updateEntryContent(
     // captureEntry's hashtag extraction, line-preserving: a replacement keeps its line breaks, lists
     // and fenced code (untouched); capture still flattens. Never yields a Worker-owned marker, which
     // matters because these merge after applyTagReplacement's reserved-tag guard (src/text/hashtags.ts).
-    // Counted against the first read's baseTags, so the entry never carries more of the person's tags
+    // Counted against this attempt's baseTags, so the entry never carries more of the person's tags
     // than an edit may re-send (MAX_INPUT_TAGS); a hashtag past that limit stays in the text as written.
     // Content that is nothing but hashtags cleans down to "", which would blank the entry —
     // keep it as written in that case and let the tags be extracted anyway.
-    if (!extracted) {
+    const extract = () => {
       const { cleanContent, hashtags } = extractHashtagsKeepLines(newContent, { existingTags: baseTags });
-      extracted = { finalContent: cleanContent || newContent, hashtags };
-    }
+      return { finalContent: cleanContent || newContent, hashtags };
+    };
+    const fresh = extract();
+    // The text changed (a concurrent writer moved the tags across the limit): an earlier attempt's
+    // upload describes text that will never be stored. Retire it; the embed below runs again.
+    if (extracted && fresh.finalContent !== extracted.finalContent) await recoverFromLostAttempt();
+    extracted = fresh;
+    const merged = mergeHashtagsWithinLimit(baseTags, extracted.hashtags);
+    // Cannot happen (the extraction's budget counts exactly as the merge does), but a lossy commit
+    // must never be the fallback: spend the attempt, and end in a conflict if none remain.
+    if (!merged) continue;
     const finalContent = extracted.finalContent;
-    const strippedTags = tagsAfterWrite(mergeHashtagsWithinLimit(baseTags, extracted.hashtags));
+    const strippedTags = tagsAfterWrite(merged);
     const mergedTags = (volatility ? withVolatility(strippedTags, volatility) : strippedTags)
       // `rolled-up` is a claim about content that no longer exists: the nightly digest wrote
       // it in the same statement that appended a `[Digest: <id>]` marker to the body, and a
@@ -450,7 +464,9 @@ export async function updateEntryContent(
     // (T-0089.4.2): an edit that keeps an ALREADY-held row held (D4.1, not rescored) must skip it
     // too — committedTags still carries the quarantine: tag, and upsertEntryVectors' own gate
     // now refuses that content outright rather than silently indexing a row a hold excludes.
-    if (!heldTags && !alreadyHeld && embeddedFrom !== readContent) {
+    // (Read through a cast: recoverFromLostAttempt resets it inside a closure, which TS's narrowing misses.)
+    const embedded = embeddedFrom as { content: string; text: string } | null;
+    if (!heldTags && !alreadyHeld && (embedded?.content !== readContent || embedded.text !== finalContent)) {
       // A previous attempt's embed is being abandoned for this fresh one (content moved again since
       // it ran): delete its upload now, before embedding again.
       await recoverFromLostAttempt();
@@ -460,7 +476,7 @@ export async function updateEntryContent(
         console.error("Re-embed failed — entry left unchanged:", e);
         return { status: "reembed_failed" };
       }
-      embeddedFrom = readContent;
+      embeddedFrom = { content: readContent, text: finalContent };
     }
     // A held write (newly or already held) commits no upload. An earlier attempt's embed may have
     // landed before a concurrent writer held the row: delete it now, as appendToEntry retires its
@@ -487,11 +503,13 @@ export async function updateEntryContent(
     // vector_ids too (round 6): the row decides which upload won, and old ids retired below are
     // exactly the ones this commit replaced.
     const casColumns = { content: readContent, tags: readTags, workspace_id: pinnedWorkspaceId, vector_ids: row.vector_ids ?? null };
+    // A held write parks its own token in vector_ids, and the hold below matches only on it.
+    const holdToken = heldTags ? pendingHoldToken(eventId) : null;
     const p = new Params();
     const contentIdx = p.add(finalContent);
     const tagsIdx = p.add(JSON.stringify(committedTags));
     const nowIdx = p.add(now);
-    const vectorIdsIdx = p.add(newVectorIds ? JSON.stringify(newVectorIds) : row.vector_ids);
+    const vectorIdsIdx = p.add(holdToken ? JSON.stringify([holdToken]) : newVectorIds ? JSON.stringify(newVectorIds) : row.vector_ids);
     const idIdx = p.add(id);
     let committed: Awaited<ReturnType<typeof env.DB.batch>>;
     try {
@@ -513,12 +531,12 @@ export async function updateEntryContent(
           .bind(...p.values()),
         pruneStatement(env, id, config.VERSION_KEEP),
         // 5.4 W-b: holdStatements appended to the same batch — the edit above is its own version
-        // and the hold is the next. Guarded on the edit's own post-state, so a lost compare-and-set
-        // (the UPDATE above changed nothing) cannot land the hold either.
-        ...(heldTags && decision.hold ? holdStatements(env, { snapshotStatement, pruneStatement, versionKeep: config.VERSION_KEEP }, {
+        // and the hold is the next. Guarded on this attempt's own token, which only the UPDATE above
+        // writes: a lost compare-and-set cannot land the hold, even on a row another writer left with
+        // the very content and tags this edit would have written.
+        ...(heldTags && holdToken && decision.hold ? holdStatements(env, { snapshotStatement, pruneStatement, versionKeep: config.VERSION_KEEP }, {
           entryId: id, reasons: decision.reasons, score: decision.score, signals: decision.signals, change, heldTags, now,
-          // holdStatements' own UPDATE targets plain `entries`, unaliased (unlike the snapshot's `entries e` above).
-          guard: p2 => `content = ${p2.add(finalContent)} AND tags = ${p2.add(JSON.stringify(committedTags))}`,
+          guard: p2 => pendingHoldGuard(p2, holdToken),
         }) : []),
       ]);
     } catch (e) {
@@ -584,24 +602,38 @@ export async function updateEntryContent(
 }
 
 /**
- * baseTags plus the hashtags an update lifted, capped at MAX_INPUT_TAGS of the person's own tags.
- * The hashtags were admitted against the FIRST read's tags; a concurrent writer that added tags
- * before a retry can push the union past the limit. Existing tags are kept first and the surplus
- * hashtag-derived tags are dropped. Their text was already lifted out of the content, so a hashtag
- * dropped here is lost from both: an accepted cost of a rare race, in exchange for storing the same
- * text on every attempt (which is what lets a retry reuse its embedding safely).
+ * baseTags plus the hashtags an update lifted, or null if they do not all fit under MAX_INPUT_TAGS
+ * of the person's own tags. Their text was already lifted out of the content, so dropping one here
+ * would lose it from both text and tags: a null makes the caller retry rather than commit that.
  */
-function mergeHashtagsWithinLimit(baseTags: readonly string[], hashtags: readonly string[]): string[] {
+function mergeHashtagsWithinLimit(baseTags: readonly string[], hashtags: readonly string[]): string[] | null {
   const merged = [...new Set(baseTags)];
   // Counted the way extractHashtags' own budget counts: trimmed, Worker-owned tags excluded.
   const personal = new Set(merged.map(t => t.trim()).filter(t => t && !isWorkerOwnedTag(t)));
   for (const tag of hashtags) {
     if (merged.includes(tag)) continue;
-    if (!personal.has(tag) && personal.size >= MAX_INPUT_TAGS) continue;
+    if (!personal.has(tag) && personal.size >= MAX_INPUT_TAGS) return null;
     merged.push(tag);
     personal.add(tag);
   }
   return merged;
+}
+
+/**
+ * A marker unique to one held attempt, which that attempt's own edit UPDATE puts in vector_ids (as
+ * the whole list, or appended by the short append's json_insert). The hold statements riding in the
+ * same batch match on it, so they land only if this attempt's edit did: a guard on the edit's
+ * resulting content and tags also matches a row another writer left identical, and holding that row
+ * would clear its vector_ids while its upload stayed live. The hold's own UPDATE replaces the list
+ * with '[]' in the same batch (and version snapshots never copy vector_ids), so no reader sees it.
+ */
+function pendingHoldToken(eventId: string): string {
+  return `pending-hold:${eventId}`;
+}
+
+/** holdStatements' guard for pendingHoldToken. Unqualified: the hold's UPDATE targets plain `entries`, its snapshot `entries e`. */
+function pendingHoldGuard(p: { add(value: unknown): string }, token: string): string {
+  return `instr(vector_ids, ${p.add(token)}) > 0`;
 }
 
 /** The row changed under a compare-and-set writer more often than it may retry: nothing was written. HTTP 409. */
@@ -771,11 +803,13 @@ export async function appendToEntry(
       // first must not stamp this later write with an earlier time than the one it lands on top of.
       const now = Date.now();
       const longCasColumns = { content: readContent, tags: readTags, workspace_id: pinnedWorkspaceId, vector_ids: row.vector_ids ?? null };
+      // See updateEntryContent: a held write's hold matches only on this attempt's own token.
+      const holdToken = heldTags ? pendingHoldToken(eventId) : null;
       const p = new Params();
       const contentIdx = p.add(newContent);
       const tagsIdx = p.add(JSON.stringify(refreshedTags));
       const nowIdx = p.add(now);
-      const vectorIdsIdx = p.add(newVectorIds ? JSON.stringify(newVectorIds) : row.vector_ids);
+      const vectorIdsIdx = p.add(holdToken ? JSON.stringify([holdToken]) : newVectorIds ? JSON.stringify(newVectorIds) : row.vector_ids);
       const whenIdx = when ? [p.add(when.at), p.add(when.kind)] : [];
       const idIdx = p.add(id);
       let committed: Awaited<ReturnType<typeof env.DB.batch>>;
@@ -793,11 +827,11 @@ export async function appendToEntry(
           env.DB.prepare(`UPDATE entries AS e SET content = ${contentIdx}, tags = ${tagsIdx}, updated_at = MAX(${nowIdx}, COALESCE(e.updated_at, e.created_at) + 1), vector_ids = ${vectorIdsIdx}${when ? `, when_at = ${whenIdx[0]}, when_kind = ${whenIdx[1]}, when_source = 'explicit'` : ""} WHERE e.id = ${idIdx} AND ${buildCasGuard(p, longCasColumns)}`)
             .bind(...p.values()),
           pruneStatement(env, id, config.VERSION_KEEP),
-          // 5.4 W-c: holdStatements appended to the same batch, guarded on this append's own
-          // post-state so a lost compare-and-set cannot land the hold either.
-          ...(heldTags && decision.hold ? holdStatements(env, { snapshotStatement, pruneStatement, versionKeep: config.VERSION_KEEP }, {
+          // 5.4 W-c: holdStatements appended to the same batch, guarded on this attempt's own token
+          // so a lost compare-and-set cannot land the hold either (see pendingHoldToken).
+          ...(heldTags && holdToken && decision.hold ? holdStatements(env, { snapshotStatement, pruneStatement, versionKeep: config.VERSION_KEEP }, {
             entryId: id, reasons: decision.reasons, score: decision.score, signals: decision.signals, change, heldTags, now,
-            guard: p2 => `content = ${p2.add(newContent)} AND tags = ${p2.add(JSON.stringify(refreshedTags))}`,
+            guard: p2 => pendingHoldGuard(p2, holdToken),
           }) : []),
         ]);
       } catch (e) {
@@ -878,11 +912,19 @@ export async function appendToEntry(
 
     // ADV-12: taken AFTER the chunk embed, not before — see the long branch's identical reasoning above.
     const now = Date.now();
-    const shortCasColumns = { tags: readTags, workspace_id: pinnedWorkspaceId };
+    // A held short append also compares-and-sets on vector_ids: its hold empties them, and the ids
+    // deleted after commit must be exactly the ones it unreferenced. Without this, a concurrent
+    // update that re-embedded without changing the tags would have its new upload left live and
+    // unreferenced. Unheld, vector_ids stays out of the guard (json_insert appends to whatever is there).
+    const shortCasColumns = { tags: readTags, workspace_id: pinnedWorkspaceId, ...(heldTags ? { vector_ids: row.vector_ids ?? null } : {}) };
+    // See updateEntryContent: a held write's hold matches only on this attempt's own token.
+    // A held append has no chunk (gated above), so its own token takes the chunk's place in the
+    // json_insert below.
+    const holdToken = heldTags ? pendingHoldToken(eventId) : null;
     const shortP = new Params();
     const suffixIdx = shortP.add(suffix);
-    const indexedIdx = shortP.add(indexed ? 1 : 0);
-    const chunkIdx = shortP.add(chunkId);
+    const indexedIdx = shortP.add(holdToken || indexed ? 1 : 0);
+    const chunkIdx = shortP.add(holdToken ?? chunkId);
     const shortTagsIdx = shortP.add(JSON.stringify(refreshedTags));
     const shortNowIdx = shortP.add(now);
     const shortWhenIdx = when ? [shortP.add(when.at), shortP.add(when.kind)] : [];
@@ -903,14 +945,12 @@ export async function appendToEntry(
           `UPDATE entries AS e SET content = content || ${suffixIdx}, vector_ids = CASE WHEN ${indexedIdx} = 1 THEN json_insert(vector_ids, '$[#]', ${chunkIdx}) ELSE vector_ids END, tags = ${shortTagsIdx}, updated_at = MAX(${shortNowIdx}, COALESCE(e.updated_at, e.created_at) + 1)${when ? `, when_at = ${shortWhenIdx[0]}, when_kind = ${shortWhenIdx[1]}, when_source = 'explicit'` : ""} WHERE e.id = ${shortIdIdx} AND ${buildCasGuard(shortP, shortCasColumns)}`
         ).bind(...shortP.values()),
         pruneStatement(env, id, config.VERSION_KEEP),
-        // 5.4 W-c: holdStatements appended to the same batch. The short branch's own guard is
-        // tags + workspace only (R2-1, above), not content — this hold guard matches that: the
-        // edit's own UPDATE unconditionally sets tags to refreshedTags on a match, so checking
-        // tags = refreshedTags here still proves the edit landed, with no need to know the exact
-        // resulting content (which a concurrent short append could also have touched).
-        ...(heldTags && decision.hold ? holdStatements(env, { snapshotStatement, pruneStatement, versionKeep: config.VERSION_KEEP }, {
+        // 5.4 W-c: holdStatements appended to the same batch, guarded on this attempt's own token
+        // (see pendingHoldToken). A guard on tags = refreshedTags would also match a concurrent
+        // append that wrote the same tags first, holding a row this append never wrote to.
+        ...(heldTags && holdToken && decision.hold ? holdStatements(env, { snapshotStatement, pruneStatement, versionKeep: config.VERSION_KEEP }, {
           entryId: id, reasons: decision.reasons, score: decision.score, signals: decision.signals, change, heldTags, now,
-          guard: p2 => `tags = ${p2.add(JSON.stringify(refreshedTags))} AND workspace_id = ${p2.add(pinnedWorkspaceId)}`,
+          guard: p2 => pendingHoldGuard(p2, holdToken),
         }) : []),
       ]);
     } catch (e) {
@@ -925,7 +965,8 @@ export async function appendToEntry(
 
     if (heldTags) {
       // The short branch never touches the row's EXISTING chunks — but held means vector_ids
-      // ends at '[]', so every chunk the row had going in must go too, not just a new one.
+      // ends at '[]', so every chunk the row had going in must go too, not just a new one. The
+      // held commit compared-and-set on vector_ids, so these are exactly the ids it unreferenced.
       if (existingVectorIds.length) {
         try {
           await deleteEntryVectors(env, [{ entryId: id, vectorIds: existingVectorIds }]);

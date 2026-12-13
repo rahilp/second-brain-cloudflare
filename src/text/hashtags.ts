@@ -25,10 +25,11 @@ import { isWorkerOwnedTag, MAX_INPUT_TAGS, MAX_INPUT_TAG_CHARS } from "../tags/s
  * - followed by a Unicode letter, number or mark (`#co-opération`, `#café`),
  *   or by a hyphen and one (`#a-é`);
  * - followed by `:` and a word character (`#status:canonical`);
- * - a Markdown link destination: inline (`[intro](#getting-started)`,
- *   `[intro]( #setup )`, also with the destination on the next line) or a
- *   reference definition's (`[intro]: #getting-started`, also inside a list
- *   item or blockquote, or with the destination on the next line).
+ * - anything in a Markdown inline link destination, whatever precedes its `#`
+ *   (`[intro](#getting-started)`, `[intro]( #setup )`, `[a](https://e/a,#setup)`,
+ *   `[a](<x y,#z>)`, also with the destination on the next line), and a reference
+ *   definition's destination (`[intro]: #getting-started`, `[a\]b]: #x`, also
+ *   inside a list item or blockquote, or with the destination on the next line).
  *
  * Three kinds of well-formed match are left in the content too, so nothing a
  * person typed disappears without becoming a tag:
@@ -46,7 +47,10 @@ import { isWorkerOwnedTag, MAX_INPUT_TAGS, MAX_INPUT_TAG_CHARS } from "../tags/s
  *
  * Fenced code (``` or ~~~, also inside list items and blockquotes) is never
  * scanned: `#include <stdio.h>` and a CSS `#main-nav` are code, not tags.
- * Indentation is measured in columns with tab stops every 4, as Markdown does.
+ * Indentation is measured in columns with tab stops every 4, as Markdown does,
+ * from the start of the line: a tab right after a `>` is its one optional space
+ * plus indentation inside the quote. A closing fence may be indented at most 3
+ * columns past its container (blockquote, list item); deeper, it is code.
  *
  * extractHashtags and extractHashtagsKeepLines share all of the above (one
  * scanner, one fence tracker, one hashtag test, one limit), so they always
@@ -100,9 +104,16 @@ const isSpaceOrTab = (c: string | undefined) => c === ' ' || c === '\t';
  */
 const codeAt = (text: string, k: number) => (k >= 0 && k < text.length ? text.charCodeAt(k) : -1);
 
-const SP = 32, TAB = 9, LF = 10, CR = 13, GT = 62, LBRACK = 91, RBRACK = 93, LPAREN = 40, COLON = 58;
+const SP = 32, TAB = 9, LF = 10, CR = 13, GT = 62, LT = 60, LBRACK = 91, RBRACK = 93, LPAREN = 40, RPAREN = 41, COLON = 58, BACKSLASH = 92;
 const isSpTab = (c: number) => c === SP || c === TAB;
 const isEol = (c: number) => c === LF || c === CR;
+
+/** True when the character at j is backslash-escaped: an odd run of `\` sits right before it. */
+function isEscaped(text: string, j: number): boolean {
+  let b = j - 1;
+  while (codeAt(text, b) === BACKSLASH) b--;
+  return ((j - 1 - b) & 1) === 1;
+}
 
 /**
  * True when the `#` at i sits where a hashtag may start (see the module comment).
@@ -145,12 +156,14 @@ function isLinkDestination(text: string, i: number): boolean {
   }
   const c = codeAt(text, k);
   if (c === LPAREN) return codeAt(text, k - 1) === RBRACK;
-  if (c !== COLON || codeAt(text, k - 1) !== RBRACK) return false;
+  if (c !== COLON || codeAt(text, k - 1) !== RBRACK || isEscaped(text, k - 1)) return false;
   k -= 2;
-  // A label cannot hold an unescaped bracket and CommonMark caps it at 999 characters.
+  // A label cannot hold an unescaped bracket (`[a\]b]` is one label) and CommonMark caps
+  // it at 999 characters. Each scan stops at the unescaped `]` that closed the previous
+  // candidate label, so the scans never overlap.
   const floor = k - 999;
-  for (let l = codeAt(text, k); k >= 0 && k > floor && l !== LBRACK && l !== RBRACK && !isEol(l); l = codeAt(text, --k));
-  if (codeAt(text, k) !== LBRACK) return false;
+  for (let l = codeAt(text, k); k >= 0 && k > floor && !isEol(l) && !((l === LBRACK || l === RBRACK) && !isEscaped(text, k)); l = codeAt(text, --k));
+  if (codeAt(text, k) !== LBRACK || isEscaped(text, k)) return false;
   k--;
   // Only container syntax may come before the label on its line.
   for (;;) {
@@ -165,6 +178,89 @@ function isLinkDestination(text: string, i: number): boolean {
     break;
   }
   return k < 0 || isEol(codeAt(text, k));
+}
+
+/**
+ * Inline link destinations: the text after a `](` (past spaces and at most one line
+ * ending, whose next line may carry `>` markers), read as CommonMark reads one: `<...>`
+ * up to its `>` on the same line (no unescaped `<` inside), or else a run without
+ * spaces or control characters that ends at an unbalanced `)`. Nothing in one is a
+ * hashtag, whatever comes before its `#`: `[a](https://e/a,#setup)` keeps its fragment.
+ * Deliberately conservative: an unbalanced plain destination still counts, and the
+ * `[...]` before the `](` is not checked.
+ *
+ * covers(h) must be asked about increasing h. Every scan only moves forward: a plain
+ * destination's later `](` lie inside it (their destinations end no later), so the search
+ * resumes at its end, except for a `](` that is its last two characters and may put its
+ * own destination on the next line. A `<...>` scan stops at the next `<`, so no two
+ * overlap. Linear in the text.
+ */
+class LinkDestinations {
+  /** Next `](` at or after `from`: -2 not looked up yet, -1 none. */
+  private open = -2;
+  /** The furthest end of the destinations that start at or before the last h asked about. */
+  private reach = -1;
+  /** A destination already read whose start is past the last h asked about, or -1. */
+  private pendingStart = -1;
+  private pendingEnd = -1;
+
+  constructor(private readonly text: string, private from = 0) {}
+
+  covers(h: number): boolean {
+    for (;;) {
+      if (this.pendingStart !== -1) {
+        if (this.pendingStart > h) return this.reach > h;
+        if (this.pendingEnd > this.reach) this.reach = this.pendingEnd;
+        this.pendingStart = -1;
+      }
+      if (this.open === -2) this.open = this.text.indexOf('](', this.from);
+      if (this.open === -1 || this.open + 2 > h) return this.reach > h;
+      const p = this.open + 2;
+      this.open = -2;
+      this.read(p);
+    }
+  }
+
+  /** Reads the destination after the `(` ending at p - 1: sets pendingStart/End and from. */
+  private read(p: number): void {
+    const text = this.text;
+    let q = p;
+    while (isSpTab(codeAt(text, q))) q++;
+    if (isEol(codeAt(text, q))) {
+      q += codeAt(text, q) === CR && codeAt(text, q + 1) === LF ? 2 : 1;
+      while (isSpTab(codeAt(text, q)) || codeAt(text, q) === GT) q++;
+    }
+    this.from = p;
+    const c = codeAt(text, q);
+    if (c === -1 || isEol(c)) return; // a blank line ends the paragraph: no destination
+    if (c === LT) {
+      for (let r = q + 1; ; r++) {
+        const d = codeAt(text, r);
+        if (d === -1 || isEol(d) || d === LT) return; // not a destination at all
+        if (d === BACKSLASH && r + 1 < text.length && !isEol(codeAt(text, r + 1))) r++;
+        else if (d === GT) {
+          this.pendingStart = q;
+          this.pendingEnd = r + 1;
+          return;
+        }
+      }
+    }
+    let r = q, depth = 0;
+    for (;;) {
+      const d = codeAt(text, r);
+      if (d <= SP || d === 127) break; // includes -1, the end of the text
+      if (d === BACKSLASH && codeAt(text, r + 1) > SP) r++;
+      else if (d === LPAREN) depth++;
+      else if (d === RPAREN) {
+        if (depth === 0) break;
+        depth--;
+      }
+      r++;
+    }
+    this.pendingStart = q;
+    this.pendingEnd = r;
+    if (r - 2 > p) this.from = r - 2;
+  }
 }
 
 /**
@@ -205,11 +301,12 @@ function tokenEnd(text: string, i: number): number {
  *
  * It knows nothing of fences or of the tag-count limit: callers scanning whole
  * texts should use extractHashtags / extractHashtagsKeepLines, which add both.
- * Linear in the token's length.
+ * Reads the text before i for an inline link destination holding it (LinkDestinations),
+ * so it is linear in i: for a single position, not for a loop over a text.
  */
 export function hashtagAt(text: string, i: number): { tag: string; end: number } | null {
   const end = tokenEnd(text, i);
-  if (end === -1) return null;
+  if (end === -1 || new LinkDestinations(text).covers(i)) return null;
   const tag = text.slice(i + 1, end).toLowerCase();
   return isTag(tag) ? { tag, end } : null;
 }
@@ -304,9 +401,11 @@ function containerPrefix(text: string, s: number, e: number): void {
     if (c === '>') {
       p++;
       col++;
-      if (p < e && isSpaceOrTab(text[p])) col = advance(col, text[p++]);
+      // The optional space after `>`. A tab counts as that one column; the rest of its
+      // width is indentation inside the quote (`>\t` leaves 2 columns at column 0).
+      quoteEndCol = p < e && isSpaceOrTab(text[p]) ? col + 1 : col;
+      if (quoteEndCol > col) col = advance(col, text[p++]);
       quotes++;
-      quoteEndCol = col;
       inList = false;
       leadCol = -1;
       preMarkerCols.length = 0;
@@ -366,15 +465,18 @@ function insideFence(text: string, s: number, e: number, fence: Fence): number {
     if (q >= e || text[q] !== '>' || quotes === fence.quotes) break;
     p = q + 1;
     col = qc + 1;
-    if (p < e && isSpaceOrTab(text[p])) col = advance(col, text[p++]);
+    // As in containerPrefix: a tab after `>` is one column of marker space plus indentation.
+    quoteEndCol = p < e && isSpaceOrTab(text[p]) ? col + 1 : col;
+    if (quoteEndCol > col) col = advance(col, text[p++]);
     quotes++;
-    quoteEndCol = col;
   }
   // A line without the fence's `>` markers (blank or not) ends the blockquote, and so the fence.
   if (quotes < fence.quotes) return ENDED;
   while (p < e && isSpaceOrTab(text[p])) col = advance(col, text[p++]);
   if (p === e) return INSIDE;
   if (fence.listCol !== null && col - quoteEndCol < fence.listCol) return ENDED;
+  // A closer may be indented at most 3 columns past its container; deeper, it is content.
+  if (col - quoteEndCol - (fence.listCol ?? 0) > 3) return INSIDE;
   const len = runAt(text, p, e, fence.char);
   return len >= fence.len && blankFrom(text, p + len, e) ? CLOSE : INSIDE;
 }
@@ -414,14 +516,14 @@ let hashCursor = -1;
  * Kept out of scan's loop body on purpose: V8 compiles a hot inner loop on its own (OSR)
  * and then deoptimizes on every exit from it, thousands of times over 128 KB.
  */
-function liftLine(text: string, k: number, e: number, budget: TagBudget): string {
+function liftLine(text: string, k: number, e: number, budget: TagBudget, links: LinkDestinations): string {
   if (hashCursor !== -1 && hashCursor < k) hashCursor = text.indexOf('#', k);
   if (hashCursor === -1 || hashCursor >= e) return text.slice(k, e);
   let body = '';
   let last = k;
   while (hashCursor !== -1 && hashCursor < e) {
     const end = tokenEnd(text, hashCursor);
-    if (end !== -1 && budget.admit(text.slice(hashCursor + 1, end).toLowerCase())) {
+    if (end !== -1 && !links.covers(hashCursor) && budget.admit(text.slice(hashCursor + 1, end).toLowerCase())) {
       body += text.slice(last, hashCursor);
       last = end;
       hashCursor = text.indexOf('#', end);
@@ -456,6 +558,7 @@ function scan(content: string, options: HashtagOptions | undefined, keepLines: b
   const n = content.length;
   let fence: Fence | null = null;
   const items = new ListItems();
+  const links = new LinkDestinations(content);
   let lastBlank = false;
   let nextLF = content.indexOf('\n'), nextCR = content.indexOf('\r');
   hashCursor = content.indexOf('#');
@@ -496,7 +599,7 @@ function scan(content: string, options: HashtagOptions | undefined, keepLines: b
       // Indentation is split off before extraction, or a line that opened with "#tag "
       // would gain a leading space.
       const k = skipSpTab(content, s, e);
-      let body = liftLine(content, k, e, budget);
+      let body = liftLine(content, k, e, budget, links);
       if (!keepLines) out.push(body);
       else {
         // Normalize only what needs it: most lines have no space run, and most have no

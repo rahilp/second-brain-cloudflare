@@ -340,6 +340,33 @@ describe("fences inside containers", () => {
     }
   });
 
+  // Expected structure checked against commonmark.js 0.31 (the CommonMark reference parser).
+  it("a tab after > is one column of marker space plus indentation inside the quote", () => {
+    // CommonMark: `#include <x>` is fenced code in the list item (`>` + tab = column 2 in the quote).
+    const input = "> - item\n>   ~~~\n>\t#include <x>\n>   ~~~\n#out";
+    for (const extract of BOTH) expect(extract(input).hashtags).toEqual(["out"]);
+    expect(extractHashtagsKeepLines(input).cleanContent).toBe(input.slice(0, -"\n#out".length));
+    // The same at every depth: nested quotes, and a tab-indented opener and closer.
+    for (const extract of BOTH) {
+      expect(extract(">\t>\t~~~\n>\t>\t#a\n> >  ~~~\n#b").hashtags).toEqual(["b"]);
+      expect(extract("> - item\n>\t  ~~~\n>\t  #a\n>\t  ~~~\n> - #b").hashtags).toEqual(["b"]);
+      // A line indented less than the item (`>\t` reaches only column 2 of 4) still ends it.
+      expect(extract("> 1.  x\n>     ~~~\n>\t#c\n#d").hashtags).toEqual(["c", "d"]);
+    }
+  });
+
+  it("a closing fence indented 4 or more columns past its container is code, not a closer", () => {
+    for (const extract of BOTH) {
+      expect(extract("```\n    ```\n#in\n```\n#out").hashtags).toEqual(["out"]);
+      expect(extract("```\n\t```\n#in\n```\n#out").hashtags).toEqual(["out"]);
+      expect(extract("```\n   ```\n#out").hashtags).toEqual(["out"]);
+      expect(extract("- ```\n      ```\n  #in\n  ```\n#out").hashtags).toEqual(["out"]);
+      expect(extract("- ```\n     ```\n  #out").hashtags).toEqual(["out"]);
+      expect(extract(">  ```\n>      ```\n> #in\n> ```\n> #out").hashtags).toEqual(["out"]);
+    }
+    expect(extractHashtagsKeepLines("```\n    ```\n#in\n```\n#out").cleanContent).toBe("```\n    ```\n#in\n```");
+  });
+
   it("an unclosed fence runs to the end (capture too)", () => {
     for (const extract of BOTH) {
       expect(extract("intro #a\n```\n#define X 1\n#more").hashtags).toEqual(["a"]);
@@ -396,6 +423,44 @@ describe("hashtag boundaries: nothing a person typed is mangled", () => {
         expect(extract(input).hashtags, JSON.stringify(input)).toEqual([]);
       }
     }
+  });
+
+  it("a reference definition's label may hold backslash-escaped brackets", () => {
+    for (const extract of BOTH) {
+      for (const input of ["- [a\\]b]: #setup", "[a\\[b]: #setup", "[a\\\\\\]b]: #setup", "> [\\]]:\n> #setup", "[a\\\\]: #setup"]) {
+        expect(extract(input).hashtags, JSON.stringify(input)).toEqual([]);
+        expect(extractHashtagsKeepLines(input).cleanContent).toBe(input);
+      }
+      // An escaped backslash does not escape the bracket after it: `[a\\]` is the label, and
+      // `b]:` after it makes this no definition at all.
+      expect(extract("[a\\\\]b]: #setup").hashtags).toEqual(["setup"]);
+      // An escaped closing bracket does not end the label.
+      expect(extract("[a\\]: #setup").hashtags).toEqual(["setup"]);
+    }
+  });
+
+  it("never extracts anything inside an inline link destination, whatever precedes the #", () => {
+    for (const extract of BOTH) {
+      for (const input of [
+        "[a](https://e/a,#setup)",
+        "[a](https://e/a!#setup 'title')",
+        "[a](x(y),#z)",
+        "[a](<x y,#z>)",
+        "[a](<x\\>,#z>)",
+        "[a](\n  x,#z)",
+        "> [a](\n> x,#z)",
+        "![i](a*#b)",
+      ]) {
+        expect(extract(input).hashtags, JSON.stringify(input)).toEqual([]);
+        expect(extractHashtagsKeepLines(input).cleanContent).toBe(input);
+      }
+      // What follows the destination is text again.
+      expect(extract("[a](x(y),#z) ,#w").hashtags).toEqual(["w"]);
+      expect(extract("[a](<x>) [b](y) ,#w").hashtags).toEqual(["w"]);
+      expect(extract("[a](<x\n,#w>)").hashtags).toEqual(["w"]); // a <...> destination cannot span lines
+    }
+    expect(hashtagAt("[a](https://e/a,#setup)", 16)).toBeNull();
+    expect(hashtagAt("[a](x) ,#w", 8)).toEqual({ tag: "w", end: 10 });
   });
 
   it("still extracts a hashtag that only sits near link syntax", () => {
@@ -510,6 +575,19 @@ describe("linear time on 128 KB adversarial input", () => {
     "many '[a]:' lines with next-line #": N => "[a]:\n#b\n".repeat(N / 8),
     "many '[a]( #' links": N => "[a]( #b ".repeat(N / 8),
     "many '> ' quote lines": N => "> #a\n".repeat(N / 5),
+    "many '>\\t' quote lines": N => ">\t#a\n".repeat(N / 5),
+    "many tab-quoted list fences": N => "> - x\n>   ~~~\n>\t#a\n>   ~~~\n".repeat(N / 28),
+    "many over-indented closers in one fence": N => "```\n" + "    ```\n".repeat(N / 8 - 1),
+    "many '](' with no space": N => "](".repeat(N / 2 - 2) + ",#a",
+    "many '](' then ',#a' each": N => "[a](b,#c)".repeat(N / 9),
+    "many '](<' then ',#a' each": N => "](<,#a".repeat(N / 6),
+    "many '](<' with no '>'": N => "](<".repeat(N / 3 - 1) + ",#a",
+    "alternating '](<x>' and '](a', ',#a' each": N => "](<x>,#a](a,#a".repeat(N / 14),
+    "one long '<...>' destination full of ',#a'": N => "](<" + " ,#a".repeat(N / 4 - 1) + ">",
+    "many '](' ending lines": N => "x](\n,#a ".repeat(N / 9),
+    "many escaped ']' in a label": N => "[" + "\\]".repeat(N / 2 - 4) + "]: #x",
+    "many '\\]: #' candidates": N => "\\]: #a ".repeat(N / 7),
+    "many escaped-label definitions": N => "[a\\]b]: #c\n".repeat(N / 12),
   };
 
   // Measures growth, not speed: CI runs this under coverage on shared runners, where
