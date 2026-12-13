@@ -339,6 +339,27 @@ jobs:
           xcrun stapler validate "$DMG"
           spctl -a -t open --context context:primary-signature -v "$DMG"
 
+      # tauri-action uploaded the DMG to the release before the step above
+      # stapled it, so the published DMG had no ticket (4.1.1 and 4.2.0 shipped
+      # that way: Gatekeeper still passes online, but not on a first offline
+      # open). Replace it with the verified, stapled copy. GitHub stores the
+      # asset with spaces turned into dots, so upload under that exact name for
+      # --clobber to replace it rather than add a second DMG.
+      - name: Attach stapled DMG to the release
+        if: matrix.platform == 'macos-latest' && env.MAC_SIGNED == '1' && startsWith(github.ref, 'refs/tags/installer-v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          DMG=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -name "*.dmg" | head -1)
+          name=$(basename "$DMG")
+          out="$RUNNER_TEMP/${name// /.}"
+          cp "$DMG" "$out"
+          gh release upload "$GITHUB_REF_NAME" "$out" --repo "$GITHUB_REPOSITORY" --clobber
+          count=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets -q '[.assets[].name | select(endswith(".dmg"))] | length')
+          if [ "$count" != "1" ]; then echo "::error::expected one DMG on the release, found $count"; exit 1; fi
+
       - name: Verify Windows signature
         if: matrix.platform == 'windows-latest' && env.WIN_SIGNED == '1'
         shell: pwsh

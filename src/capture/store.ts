@@ -9,7 +9,7 @@ import { deleteEntryVectors } from "../vectorize/batch";
 import { newVectorIds as mintVectorIds } from "../vectorize/ids";
 import { rememberTags } from "../tags/vocabulary";
 import { applyTagReplacement, withUserEditMarker } from "../tags/system";
-import { extractHashtags } from "../text/hashtags";
+import { extractHashtagsKeepLines } from "../text/hashtags";
 import { isVectorizeUnavailable } from "../vectorize/health";
 import { tagsAfterWrite, tagsAfterAppend } from "../memory/stale";
 import { withVolatility, type Volatility } from "../memory/volatility";
@@ -332,10 +332,10 @@ export async function updateEntryContent(
   // "" (COALESCE-equivalent), so the pin must match that or a legitimate legacy row's every write
   // reports "moved" forever. Normalize once here rather than trust every call site to.
   const pinnedWorkspaceId = authorizedWorkspaceId ?? "";
-  // Same treatment captureEntry gives every stored memory, which is the point — but note it
-  // flattens all whitespace, so a replacement does not preserve line breaks or code fences.
-  // `appendToEntry` deliberately does not flatten; prefer append when the shape matters.
-  const { cleanContent, hashtags } = extractHashtags(newContent);
+  // captureEntry's hashtag extraction, line-preserving: a replacement keeps its line breaks, lists
+  // and fenced code (untouched); capture still flattens. Never yields a Worker-owned marker, which
+  // matters because these merge after applyTagReplacement's reserved-tag guard (src/text/hashtags.ts).
+  const { cleanContent, hashtags } = extractHashtagsKeepLines(newContent);
   // Content that is nothing but hashtags cleans down to "", which would blank the entry —
   // keep it as written in that case and let the tags be extracted anyway.
   const finalContent = cleanContent || newContent;

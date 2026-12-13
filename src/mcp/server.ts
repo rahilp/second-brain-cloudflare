@@ -551,6 +551,7 @@ export function buildMcpServer(
   server.registerTool(
     "list_teams",
     {
+      title: "List Teams",
       description: LIST_TEAMS_DESCRIPTION,
       inputSchema: listTeamsInput,
       annotations: { readOnlyHint: true },
@@ -573,6 +574,7 @@ export function buildMcpServer(
   server.registerTool(
     "list_projects",
     {
+      title: "List Projects",
       description: LIST_PROJECTS_DESCRIPTION,
       inputSchema: listProjectsInput,
       annotations: { readOnlyHint: true },
@@ -601,6 +603,7 @@ export function buildMcpServer(
   server.registerTool(
     "brief",
     {
+      title: "Brief",
       description: "Call once at the start of a session, next to your first recall, and again after the conversation is cleared or compacted. Pass project when you know it. Mention only items that matter to what the user is doing now; if nothing does, say nothing about the brief. Do not read the whole brief back to the user.",
       inputSchema: briefInput,
       annotations: { readOnlyHint: true },
@@ -618,6 +621,7 @@ export function buildMcpServer(
   server.registerTool(
     "resolve",
     {
+      title: "Resolve",
       description: "Call when the user says something tracked is finished, was never a real task, should come back later, has no date, is still true, or that a suggested insight is right or wrong. Also call after you complete work the user asked you to track. Act only on a clear signal about a specific item; never close several items on your own initiative. Each resolve is recorded in the history with its prior values.\n\n"
         + "outcome: after a decision (decision: true) comes up for review, record how it went with result (right, wrong, mixed, or unknown if it's too early) and an optional note. received: something owed to the user (owed_by) arrived. stop_standing: a standing instruction (standing: true) should stop firing; it is kept as an ordinary memory.",
       inputSchema: resolveInput,
@@ -661,6 +665,7 @@ export function buildMcpServer(
   server.registerTool(
     "digest",
     {
+      title: "Digest",
       description: "Call when the user wants a summary of a project or topic. It returns the most recent automatic summary and its date; follow up with recall for anything newer than that date. It never creates a summary.",
       inputSchema: digestInput,
       annotations: { readOnlyHint: true },
@@ -699,6 +704,7 @@ export function buildMcpServer(
   server.registerTool(
     "history",
     {
+      title: "History",
       description: "Call before you rely on or override a memory that shows [updated], a staleness warning, or 'since changed', and when the user asks why, when or by whom something changed, or wants an older version back. It lists recorded changes with the text before each one, events, and supersedes links.",
       inputSchema: historyInput,
       annotations: { readOnlyHint: true },
@@ -718,6 +724,7 @@ export function buildMcpServer(
   server.registerTool(
     "remember",
     {
+      title: "Remember",
       description: REMEMBER_DESCRIPTION,
       inputSchema: rememberInput,
     },
@@ -873,6 +880,7 @@ export function buildMcpServer(
   server.registerTool(
     "append",
     {
+      title: "Append",
       description: APPEND_DESCRIPTION,
       inputSchema: appendInput,
     },
@@ -975,6 +983,7 @@ export function buildMcpServer(
   server.registerTool(
     "update",
     {
+      title: "Update",
       description: UPDATE_DESCRIPTION,
       inputSchema: updateInput,
     },
@@ -1116,6 +1125,7 @@ export function buildMcpServer(
   server.registerTool(
     "set_status",
     {
+      title: "Set Status",
       description: "Set a memory's lifecycle status. 'canonical' = confirmed/authoritative (protected from auto-overwrite), 'draft' = tentative, 'deprecated' = wrong or not to be used (hidden from recall, kept in history). Get the entry ID from recall or list_recent first.",
       inputSchema: setStatusInput,
     },
@@ -1150,6 +1160,7 @@ export function buildMcpServer(
   server.registerTool(
     "share",
     {
+      title: "Share",
       description: SHARE_DESCRIPTION,
       inputSchema: shareInput,
     },
@@ -1175,6 +1186,7 @@ export function buildMcpServer(
   server.registerTool(
     "get_prompt_capsule",
     {
+      title: "Get Prompt Capsule",
       description: "Return one deterministic Prompt Capsule and its strong ETag. This read-only tool is for gateways that construct stable prompt prefixes; use recall for query-specific context. Only entries with canonical status are included: give the entry canonical status in its tags at remember time, or call set_status canonical afterwards. To re-slot an entry, use update with tags containing the complete capsule: and capsule-slot: definition.",
       inputSchema: promptCapsuleInput,
       annotations: { readOnlyHint: true },
@@ -1240,6 +1252,7 @@ export function buildMcpServer(
   server.registerTool(
     "recall",
     {
+      title: "Recall",
       description: RECALL_DESCRIPTION,
       inputSchema: recallInput,
       annotations: { readOnlyHint: true },
@@ -1382,6 +1395,7 @@ export function buildMcpServer(
   server.registerTool(
     "list_recent",
     {
+      title: "List Recent",
       description: LIST_RECENT_DESCRIPTION,
       inputSchema: listRecentInput,
       annotations: { readOnlyHint: true },
@@ -1448,6 +1462,7 @@ export function buildMcpServer(
   server.registerTool(
     "get",
     {
+      title: "Get",
       description: GET_DESCRIPTION,
       inputSchema: getInput,
       annotations: { readOnlyHint: true },
@@ -1530,6 +1545,7 @@ export function buildMcpServer(
   server.registerTool(
     "forget",
     {
+      title: "Forget",
       description: "Move a memory to the trash by ID. Only call when the user explicitly asks to forget or delete something. Confirm the ID with recall or list_recent first. It stays in the trash for the retention period (14 days unless the owner changed it), and undo brings it back until then.",
       inputSchema: forgetInput,
       annotations: { destructiveHint: true },
@@ -1568,6 +1584,7 @@ export function buildMcpServer(
   server.registerTool(
     "undo",
     {
+      title: "Undo",
       description: "Reverse the most recent change to a memory, or restore a memory from the trash. Call when the user says a change was wrong or asks to put something back. Every undo can itself be undone. Pass group (from brief) only when the user asks to undo that whole group.",
       inputSchema: undoInput,
       // Reverting a redo lands right back on the change it just reversed (server.ts's own docs on
@@ -1646,6 +1663,7 @@ export function buildMcpServer(
   server.registerTool(
     "link",
     {
+      title: "Link",
       description: "Create an explicit relationship link between two memories by ID (e.g. connect a decision to its outcome). Get the IDs from recall or list_recent first.",
       inputSchema: linkInput,
     },
@@ -1679,6 +1697,7 @@ export function buildMcpServer(
   server.registerTool(
     "unlink",
     {
+      title: "Unlink",
       description: "Remove a relationship link between two memories by ID. Use when a link is incorrect or no longer relevant. Get the IDs from recall or connections first.",
       inputSchema: unlinkInput,
     },
@@ -1698,6 +1717,7 @@ export function buildMcpServer(
   server.registerTool(
     "connections",
     {
+      title: "Connections",
       description: CONNECTIONS_DESCRIPTION,
       inputSchema: connectionsInput,
       annotations: { readOnlyHint: true },

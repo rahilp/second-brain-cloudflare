@@ -306,27 +306,41 @@ describe("POST /update and the MCP update tool write identical state (#289)", ()
       },
     },
     {
-      name: "(c) extraction flattens whitespace, including inside a fenced code block",
+      name: "(c) extraction keeps line breaks, list structure and fenced code blocks",
       world: { seed: { content: "old runbook", tags: ["ops"] } },
-      content: "Runbook:\n\n1. drain\n2. deploy\n\n```sh\nnpm run deploy\n```\n\nTicket #4821",
+      content: "Runbook #deploy-notes\n\n1. drain\n2. deploy\n\n```sh\nnpm run deploy\n```\n\nTicket #4821",
       expect: (s) => {
-        // Spelled out because it is destructive and, for the MCP path, new: the private copy
-        // stored content verbatim. extractHashtags collapses every whitespace run to one
-        // space and removes named #tokens, so line breaks, list structure and code fences do
-        // not survive a replacement. This is not a regression — captureEntry has always done
-        // it, so `remember` through this same transport produces a byte-identical row, and
-        // POST /update already did it. Divergence was the bug; this is what agreeing with
-        // the rest of the write path costs.
+        // A replacement keeps its shape: update uses the line-preserving extraction
+        // (extractHashtagsKeepLines), so only the named #tokens are removed. Capture still
+        // flattens to one line; update used to as well, which destroyed lists and code fences.
+        //
+        // `#deploy-notes` is one tag: a hyphen between word runs is part of the tag.
         //
         // `#4821` stays in the content and does NOT become a tag: a bare number is an issue
         // reference, and reading it as a tag produced rows carrying twenty numeric "tags"
         // from synced PR bodies (src/text/hashtags.ts).
-        //
-        // `append` deliberately does NOT flatten: it embeds the addition verbatim after a
-        // "[Update <date>]: " separator (src/capture/store.ts), so newlines survive there.
-        // Reach for append, not update, when the text's shape matters.
-        expect(s.row!.content).toBe("Runbook: 1. drain 2. deploy ```sh npm run deploy ``` Ticket #4821");
-        expect(tagsOf(s)).toEqual(["ops"]);
+        expect(s.row!.content).toBe("Runbook\n\n1. drain\n2. deploy\n\n```sh\nnpm run deploy\n```\n\nTicket #4821");
+        expect(tagsOf(s)).toEqual(["ops", "deploy-notes"]);
+      },
+    },
+    {
+      name: "(c) a hashtag naming a Worker-owned marker stays in the content and mints no tag",
+      world: { seed: { content: "old note", tags: ["work"] } },
+      content: "Priya #owed-to-me the slides #conflict-held #rolled-up #user-edited #deck-review",
+      expect: (s) => {
+        // These markers flip commitment direction, hide rows from brief and penalise recall.
+        // A hashtag is lifted after the reserved-tag guard, so the extractor refuses them itself.
+        expect(s.row!.content).toBe("Priya #owed-to-me the slides #conflict-held #rolled-up #user-edited");
+        expect(tagsOf(s)).toEqual(["work", "deck-review"]);
+      },
+    },
+    {
+      name: "(c) hashtags inside a fenced code block are code, not tags",
+      world: { seed: { content: "old snippet", tags: ["c"] } },
+      content: "Header #snippets\n\n```c\n#include <stdio.h>\nint  x = 1;\n```\n\n~~~css\n#main-nav { color: red; }\n~~~",
+      expect: (s) => {
+        expect(s.row!.content).toBe("Header\n\n```c\n#include <stdio.h>\nint  x = 1;\n```\n\n~~~css\n#main-nav { color: red; }\n~~~");
+        expect(tagsOf(s)).toEqual(["c", "snippets"]);
       },
     },
     {

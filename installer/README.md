@@ -15,7 +15,7 @@ Non-technical users should download the signed installers from the [latest GitHu
 
 | What | Why | Install |
 | --- | --- | --- |
-| Rust (stable, 1.82+) | the app core | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
+| Rust (stable, 1.94+) | the app core | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
 | Node.js 20+ | UI build + Worker bundling | [nodejs.org](https://nodejs.org) |
 | Tauri system deps | webview toolchain | macOS: Xcode Command Line Tools (`xcode-select --install`). Windows: [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) + [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (preinstalled on Windows 10 1803+). |
 

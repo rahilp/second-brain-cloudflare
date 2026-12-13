@@ -2,6 +2,20 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.2.1] - 2026-12-13
+
+**Fixes**
+
+- An AI client that opens the MCP connection's live event stream (`GET /mcp`) no longer hangs. The Worker read every response to completion before passing it on, and that stream stays open, so the request never returned. Only `POST` responses are read now. Thanks to @nerimoe.
+- Replacing a memory with `update` keeps its line breaks. Lists, paragraphs, Markdown hard breaks and code blocks used to be flattened onto one line; `remember` is unchanged. Inside a code block nothing is treated as a hashtag, so `#include` or a CSS `#main-nav` survive. Thanks to @gonghailink.
+- A hyphenated hashtag is one tag: `#motion-idea` is tagged `motion-idea`, not `motion` with `-idea` left in the text. A `#` inside a URL or a word (`guide#getting-started`, `foo#bar`) is no longer read as a hashtag, and hashtags that name one of Second Brain's own markers (such as `#owed-to-me` or `#conflict-held`) stay in the text instead of becoming tags. Memories tagged before this release keep their old tags. Thanks to @lethaldosestudios.
+- Every tool has a display name ("List Recent", "Set Status", …), so apps that show tool names, such as ChatGPT, no longer show `list_recent`. Tool names and behaviour are unchanged. Thanks to @yusoofsh.
+
+**Other**
+
+- The desktop app moves to current versions of its random-number, hashing and folder-lookup libraries (`rand` 0.10, `sha1`/`sha2` 0.11, `base64` 0.23, `dirs` 7). The password breach check, the Cloudflare sign-in challenge and Worker upload hashes produce the same values as before (tests pin each against known vectors), and generated passwords keep their format. Building the app from source now needs Rust 1.94 or newer.
+- The macOS `.dmg` on the release page is now the notarized copy with its ticket stapled, so it opens cleanly even offline. Earlier releases uploaded it before stapling.
+
 ## [4.2.0] - 2026-12-13
 
 **New**
