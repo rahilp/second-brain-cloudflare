@@ -12,7 +12,7 @@ use crate::app_menus::AppMenus;
 use crate::i18n::{self, AppLocale, Key, Locale};
 use crate::rotate::{self, RotateOutcome};
 use crate::worker_url::subdomain_of;
-use crate::{cli_config, cli_install, hook_install, mcp_config, node_runtime, password_check, secure_store, windows, worker_bundle};
+use crate::{cli_config, cli_install, hook_install, mcp_config, node_launcher, node_runtime, password_check, secure_store, windows, worker_bundle};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -985,11 +985,18 @@ enum NodeChoice {
 }
 
 impl NodeChoice {
-    /// What the installer is told to register.
-    fn path(&self) -> Option<&std::path::Path> {
+    /// What the installer is told to register as `SECOND_BRAIN_NODE`. On
+    /// Windows that is a path every shell reads as one word, because the
+    /// command that starts with it is run by Git Bash, `cmd` or either
+    /// PowerShell and a quoted first word is a parse error in PowerShell: the
+    /// private runtime goes through the app's `sb-node.exe` launcher and the
+    /// person's own `node` through `PATH` unless its path is already one word
+    /// (see `node_launcher`). Elsewhere it is the node's own path. Blocking:
+    /// it may copy the runtime.
+    fn registered(&self) -> Option<std::path::PathBuf> {
         match self {
-            NodeChoice::System(path) => path.as_deref(),
-            NodeChoice::Private(path) => Some(path),
+            NodeChoice::System(path) => node_launcher::system_for_hooks(path.as_deref()),
+            NodeChoice::Private(path) => Some(node_launcher::for_hooks(path)),
         }
     }
 
@@ -1084,7 +1091,7 @@ async fn install_hooks(app: &AppHandle, tool: mcp_config::Tool, tool_id: &str, h
                 return (HooksOutcome::from_config_error(&e), false);
             }
         }
-        if let Err(e) = hook_install::install(tool, &info.auth_token, node.path()) {
+        if let Err(e) = hook_install::install(tool, &info.auth_token, node.registered().as_deref()) {
             log::warn!("hook install for {tool:?} failed: {e}");
             let outcome = if e.needs_attention() { HooksOutcome::NeedsAttention } else { HooksOutcome::Failed };
             return (outcome, false);
@@ -5544,11 +5551,22 @@ mod hooks_tests {
     #[test]
     fn the_hooks_node_is_the_private_one_only_for_the_record() {
         let system = NodeChoice::System(Some("/usr/local/bin/node".into()));
-        assert_eq!(system.path(), Some(std::path::Path::new("/usr/local/bin/node")));
         assert_eq!(system.private(), None);
-        assert_eq!(NodeChoice::System(None).path(), None);
         let private = NodeChoice::Private("/data/runtime/node-v1/bin/node".into());
-        assert_eq!(private.path(), private.private());
-        assert!(private.path().is_some());
+        assert_eq!(private.private(), Some(std::path::Path::new("/data/runtime/node-v1/bin/node")));
+    }
+
+    /// What the installers are told to register. Off Windows nothing changes:
+    /// the person's node by its path (or `node` from PATH when there is none)
+    /// and the private runtime by its own path. On Windows the same inputs go
+    /// through the launcher rules, which `node_launcher` tests in detail.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_registered_node_is_unchanged_off_windows() {
+        let system = NodeChoice::System(Some("/usr/local/bin/node".into()));
+        assert_eq!(system.registered(), Some(std::path::PathBuf::from("/usr/local/bin/node")));
+        assert_eq!(NodeChoice::System(None).registered(), None);
+        let private = NodeChoice::Private("/data/runtime/node-v1/bin/node".into());
+        assert_eq!(private.registered(), Some(std::path::PathBuf::from("/data/runtime/node-v1/bin/node")));
     }
 }

@@ -53,8 +53,22 @@ function quoteCommandPath(file) {
 
 // SECOND_BRAIN_NODE names an absolute node binary for a computer where node is
 // not on PATH (the desktop app's private runtime). Unset = a bare `node`.
-function nodeCommand(env = process.env) {
-  return env.SECOND_BRAIN_NODE ? quoteCommandPath(env.SECOND_BRAIN_NODE) : 'node';
+//
+// On Windows a plain absolute path (what the desktop app registers: its
+// sb-node.exe launcher, in a folder with no spaces) is written bare. A quoted
+// word at the start of a command is a parse error in PowerShell, which a host
+// may run hooks in, while a bare path runs the same in Git Bash, PowerShell and
+// cmd. Any other path stays quoted, as before.
+const BARE_WINDOWS_PATH = /^[A-Za-z]:\/[A-Za-z0-9_.\/~-]+$/;
+
+function nodeCommand(env = process.env, platform = process.platform) {
+  const node = env.SECOND_BRAIN_NODE;
+  if (!node) return 'node';
+  if (platform === 'win32') {
+    const normalized = normalizePathForCommand(node);
+    return BARE_WINDOWS_PATH.test(normalized) ? normalized : `"${normalized}"`;
+  }
+  return quoteCommandPath(node);
 }
 
 function hookCommand(hooksDir, script) {

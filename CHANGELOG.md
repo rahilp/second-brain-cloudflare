@@ -19,7 +19,7 @@ All notable changes to Second Brain are documented here. Version numbers match `
 **Fixes**
 
 - Windows: the OpenCode installer (`install.ps1`) no longer fails to load in PowerShell, and the hook installers accept a `settings.json` saved with a byte-order mark (Notepad and PowerShell 5.1 write one).
-- Windows: with the desktop app's own Node.js, the Claude Code hook is registered as a PowerShell command, because a quoted program path at the start of a command is a syntax error in PowerShell.
+- Windows: session hooks that use the desktop app's own Node.js now run in every shell an AI tool may start them in (Git Bash, `cmd`, Windows PowerShell and PowerShell 7). A quoted program path at the start of a command is a syntax error in PowerShell, so the app keeps `sb-node.exe`, a hard link to its Node.js, in `%LOCALAPPDATA%\SecondBrain\bin`, a folder with no spaces, and the Claude Code, Cursor, Codex CLI and Devin installers register `sb-node.exe "<script>"` with no quotes on the first word. It is a real executable, so the hook's stdin and exit code reach Node unchanged, and it is refreshed when the app's Node.js version changes. On a computer whose user name has a space the 8.3 short name of that folder is used, and where there is none the hooks name the runtime directly as before. A Node.js you installed yourself under `C:\Program Files` is registered as plain `node`. Re-running Connect, or an installer by hand, replaces the entries an earlier release wrote, including the PowerShell-only form from the previous fix; the Claude Code entry no longer has a `"shell"` field.
 
 ## [4.1.1] - 2026-12-12
 

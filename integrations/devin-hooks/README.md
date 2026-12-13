@@ -110,6 +110,14 @@ round trip. A fresh or strict-JSON config is merged normally.
 
 **Restart open Devin sessions after installing** so they load the new hooks.
 
+On Windows, `SECOND_BRAIN_NODE` is registered without quotes when it is a plain
+absolute path (the desktop app's `sb-node.exe` launcher in
+`%LOCALAPPDATA%\SecondBrain\bin`), because a quoted program path at the start
+of a command is a syntax error in PowerShell and a bare one runs the same in Git
+Bash, `cmd` and PowerShell. Any other path stays quoted. See
+[`claude-code-hooks`](../claude-code-hooks/README.md#second_brain_node-on-windows)
+for the reasoning.
+
 ### Where the hooks are registered
 
 The installer writes the **user-level** config, so one install covers every

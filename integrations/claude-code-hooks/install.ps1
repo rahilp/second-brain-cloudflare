@@ -142,23 +142,25 @@ delete settings['second-brain-hooks']; // the old idempotency marker
 
 if (MODE !== 'uninstall') {
   const q = (p) => `"${p.replace(/"/g, '\\"')}"`;
-  const privateNode = process.env.SECOND_BRAIN_NODE;
-  // The shell is fixed in the entry when node is a quoted path. Claude Code runs a
-  // hook under Git Bash if it is installed and under PowerShell if not, and a
-  // leading quoted path is a parse error in PowerShell (a string followed by a
-  // stray token) while `& "..." "..."` is a parse error in bash. A plain `node`
-  // parses in both, so it keeps the default shell.
-  const entry = (script, extra) => privateNode
-    ? { type: 'command', shell: 'powershell', command: `& ${q(privateNode.replace(/\\/g, '/'))} ${q(`${HOOKS_DIR}/${script}`)}`, ...extra }
-    : { type: 'command', command: `node ${q(`${HOOKS_DIR}/${script}`)}`, ...extra };
+  // The program word of the command. On Windows a plain absolute path, which is
+  // what the desktop app registers (its sb-node.exe launcher, in a folder with no
+  // spaces), is written bare: a quoted word first is a parse error in PowerShell,
+  // which some hosts run hooks in, while a bare path runs the same in Git Bash,
+  // PowerShell and cmd. Any other path stays quoted, as before.
+  const word = (p) => {
+    if (process.platform !== 'win32') return q(p);
+    const n = p.replace(/\\/g, '/');
+    return /^[A-Za-z]:\/[A-Za-z0-9_.\/~-]+$/.test(n) ? n : q(n);
+  };
+  const nodeCmd = process.env.SECOND_BRAIN_NODE ? word(process.env.SECOND_BRAIN_NODE) : 'node';
   settings.hooks.SessionStart.push({
     matcher: 'startup|clear|compact',
-    hooks: [entry('session-start.js')],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-start.js`)}` }],
   });
   settings.hooks.SessionEnd.push({
     // SessionEnd hooks share a 1.5 s budget unless an entry asks for more; the
     // capture waits on an embedding and often a model call before the reply.
-    hooks: [entry('session-end.js', { timeout: 30 })],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-end.js`)}`, timeout: 30 }],
   });
 }
 for (const ev of ['SessionStart', 'SessionEnd']) if (!settings.hooks[ev].length) delete settings.hooks[ev];

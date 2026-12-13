@@ -201,13 +201,18 @@ jobs:
   # Windows machine. The desktop job above compiles and tests the Rust side; this
   # one covers what the app hands the user's computer. PowerShell scripts are
   # parsed by BOTH shells that may run them: Windows PowerShell 5.1 (powershell.exe,
-  # what the desktop app starts) and PowerShell 7. The smoke test installs the
-  # Claude Code hooks into a throwaway profile, checks settings.json, and runs the
-  # registered SessionStart command in each shell Claude Code may use. No secrets:
-  # the smoke test uses a dummy credential for a port nothing listens on.
+  # what the desktop app starts) and PowerShell 7. The smoke test installs every
+  # hook installer that takes SECOND_BRAIN_NODE (Claude Code, Cursor, Codex, Devin,
+  # OpenCode) into a throwaway profile, with the plain `node` form and with the
+  # desktop app's private-node launcher (sb-node.exe, from a runtime in a folder
+  # with a space), re-installs over the entries earlier releases wrote, and runs
+  # the registered commands in each shell a host may use (Git Bash, Windows
+  # PowerShell 5.1, PowerShell 7, cmd), piping JSON on stdin and checking the exit
+  # code comes back. No secrets: it uses a dummy credential for a port nothing
+  # listens on.
   hooks-windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4

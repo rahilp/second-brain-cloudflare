@@ -109,7 +109,17 @@ delete settings['second-brain-hooks']; // the old idempotency marker
 
 if (MODE !== 'uninstall') {
   const q = (p) => `"${p.replace(/"/g, '\\"')}"`;
-  const nodeCmd = process.env.SECOND_BRAIN_NODE ? q(process.env.SECOND_BRAIN_NODE) : 'node';
+  // The program word of the command. On Windows a plain absolute path, which is
+  // what the desktop app registers (its sb-node.exe launcher, in a folder with no
+  // spaces), is written bare: a quoted word first is a parse error in PowerShell,
+  // which some hosts run hooks in, while a bare path runs the same in Git Bash,
+  // PowerShell and cmd. Any other path stays quoted, as before.
+  const word = (p) => {
+    if (process.platform !== 'win32') return q(p);
+    const n = p.replace(/\\/g, '/');
+    return /^[A-Za-z]:\/[A-Za-z0-9_.\/~-]+$/.test(n) ? n : q(n);
+  };
+  const nodeCmd = process.env.SECOND_BRAIN_NODE ? word(process.env.SECOND_BRAIN_NODE) : 'node';
   settings.hooks.SessionStart.push({
     matcher: 'startup|clear|compact',
     hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-start.js`)}` }],
