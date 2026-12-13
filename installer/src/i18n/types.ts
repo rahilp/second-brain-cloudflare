@@ -450,6 +450,11 @@ export type Messages = {
     setupCli: string;
     settingUp: string;
     cliDone: string;
+    cliOtherBrain: string;
+    cliOtherBrainHooks: string;
+    cliSwitch: string;
+    cliKeep: string;
+    cliKept: string;
     installing: string;
     installed: string;
     reopenTerminal: string;

@@ -670,6 +670,12 @@ export const it: Messages = {
     setupCli: "Configura CLI",
     settingUp: "Configurazione…",
     cliDone: "Fatto. Il comando brain è pronto nel terminale.",
+    cliOtherBrain:
+      "La riga di comando è configurata per un altro Second Brain ({host}). Vuoi passare a questo?",
+    cliOtherBrainHooks: "Anche il salvataggio automatico delle sessioni su questo computer userà questo Second Brain.",
+    cliSwitch: "Passa a questo",
+    cliKeep: "Mantieni quello attuale",
+    cliKept: "Lasciato com'era. La riga di comando usa ancora l'altro Second Brain.",
     installing: "Installazione…",
     installed: "Installato ✓",
     reopenTerminal: "Il comando brain è pronto. Riapri il terminale se non lo trovi.",

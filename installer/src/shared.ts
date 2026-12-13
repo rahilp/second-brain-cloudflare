@@ -64,6 +64,9 @@ export interface CliStatus {
   npmAvailable: boolean;
 }
 
+/** `connect_cli`: written, or paused because the file names another brain. */
+type CliConnect = { status: "written"; path: string } | { status: "otherBrain"; host: string };
+
 export function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   attrs: Record<string, string> = {},
@@ -321,18 +324,8 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
         status = { installed: false, npmAvailable: false };
       }
 
-      setupBtn.addEventListener("click", async () => {
-        setupBtn.disabled = true;
-        setupBtn.textContent = t("tools.settingUp");
-        try {
-          await invoke("connect_cli");
-        } catch (e) {
-          setupBtn.disabled = false;
-          setupBtn.textContent = t("tools.setupCli");
-          sub.textContent = String(e);
-          return;
-        }
-
+      // After the config file is written: install the command if needed.
+      const finishSetup = async () => {
         if (status.installed) {
           setupBtn.textContent = t("common.connected");
           sub.textContent = t("tools.cliDone");
@@ -363,7 +356,51 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
         const copy = h("button", { class: "btn-ghost" }, [t("common.copyCommand")]);
         copy.addEventListener("click", () => void copyText(CLI_INSTALL_COMMAND, copy));
         actions.replaceChildren(copy);
-      });
+      };
+
+      const runSetup = async (force: boolean) => {
+        setupBtn.disabled = true;
+        setupBtn.textContent = t("tools.settingUp");
+        actions.replaceChildren(setupBtn);
+        let result: CliConnect;
+        try {
+          result = await invoke<CliConnect>("connect_cli", { force });
+        } catch (e) {
+          setupBtn.disabled = false;
+          setupBtn.textContent = t("tools.setupCli");
+          sub.textContent = String(e);
+          return;
+        }
+
+        if (result.status === "otherBrain") {
+          // The shared settings file names another Second Brain: nothing was
+          // written. Ask, in plain words, before moving it.
+          const switchBtn = h("button", { class: "btn-secondary" }, [t("tools.cliSwitch")]);
+          const keepBtn = h("button", { class: "btn-ghost" }, [t("tools.cliKeep")]);
+          switchBtn.addEventListener("click", () => {
+            switchBtn.disabled = true;
+            keepBtn.disabled = true;
+            void runSetup(true);
+          });
+          keepBtn.addEventListener("click", () => {
+            setupBtn.disabled = false;
+            setupBtn.textContent = t("tools.setupCli");
+            actions.replaceChildren(setupBtn);
+            sub.textContent = t("tools.cliKept");
+          });
+          sub.replaceChildren(
+            t("tools.cliOtherBrain", { host: result.host }),
+            h("br"),
+            t("tools.cliOtherBrainHooks"),
+          );
+          actions.replaceChildren(switchBtn, keepBtn);
+          return;
+        }
+
+        await finishSetup();
+      };
+
+      setupBtn.addEventListener("click", () => void runSetup(false));
     })();
 
     return h("div", { class: "row" }, [
