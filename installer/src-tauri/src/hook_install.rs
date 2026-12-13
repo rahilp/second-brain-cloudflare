@@ -42,7 +42,7 @@ pub const BUNDLED: [(&str, &Dir<'static>); 6] = [
 
 /// Matches `identifier` in tauri.conf.json. Kept literal (not read from the
 /// Tauri context) so the folder can never move because of a config change.
-const APP_IDENTIFIER: &str = "com.secondbrain.desktop";
+pub(crate) const APP_IDENTIFIER: &str = "com.secondbrain.desktop";
 
 /// The stable, app-owned root the hook folders are written to:
 /// macOS `~/Library/Application Support/com.secondbrain.desktop/integrations`,

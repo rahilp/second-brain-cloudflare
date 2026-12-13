@@ -17,6 +17,7 @@ mod i18n;
 mod logging;
 mod mcp_config;
 mod migration;
+mod node_runtime;
 mod password_check;
 mod rotate;
 mod secure_store;
