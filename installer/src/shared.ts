@@ -2,6 +2,7 @@
 // window (details.ts). The webview only ever handles URLs and booleans -
 // tokens stay in the Rust core.
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
 import { teamCardKeys, type ConnectionRole } from "./connection-role";
 
@@ -18,20 +19,37 @@ export interface ToolStatus {
   devin: boolean;
   codex: boolean;
   opencode: boolean;
-  /** `node` resolves on this computer; the session hooks need it. */
+  /** A new enough `node` resolves on this computer; the session hooks need it. */
   nodeAvailable: boolean;
+  /** MB the first Connect with saving on will download, or null when none. */
+  nodeDownloadMb: number | null;
 }
 
 /** What `connect_tool` did with the session hooks once MCP was connected. */
-export type HooksOutcome = "notRequested" | "installed" | "nodeMissing" | "failed" | "otherBrain";
+export type HooksOutcome = "notRequested" | "installed" | "runtimeFailed" | "failed" | "otherBrain";
+
+/** `hooks-runtime-progress`: the one-time download behind automatic saving. */
+interface RuntimeProgress {
+  tool: string;
+  received: number;
+  total: number;
+}
+
+/** The row's line while that download runs. */
+export function settingUpMessage(received: number, total: number): string {
+  const mb = String(Math.max(1, Math.ceil(total / 1_000_000)));
+  if (total <= 0 || received <= 0) return t("tools.runtimeSettingUp", { mb });
+  const percent = String(Math.min(100, Math.floor((received * 100) / total)));
+  return t("tools.runtimeProgress", { percent, mb });
+}
 
 /** Sentence shown under a tool row after a successful Connect. */
 export function connectedMessage(hooks: HooksOutcome): string {
   switch (hooks) {
     case "installed":
       return t("tools.doneWithHooks");
-    case "nodeMissing":
-      return t("tools.hooksNeedNode");
+    case "runtimeFailed":
+      return t("tools.hooksRuntimeFailed");
     case "failed":
       return t("tools.hooksFailed");
     case "otherBrain":
@@ -212,8 +230,8 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
     ]),
     h("div", { class: "row-sub" }, [t("tools.saveSessionsHint")]),
   ]);
-  if (!tools.nodeAvailable) {
-    optIn.append(h("div", { class: "row-sub row-note" }, [t("tools.saveSessionsNoNode")]));
+  if (tools.nodeDownloadMb) {
+    optIn.append(h("div", { class: "row-sub" }, [t("tools.saveSessionsDownload", { mb: String(tools.nodeDownloadMb) })]));
   }
 
   const localTool = (title: string, id: string, installed: boolean) => {
@@ -230,6 +248,13 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
       btn.addEventListener("click", async () => {
         btn.disabled = true;
         btn.textContent = t("common.connecting");
+        sub.classList.remove("row-note");
+        // Only the first Connect with saving on, on a computer without Node.js,
+        // downloads anything; this row shows it while it runs.
+        const unlisten = await listen<RuntimeProgress>("hooks-runtime-progress", (e) => {
+          if (e.payload.tool !== id) return;
+          sub.textContent = settingUpMessage(e.payload.received, e.payload.total);
+        });
         try {
           const result = await invoke<{ hooks: HooksOutcome }>("connect_tool", {
             tool: id,
@@ -237,8 +262,8 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
           });
           sub.textContent = connectedMessage(result.hooks);
           // MCP is connected either way. The button stays live so the person
-          // can tick "Save my sessions automatically" afterwards, or retry
-          // once Node.js is installed, and click again.
+          // can tick "Save my sessions automatically" afterwards, or retry the
+          // automatic saving part (a failed download included), and click again.
           const warn = result.hooks !== "notRequested" && result.hooks !== "installed";
           sub.classList.toggle("row-note", warn);
           btn.textContent = t("tools.connectAgain");
@@ -248,6 +273,8 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
           btn.textContent = t("common.connect");
           btn.disabled = false;
           sub.textContent = String(e);
+        } finally {
+          unlisten();
         }
       });
       actions.append(btn);

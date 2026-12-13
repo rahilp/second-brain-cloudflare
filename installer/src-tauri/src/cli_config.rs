@@ -90,6 +90,16 @@ pub fn write_config_for_hooks(
     worker_url: &str,
     auth_token: &str,
 ) -> Result<SharedConfig, CliConfigError> {
+    if names_other_brain(home, worker_url)? {
+        return Ok(SharedConfig::OtherBrain);
+    }
+    write_config(home, worker_url, auth_token).map(|_| SharedConfig::Written)
+}
+
+/// The shared config file names a brain other than `worker_url`. Missing,
+/// empty, or naming no brain is `false`. Read-only, so a Connect can find out
+/// before doing anything else on the hooks' behalf.
+pub fn names_other_brain(home: &Path, worker_url: &str) -> Result<bool, CliConfigError> {
     let existing = match fs::read_to_string(config_path(home)) {
         Ok(text) if !text.trim().is_empty() => {
             let root: Value = serde_json::from_str(&text).map_err(|_| CliConfigError::Malformed)?;
@@ -97,10 +107,7 @@ pub fn write_config_for_hooks(
         }
         _ => None,
     };
-    match existing {
-        Some(url) if !url.trim().is_empty() && !same_worker(&url, worker_url) => Ok(SharedConfig::OtherBrain),
-        _ => write_config(home, worker_url, auth_token).map(|_| SharedConfig::Written),
-    }
+    Ok(matches!(existing, Some(url) if !url.trim().is_empty() && !same_worker(&url, worker_url)))
 }
 
 /// Creates a new file that only its owner can read, failing if it exists. On
@@ -247,9 +254,21 @@ impl Invocation {
     /// background process that keeps the pipes open after the command exits
     /// delays the result by at most a couple of seconds.
     pub fn run(&self, timeout: std::time::Duration) -> std::io::Result<Option<std::process::Output>> {
+        self.run_with(timeout, |_| {})
+    }
+
+    /// [`Invocation::run`], after `configure` adjusts the command. Meant for
+    /// the environment: a value passed this way never becomes part of a
+    /// command line, so no shell or `cmd.exe` quoting is involved.
+    pub fn run_with(
+        &self,
+        timeout: std::time::Duration,
+        configure: impl FnOnce(&mut Command),
+    ) -> std::io::Result<Option<std::process::Output>> {
         use std::process::Stdio;
         use std::time::Instant;
         let mut cmd = self.command();
+        configure(&mut cmd);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         {
@@ -440,11 +459,6 @@ pub fn cli_installed() -> bool {
 /// `npm` resolvable → we can offer to install the CLI for them.
 pub fn npm_available() -> bool {
     resolves("npm")
-}
-
-/// `node` resolvable → the session hooks can run (every hook is a Node script).
-pub fn node_available() -> bool {
-    resolves("node")
 }
 
 /// Quotes one argument for the shell [`login_shell_for`] uses on `platform`:

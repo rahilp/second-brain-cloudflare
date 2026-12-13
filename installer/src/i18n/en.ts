@@ -711,9 +711,11 @@ export const en: Messages = {
     saveSessions: "Save my sessions automatically",
     saveSessionsHint:
       "When you connect an app below, it also recalls what it needs from your Second Brain at the start of each session and saves a short summary when the session ends. This sends text from your conversations to your own Second Brain.",
-    saveSessionsNoNode: "This needs Node.js, which isn't installed on this computer. Connect will still add the link.",
+    saveSessionsDownload: "The first time, Connect downloads a one-time component this needs (about {mb} MB).",
+    runtimeSettingUp: "Setting up… (one-time, about {mb} MB)",
+    runtimeProgress: "Setting up… {percent}% (one-time, about {mb} MB)",
     doneWithHooks: "Done. Restart the tool. It will recall your context when a session starts and save the session when it ends.",
-    hooksNeedNode: "Connected. Automatic recall and saving need Node.js. Install it from nodejs.org, then click Connect again.",
+    hooksRuntimeFailed: "Connected. Couldn't finish setting up automatic saving. Check your internet connection and click Connect again.",
     hooksFailed: "Connected, but automatic recall and saving couldn't be set up. Click Connect again to retry.",
     hooksOtherBrain:
       "Connected. Automatic saving wasn't turned on: this computer already saves sessions to a different Second Brain, and that setting was left as it is.",

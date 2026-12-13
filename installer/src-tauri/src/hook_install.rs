@@ -360,17 +360,42 @@ pub fn scrub(text: &str, secret: &str) -> String {
     }
 }
 
+/// Runs one folder's installer the way [`installer_invocation`] builds it,
+/// with a deadline. With `node`, the installer gets `SECOND_BRAIN_NODE` (an
+/// absolute path) through its environment, never its command line, so the
+/// path needs no quoting for the login shell or PowerShell; it runs with that
+/// node and registers it in the hook command. Without, the variable is
+/// removed and the installer uses `node` from PATH. `Ok(None)` = timed out.
+pub fn run_installer(
+    root: &Path,
+    folder: &str,
+    node: Option<&Path>,
+    timeout: std::time::Duration,
+) -> std::io::Result<Option<std::process::Output>> {
+    installer_invocation(root, folder).run_with(timeout, |cmd| {
+        match node {
+            Some(node) => cmd.env("SECOND_BRAIN_NODE", node),
+            None => cmd.env_remove("SECOND_BRAIN_NODE"),
+        };
+    })
+}
+
 /// Extracts the bundled hooks to the app-owned folder and runs the tool's
-/// installer. Credentials must already be in the shared config file. Blocking;
-/// call it off the UI thread.
-pub fn install(tool: crate::mcp_config::Tool, auth_token: &str) -> Result<(), HookInstallError> {
+/// installer, with the private Node.js when `node` is given. Credentials must
+/// already be in the shared config file. Blocking; call it off the UI thread.
+/// The runtime is downloaded before this is called, so the lock below is
+/// never held for a download.
+pub fn install(
+    tool: crate::mcp_config::Tool,
+    auth_token: &str,
+    node: Option<&Path>,
+) -> Result<(), HookInstallError> {
     let root = integrations_root().ok_or(HookInstallError::NoDataDir)?;
     // Held through the installer run too, so a second Connect cannot refresh
     // the files under an installer that is reading them.
     let _guard = lock();
     extract_locked(&root).map_err(HookInstallError::Extract)?;
-    let output = installer_invocation(&root, folder_for(tool))
-        .run(INSTALL_TIMEOUT)
+    let output = run_installer(&root, folder_for(tool), node, INSTALL_TIMEOUT)
         .map_err(HookInstallError::Spawn)?
         .ok_or(HookInstallError::TimedOut)?;
     if output.status.success() {
@@ -629,6 +654,29 @@ mod tests {
         // No arguments after the script: the installer reuses config.json.
         assert!(!script.contains("http"));
         assert!(!script.to_lowercase().contains("token"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_private_node_reaches_the_installer_through_its_environment() {
+        let root = temp_root();
+        let folder = root.join("fake-hooks");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("install.sh"),
+            "printf '%s' \"${SECOND_BRAIN_NODE-unset}\" > \"$(dirname \"$0\")/seen\"\n",
+        )
+        .unwrap();
+        let node = PathBuf::from("/data/Application Support/runtime/node-v1/bin/node");
+        let out = run_installer(&root, "fake-hooks", Some(&node), INSTALL_TIMEOUT).unwrap().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(fs::read_to_string(folder.join("seen")).unwrap(), node.display().to_string());
+        // Never on the command line.
+        assert!(!installer_script(&root, "fake-hooks").contains("SECOND_BRAIN_NODE"));
+        // Without a private node the variable is absent, even if the app had one.
+        let out = run_installer(&root, "fake-hooks", None, INSTALL_TIMEOUT).unwrap().unwrap();
+        assert!(out.status.success());
+        assert_eq!(fs::read_to_string(folder.join("seen")).unwrap(), "unset");
     }
 
     #[test]

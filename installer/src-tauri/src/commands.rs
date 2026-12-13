@@ -12,7 +12,7 @@ use crate::app_menus::AppMenus;
 use crate::i18n::{self, AppLocale, Key, Locale};
 use crate::rotate::{self, RotateOutcome};
 use crate::worker_url::subdomain_of;
-use crate::{cli_config, hook_install, mcp_config, password_check, secure_store, windows, worker_bundle};
+use crate::{cli_config, hook_install, mcp_config, node_runtime, password_check, secure_store, windows, worker_bundle};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -753,15 +753,29 @@ pub struct ToolStatus {
     pub devin: bool,
     pub codex: bool,
     pub opencode: bool,
-    /// `node` resolves in the user's login shell. The session hooks are Node
-    /// scripts, so without it Connect sets up MCP only.
+    /// A `node` new enough for the session hooks resolves in the user's login
+    /// shell. Without one, the first Connect with automatic saving on
+    /// downloads a private copy ([`node_runtime`]).
     pub node_available: bool,
+    /// Size of that one-time download in MB, for the note under the checkbox.
+    /// `None` when a usable runtime is already there or this platform has none.
+    pub node_download_mb: Option<u64>,
 }
 
-/// Demo-only switch so the "needs Node.js" state can be shown and tested on a
-/// machine that has Node. Ignored outside dry-run.
+/// Demo-only switch that shows the private Node.js download on a machine that
+/// has Node: Connect plays a simulated download and writes nothing. Ignored
+/// outside dry-run.
 fn demo_hides_node(dry_run: bool) -> bool {
     dry_run && std::env::var_os("SECOND_BRAIN_DEMO_NO_NODE").is_some()
+}
+
+/// The download note is only worth showing when Connect would download.
+fn download_mb_if_needed(system_usable: bool, private_installed: bool) -> Option<u64> {
+    if system_usable || private_installed {
+        None
+    } else {
+        node_runtime::download_megabytes()
+    }
 }
 
 #[tauri::command]
@@ -770,13 +784,16 @@ pub async fn detect_tools(session: State<'_, SetupSession>) -> Result<ToolStatus
     // Resolving `node` goes through a login shell; keep it off the main thread.
     Ok(tauri::async_runtime::spawn_blocking(move || {
         let home = dirs::home_dir().unwrap_or_default();
+        let node_available = !hide_node && node_runtime::system_is_usable(node_runtime::system_node_major());
+        let private_installed = !hide_node && node_runtime::runtime_root().is_some_and(|r| node_runtime::installed(&r).is_some());
         ToolStatus {
             claude_code: mcp_config::detect(mcp_config::Tool::ClaudeCode, &home),
             cursor: mcp_config::detect(mcp_config::Tool::Cursor, &home),
             devin: mcp_config::detect(mcp_config::Tool::Devin, &home),
             codex: mcp_config::detect(mcp_config::Tool::Codex, &home),
             opencode: mcp_config::detect(mcp_config::Tool::OpenCode, &home),
-            node_available: !hide_node && cli_config::node_available(),
+            node_available,
+            node_download_mb: download_mb_if_needed(node_available, private_installed),
         }
     })
     .await
@@ -787,6 +804,7 @@ pub async fn detect_tools(session: State<'_, SetupSession>) -> Result<ToolStatus
         codex: false,
         opencode: false,
         node_available: false,
+        node_download_mb: None,
     }))
 }
 
@@ -798,13 +816,53 @@ pub enum HooksOutcome {
     /// The "Save my sessions automatically" box was not checked.
     NotRequested,
     Installed,
-    /// Node.js is not on this computer, so only MCP was set up.
-    NodeMissing,
+    /// MCP is connected, but the one-time Node.js download did not finish
+    /// (offline, a proxy, a checksum mismatch). Connect again retries it.
+    RuntimeFailed,
     /// MCP is connected, but the hook installer did not finish.
     Failed,
     /// This computer's shared settings file belongs to a different Second
     /// Brain, so the hooks were not set up rather than repoint it.
     OtherBrain,
+}
+
+/// Progress of the one-time Node.js download, for the row being connected.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeProgress {
+    pub tool: String,
+    pub received: u64,
+    pub total: u64,
+}
+
+const RUNTIME_PROGRESS_EVENT: &str = "hooks-runtime-progress";
+
+/// Emits download progress, at most once per percent, so the webview is not
+/// flooded with an event per network chunk.
+fn progress_emitter(app: AppHandle, tool: String) -> impl FnMut(u64, u64) + Send {
+    let mut last_percent = u64::MAX;
+    move |received, total| {
+        let percent = (received * 100).checked_div(total).unwrap_or(0);
+        if percent != last_percent {
+            last_percent = percent;
+            let _ = app.emit(
+                RUNTIME_PROGRESS_EVENT,
+                RuntimeProgress { tool: tool.clone(), received, total },
+            );
+        }
+    }
+}
+
+/// Demo mode: the download the person would see, at a believable pace,
+/// without touching the network or the disk.
+async fn simulate_runtime_download(app: &AppHandle, tool: &str) {
+    let total = node_runtime::current_dist().map_or(60_000_000, |d| d.size);
+    let mut emit = progress_emitter(app.clone(), tool.to_string());
+    const STEPS: u64 = 60;
+    for step in 0..=STEPS {
+        emit(total * step / STEPS, total);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -841,35 +899,99 @@ fn connect_codex(home: &std::path::Path, mcp_url: &str) -> Result<(), mcp_config
     })
 }
 
-/// Writes the shared credentials file, then installs the tool's session hooks
-/// from the bundled copy. The token goes into the file only: never onto a
-/// command line, into the log, or back to the webview.
-fn install_hooks(tool: mcp_config::Tool, home: &std::path::Path) -> HooksOutcome {
-    if !cli_config::node_available() {
-        return HooksOutcome::NodeMissing;
+/// Which node the hooks should run with: `None` for the person's own (new
+/// enough) `node`, or the private runtime, downloaded on first use.
+async fn hooks_node(app: &AppHandle, tool_id: &str) -> Result<Option<std::path::PathBuf>, node_runtime::RuntimeError> {
+    let system_usable = tauri::async_runtime::spawn_blocking(|| {
+        node_runtime::system_is_usable(node_runtime::system_node_major())
+    })
+    .await
+    .unwrap_or(false);
+    if system_usable {
+        return Ok(None);
     }
-    let Some(info) = secure_store::load_setup() else {
-        log::warn!("hook install skipped: no stored connection on this computer");
-        return HooksOutcome::Failed;
-    };
-    match cli_config::write_config_for_hooks(home, &info.worker_url, &info.auth_token) {
-        Ok(cli_config::SharedConfig::Written) => {}
-        Ok(cli_config::SharedConfig::OtherBrain) => {
+    node_runtime::ensure(progress_emitter(app.clone(), tool_id.to_string()))
+        .await
+        .map(Some)
+}
+
+/// Picks (or downloads) the node for the hooks, writes the shared credentials
+/// file, then installs the tool's session hooks from the bundled copy. The
+/// token goes into the file only: never onto a command line, into the log, or
+/// back to the webview.
+///
+/// The download happens here, before [`hook_install::install`] takes its
+/// lock, so another tool's Connect is never stuck behind it.
+async fn install_hooks(app: &AppHandle, tool: mcp_config::Tool, tool_id: &str, home: std::path::PathBuf) -> HooksOutcome {
+    // The stored connection (keychain) and the shared file, read off the
+    // async runtime. The file is checked before any download: a computer that
+    // saves to another brain gets no hooks from this Connect, so it downloads
+    // nothing either.
+    let check_home = home.clone();
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        let info = secure_store::load_setup()?;
+        let other = cli_config::names_other_brain(&check_home, &info.worker_url);
+        Some((info, other))
+    })
+    .await;
+    let info = match checked {
+        Ok(Some((info, Ok(false)))) => info,
+        Ok(Some((_, Ok(true)))) => {
             log::info!("hook install skipped: config.json points at a different Second Brain");
             return HooksOutcome::OtherBrain;
         }
-        Err(e) => {
-            log::warn!("hook install: credentials file write failed: {e}");
+        Ok(Some((_, Err(e)))) => {
+            log::warn!("hook install: credentials file unreadable: {e}");
             return HooksOutcome::Failed;
         }
-    }
-    match hook_install::install(tool, &info.auth_token) {
-        Ok(()) => HooksOutcome::Installed,
-        Err(e) => {
-            log::warn!("hook install for {tool:?} failed: {e}");
-            HooksOutcome::Failed
+        Ok(None) => {
+            log::warn!("hook install skipped: no stored connection on this computer");
+            return HooksOutcome::Failed;
         }
-    }
+        Err(e) => {
+            log::warn!("hook install: check task failed: {e}");
+            return HooksOutcome::Failed;
+        }
+    };
+    let node = match hooks_node(app, tool_id).await {
+        Ok(node) => node,
+        Err(e) => {
+            log::warn!("private Node.js setup failed: {e}");
+            return HooksOutcome::RuntimeFailed;
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        match cli_config::write_config_for_hooks(&home, &info.worker_url, &info.auth_token) {
+            Ok(cli_config::SharedConfig::Written) => {}
+            Ok(cli_config::SharedConfig::OtherBrain) => {
+                log::info!("hook install skipped: config.json points at a different Second Brain");
+                return HooksOutcome::OtherBrain;
+            }
+            Err(e) => {
+                log::warn!("hook install: credentials file write failed: {e}");
+                return HooksOutcome::Failed;
+            }
+        }
+        if let Err(e) = hook_install::install(tool, &info.auth_token, node.as_deref()) {
+            log::warn!("hook install for {tool:?} failed: {e}");
+            return HooksOutcome::Failed;
+        }
+        // Old runtime versions go only once every tool that used one has been
+        // re-registered with the current one (see node_runtime's module docs).
+        if let Some(root) = node_runtime::runtime_root() {
+            match node_runtime::record_hooks(&root, hook_install::folder_for(tool), node.as_deref()) {
+                Ok(()) => {
+                    for removed in node_runtime::remove_unused(&root) {
+                        log::info!("removed unused Node.js runtime {}", removed.display());
+                    }
+                }
+                Err(e) => log::warn!("could not record which Node.js the hooks use: {e}"),
+            }
+        }
+        HooksOutcome::Installed
+    })
+    .await
+    .unwrap_or(HooksOutcome::Failed)
 }
 
 #[tauri::command]
@@ -880,45 +1002,42 @@ pub async fn connect_tool(
     session: State<'_, SetupSession>,
 ) -> Result<ConnectToolResult, String> {
     let locale = locale_of(&app);
-    let tool = mcp_config::Tool::from_id(&tool).ok_or_else(|| user_err(locale, Key::ErrorUnknownTool))?;
+    let tool_id = tool;
+    let tool = mcp_config::Tool::from_id(&tool_id).ok_or_else(|| user_err(locale, Key::ErrorUnknownTool))?;
     let outcome = details_from_anywhere(&session)
         .ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
     let home = dirs::home_dir().ok_or_else(|| user_err(locale, Key::ErrorNoHomeFolder))?;
     // "Save my sessions automatically" is checked by default in the UI.
     let want_hooks = install_hooks.unwrap_or(true);
     if session.dry_run {
-        // Demo mode must not touch real tool configs, the credentials file or
-        // the hook folder. It still reports the outcome the UI would show.
+        // Demo mode must not touch real tool configs, the credentials file,
+        // the hook folder or the runtime folder. It still shows what the
+        // person would see, including the one-time download.
         let hooks = if !want_hooks {
             HooksOutcome::NotRequested
-        } else if demo_hides_node(true) {
-            HooksOutcome::NodeMissing
         } else {
+            if demo_hides_node(true) {
+                simulate_runtime_download(&app, &tool_id).await;
+            }
             HooksOutcome::Installed
         };
         return Ok(ConnectToolResult { hooks });
     }
     let mcp_url = outcome.mcp_url;
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let mcp = if tool == mcp_config::Tool::Codex {
-            connect_codex(&home, &mcp_url)
+    let mcp_home = home.clone();
+    let mcp = tauri::async_runtime::spawn_blocking(move || {
+        if tool == mcp_config::Tool::Codex {
+            connect_codex(&mcp_home, &mcp_url)
         } else {
-            mcp_config::connect(tool, &home, &mcp_url).map(|_| ())
-        };
-        mcp?;
-        let hooks = if want_hooks {
-            self::install_hooks(tool, &home)
-        } else {
-            HooksOutcome::NotRequested
-        };
-        Ok::<_, mcp_config::McpConfigError>(hooks)
+            mcp_config::connect(tool, &mcp_home, &mcp_url).map(|_| ())
+        }
     })
     .await
     .map_err(|e| {
         log::error!("connect_tool task failed: {e}");
         user_err(locale, Key::ErrorMcpConfigFailed)
     })?;
-    let hooks = result.map_err(|e| {
+    mcp.map_err(|e| {
         log::warn!("mcp config write failed: {e}");
         user_err(
             locale,
@@ -930,6 +1049,12 @@ pub async fn connect_tool(
             },
         )
     })?;
+    // MCP is connected from here on; a hooks problem is reported beside it.
+    let hooks = if want_hooks {
+        self::install_hooks(&app, tool, &tool_id, home).await
+    } else {
+        HooksOutcome::NotRequested
+    };
     Ok(ConnectToolResult { hooks })
 }
 

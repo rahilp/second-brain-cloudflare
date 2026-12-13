@@ -464,9 +464,11 @@ export type Messages = {
     opencode: string;
     saveSessions: string;
     saveSessionsHint: string;
-    saveSessionsNoNode: string;
+    saveSessionsDownload: string;
+    runtimeSettingUp: string;
+    runtimeProgress: string;
     doneWithHooks: string;
-    hooksNeedNode: string;
+    hooksRuntimeFailed: string;
     hooksFailed: string;
     hooksOtherBrain: string;
     connectAgain: string;
