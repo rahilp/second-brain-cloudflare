@@ -692,13 +692,25 @@ export const it: Messages = {
     saveSessionsHint:
       "Quando colleghi un'app qui sotto, all'inizio di ogni sessione recupera dal tuo Second Brain quello che le serve e alla fine salva un breve riepilogo. In questo modo il testo delle tue conversazioni viene inviato al tuo Second Brain.",
     saveSessionsDownload: "La prima volta, Collega scarica un componente necessario, una volta sola (circa {mb} MB).",
+    saveSessionsNeedsMac: "Il salvataggio automatico delle sessioni richiede macOS 13.5 o successivo, quindi su questo Mac è disattivato. Tutto il resto funziona.",
+    saveSessionsNeedsLinux: "Il salvataggio automatico delle sessioni richiede una versione di Linux più recente di quella di questo computer, quindi è disattivato. Tutto il resto funziona.",
+    saveSessionsCantRun: "Il salvataggio automatico delle sessioni non può funzionare su questo computer, quindi è disattivato. Tutto il resto funziona.",
     runtimeSettingUp: "Configurazione in corso… (una volta sola, circa {mb} MB)",
     runtimeProgress: "Configurazione in corso… {percent}% (una volta sola, circa {mb} MB)",
     doneWithHooks: "Fatto. Riavvia lo strumento. Recupererà il tuo contesto all'inizio di ogni sessione e salverà la sessione alla fine.",
-    hooksRuntimeFailed: "Collegato. Non è stato possibile completare la configurazione del salvataggio automatico. Controlla la connessione a Internet e fai clic su Collega di nuovo.",
-    hooksFailed: "Collegato, ma non è stato possibile configurare il recupero e il salvataggio automatici. Fai clic su Collega di nuovo per riprovare.",
+    hooksOffline:
+      "Collegato. Il salvataggio automatico richiede un download una tantum che non è stato completato. Controlla la connessione a Internet e fai clic su Collega di nuovo.",
+    hooksNeedsNewerMac:
+      "Collegato. Il salvataggio automatico delle sessioni richiede macOS 13.5 o successivo, quindi non è stato attivato. Tutto il resto funziona.",
+    hooksNeedsNewerLinux:
+      "Collegato. Il salvataggio automatico delle sessioni richiede una versione di Linux più recente di quella di questo computer, quindi non è stato attivato. Tutto il resto funziona.",
+    hooksCantRun:
+      "Collegato. Il salvataggio automatico delle sessioni non può funzionare su questo computer, quindi non è stato attivato. Tutto il resto funziona.",
+    hooksFailed: "Collegato, ma questa volta non è stato possibile configurare il salvataggio automatico. Fai clic su Collega di nuovo per riprovare.",
+    hooksNeedsAttention:
+      "Collegato. Il salvataggio automatico non è stato attivato: uno dei file di impostazioni di questo strumento contiene qualcosa che l'app non può modificare in sicurezza, quindi è rimasto esattamente com'era. Tutto il resto funziona.",
     hooksOtherBrain:
-      "Collegato. Il salvataggio automatico non è stato attivato: questo computer salva già le sessioni in un altro Second Brain, e quell'impostazione è rimasta com'era.",
+      "Collegato. Il salvataggio automatico non è stato attivato: questo computer salva già le sessioni in un altro Second Brain, e quell'impostazione è rimasta com'era. Per usare invece questo Second Brain, fai clic su Configura CLI nella riga Second Brain CLI, scegli Passa a questo, poi fai di nuovo clic su Collega qui.",
     connectAgain: "Collega di nuovo",
     cliTitle: "Second Brain CLI",
     chatgpt: "ChatGPT",

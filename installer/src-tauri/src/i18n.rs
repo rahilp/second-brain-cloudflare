@@ -282,13 +282,13 @@ pub fn t(locale: Locale, key: Key) -> &'static str {
             "We couldn't update that tool's settings. You can paste the link manually instead."
         }
         (Locale::En, Key::ErrorDevinConfigNotPlainJson) => {
-            "Devin's settings file is not strict JSON (it may contain comments or trailing commas). Add the MCP server manually in Devin instead."
+            "We couldn't safely update Devin's settings, so we left them exactly as they were. Use Copy link, then paste the link into Devin's connector settings."
         }
         (Locale::En, Key::ErrorOpenCodeConfigNotPlainJson) => {
-            "OpenCode's settings file is not strict JSON (it may contain comments or trailing commas). Add the MCP server manually in OpenCode instead."
+            "We couldn't safely update OpenCode's settings, so we left them exactly as they were. Use Copy link, then paste the link into OpenCode's connector settings."
         }
         (Locale::En, Key::ErrorCodexConfigNotToml) => {
-            "Codex's settings file (~/.codex/config.toml) has a mistake in it, so it was left unchanged. Fix the file, or run: codex mcp add second-brain --url followed by your connection link."
+            "We couldn't safely update Codex's settings, so we left them exactly as they were. Use Copy link, then paste the link into Codex's connector settings."
         }
         (Locale::En, Key::ErrorCliConfigFailed) => {
             "We couldn't finish setting up the optional terminal command. Your Second Brain still works in the app."
@@ -495,13 +495,13 @@ would send your new password unprotected."
             "Impossibile aggiornare le impostazioni dello strumento. Puoi incollare il link manualmente."
         }
         (Locale::It, Key::ErrorDevinConfigNotPlainJson) => {
-            "Il file delle impostazioni di Devin non è JSON rigoroso (può contenere commenti o virgole finali). Aggiungi manualmente il server MCP in Devin."
+            "Non è stato possibile aggiornare in sicurezza le impostazioni di Devin, quindi le abbiamo lasciate esattamente com'erano. Usa Copia link, poi incolla il link nelle impostazioni dei connettori di Devin."
         }
         (Locale::It, Key::ErrorOpenCodeConfigNotPlainJson) => {
-            "Il file delle impostazioni di OpenCode non è JSON rigoroso (può contenere commenti o virgole finali). Aggiungi manualmente il server MCP in OpenCode."
+            "Non è stato possibile aggiornare in sicurezza le impostazioni di OpenCode, quindi le abbiamo lasciate esattamente com'erano. Usa Copia link, poi incolla il link nelle impostazioni dei connettori di OpenCode."
         }
         (Locale::It, Key::ErrorCodexConfigNotToml) => {
-            "Il file delle impostazioni di Codex (~/.codex/config.toml) contiene un errore, quindi non è stato modificato. Correggi il file, oppure esegui: codex mcp add second-brain --url seguito dal tuo link di connessione."
+            "Non è stato possibile aggiornare in sicurezza le impostazioni di Codex, quindi le abbiamo lasciate esattamente com'erano. Usa Copia link, poi incolla il link nelle impostazioni dei connettori di Codex."
         }
         (Locale::It, Key::ErrorCliConfigFailed) => {
             "Non è stato possibile completare la configurazione del comando opzionale per il terminale. Il tuo Second Brain funziona comunque nell'app."

@@ -23,10 +23,28 @@ export interface ToolStatus {
   nodeAvailable: boolean;
   /** MB the first Connect with saving on will download, or null when none. */
   nodeDownloadMb: number | null;
+  /** Why automatic saving cannot be set up here at all (nothing would be
+   *  downloaded): an old macOS or Linux, or a runtime that did not work. */
+  nodeBlocked: NodeBlocked | null;
 }
 
+export type NodeBlocked = "macTooOld" | "linuxTooOld" | "other";
+
 /** What `connect_tool` did with the session hooks once MCP was connected. */
-export type HooksOutcome = "notRequested" | "installed" | "runtimeFailed" | "failed" | "otherBrain";
+export type HooksOutcome =
+  | "notRequested"
+  | "installed"
+  /** The one-time download did not get through; clicking Connect again retries it. */
+  | "runtimeOffline"
+  /** This computer cannot run it, so nothing was downloaded and retrying changes nothing. */
+  | "runtimeNeedsNewerMac"
+  | "runtimeNeedsNewerLinux"
+  | "runtimeCantRun"
+  /** Worth another click. */
+  | "failed"
+  /** A settings file the app will not touch; retrying changes nothing. */
+  | "needsAttention"
+  | "otherBrain";
 
 /** `hooks-runtime-progress`: the one-time download behind automatic saving. */
 interface RuntimeProgress {
@@ -48,14 +66,48 @@ export function connectedMessage(hooks: HooksOutcome): string {
   switch (hooks) {
     case "installed":
       return t("tools.doneWithHooks");
-    case "runtimeFailed":
-      return t("tools.hooksRuntimeFailed");
+    case "runtimeOffline":
+      return t("tools.hooksOffline");
+    case "runtimeNeedsNewerMac":
+      return t("tools.hooksNeedsNewerMac");
+    case "runtimeNeedsNewerLinux":
+      return t("tools.hooksNeedsNewerLinux");
+    case "runtimeCantRun":
+      return t("tools.hooksCantRun");
     case "failed":
       return t("tools.hooksFailed");
+    case "needsAttention":
+      return t("tools.hooksNeedsAttention");
     case "otherBrain":
       return t("tools.hooksOtherBrain");
     default:
       return t("tools.doneRestart");
+  }
+}
+
+/** Hooks outcomes where this computer cannot do automatic saving at all. */
+export function blockedBy(hooks: HooksOutcome): NodeBlocked | null {
+  switch (hooks) {
+    case "runtimeNeedsNewerMac":
+      return "macTooOld";
+    case "runtimeNeedsNewerLinux":
+      return "linuxTooOld";
+    case "runtimeCantRun":
+      return "other";
+    default:
+      return null;
+  }
+}
+
+/** The line under the checkbox once automatic saving cannot be set up here. */
+export function blockedNote(why: NodeBlocked): string {
+  switch (why) {
+    case "macTooOld":
+      return t("tools.saveSessionsNeedsMac");
+    case "linuxTooOld":
+      return t("tools.saveSessionsNeedsLinux");
+    default:
+      return t("tools.saveSessionsCantRun");
   }
 }
 
@@ -233,11 +285,29 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
     ]),
     h("div", { class: "row-sub" }, [t("tools.saveSessionsHint")]),
   ]);
-  // Removed once a Connect has set automatic saving up: the download is done.
+  // Removed once a Connect has set automatic saving up (the download is done),
+  // and hidden while the box is unticked (nothing will be downloaded).
   const downloadNote = tools.nodeDownloadMb
     ? h("div", { class: "row-sub" }, [t("tools.saveSessionsDownload", { mb: String(tools.nodeDownloadMb) })])
     : null;
-  if (downloadNote) optIn.append(downloadNote);
+  if (downloadNote) {
+    optIn.append(downloadNote);
+    saveSessions.addEventListener("change", () => {
+      downloadNote.hidden = !saveSessions.checked;
+    });
+  }
+  // When this computer cannot do automatic saving at all (an old macOS, a
+  // runtime that does not work here) the box is off and says why, instead of
+  // promising a download that would fail. Applied up front when known, and
+  // after a Connect finds out.
+  const blockSaving = (why: NodeBlocked) => {
+    saveSessions.checked = false;
+    saveSessions.disabled = true;
+    downloadNote?.remove();
+    optIn.querySelector(".opt-in-blocked")?.remove();
+    optIn.append(h("div", { class: "row-sub row-note opt-in-blocked" }, [blockedNote(why)]));
+  };
+  if (tools.nodeBlocked) blockSaving(tools.nodeBlocked);
 
   const localTool = (title: string, id: string, installed: boolean) => {
     const sub = h("div", { class: "row-sub" }, [
@@ -250,20 +320,29 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
         { class: "btn-secondary", "aria-label": `${t("common.connect")} ${title}` },
         [t("common.connect")],
       );
+      // When the app could not update the tool's settings, the link can still
+      // be pasted by hand: this button appears beside Connect then.
+      let copyFallback: HTMLButtonElement | null = null;
       btn.addEventListener("click", async () => {
         btn.disabled = true;
         btn.textContent = t("common.connecting");
         sub.classList.remove("row-note");
+        copyFallback?.remove();
+        copyFallback = null;
         // Only the first Connect with saving on, on a computer without Node.js,
-        // downloads anything; this row shows it while it runs.
-        const unlisten = await listen<RuntimeProgress>("hooks-runtime-progress", (e) => {
-          if (e.payload.tool !== id) return;
-          sub.textContent = settingUpMessage(e.payload.received, e.payload.total);
-        });
+        // downloads anything; this row shows it while it runs. There is one
+        // download at a time, so a Connect that waits for another tool's shows
+        // that one's progress too, whichever row started it.
+        const wantsHooks = saveSessions.checked;
+        let unlisten: (() => void) | undefined;
         try {
+          unlisten = await listen<RuntimeProgress>("hooks-runtime-progress", (e) => {
+            if (!wantsHooks) return;
+            sub.textContent = settingUpMessage(e.payload.received, e.payload.total);
+          });
           const result = await invoke<{ hooks: HooksOutcome }>("connect_tool", {
             tool: id,
-            installHooks: saveSessions.checked,
+            installHooks: wantsHooks,
           });
           sub.textContent = connectedMessage(result.hooks);
           // MCP is connected either way. The button stays live so the person
@@ -275,12 +354,23 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
           btn.setAttribute("aria-label", `${t("tools.connectAgain")} ${title}`);
           btn.disabled = false;
           if (result.hooks === "installed") downloadNote?.remove();
+          const blocked = blockedBy(result.hooks);
+          if (blocked) blockSaving(blocked);
         } catch (e) {
           btn.textContent = t("common.connect");
           btn.disabled = false;
           sub.textContent = String(e);
+          sub.classList.add("row-note");
+          copyFallback = h(
+            "button",
+            { class: "btn-ghost", "aria-label": `${t("common.copyLink")} ${title}` },
+            [t("common.copyLink")],
+          );
+          const fallback = copyFallback;
+          fallback.addEventListener("click", () => void copyText(details.mcpUrl, fallback));
+          actions.append(fallback);
         } finally {
-          unlisten();
+          unlisten?.();
         }
       });
       actions.append(btn);

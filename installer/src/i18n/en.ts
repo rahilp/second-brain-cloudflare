@@ -718,13 +718,25 @@ export const en: Messages = {
     saveSessionsHint:
       "When you connect an app below, it also recalls what it needs from your Second Brain at the start of each session and saves a short summary when the session ends. This sends text from your conversations to your own Second Brain.",
     saveSessionsDownload: "The first time, Connect downloads a one-time component this needs (about {mb} MB).",
+    saveSessionsNeedsMac: "Automatic session saving needs macOS 13.5 or later, so it's switched off on this Mac. Everything else works.",
+    saveSessionsNeedsLinux: "Automatic session saving needs a newer version of Linux than this computer has, so it's switched off. Everything else works.",
+    saveSessionsCantRun: "Automatic session saving can't run on this computer, so it's switched off. Everything else works.",
     runtimeSettingUp: "Setting up… (one-time, about {mb} MB)",
     runtimeProgress: "Setting up… {percent}% (one-time, about {mb} MB)",
     doneWithHooks: "Done. Restart the tool. It will recall your context when a session starts and save the session when it ends.",
-    hooksRuntimeFailed: "Connected. Couldn't finish setting up automatic saving. Check your internet connection and click Connect again.",
-    hooksFailed: "Connected, but automatic recall and saving couldn't be set up. Click Connect again to retry.",
+    hooksOffline:
+      "Connected. Automatic saving needs a one-time download that didn't finish. Check your internet connection and click Connect again.",
+    hooksNeedsNewerMac:
+      "Connected. Automatic session saving needs macOS 13.5 or later, so it wasn't turned on. Everything else works.",
+    hooksNeedsNewerLinux:
+      "Connected. Automatic session saving needs a newer version of Linux than this computer has, so it wasn't turned on. Everything else works.",
+    hooksCantRun:
+      "Connected. Automatic session saving can't run on this computer, so it wasn't turned on. Everything else works.",
+    hooksFailed: "Connected, but automatic saving couldn't be set up this time. Click Connect again to retry.",
+    hooksNeedsAttention:
+      "Connected. Automatic saving wasn't turned on: one of this tool's settings files has something this app can't safely change, so it was left exactly as it is. Everything else works.",
     hooksOtherBrain:
-      "Connected. Automatic saving wasn't turned on: this computer already saves sessions to a different Second Brain, and that setting was left as it is.",
+      "Connected. Automatic saving wasn't turned on: this computer already saves sessions to a different Second Brain, and that setting was left as it is. To use this Second Brain instead, click Set up CLI on the Second Brain CLI row, choose Switch, then click Connect again here.",
     connectAgain: "Connect again",
     cliTitle: "Second Brain CLI",
     chatgpt: "ChatGPT",

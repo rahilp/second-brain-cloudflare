@@ -2549,3 +2549,10 @@ body.has-steprail:has(.screen) .value-stats {
 .row-sub.row-note {
   color: var(--accent-press);
 }
+
+/* Automatic saving cannot be set up on this computer: the box is off and the
+   note under it says why. */
+.opt-in-label:has(input:disabled) {
+  cursor: default;
+  color: var(--text-secondary);
+}

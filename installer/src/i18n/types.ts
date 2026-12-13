@@ -470,10 +470,17 @@ export type Messages = {
     saveSessions: string;
     saveSessionsHint: string;
     saveSessionsDownload: string;
+    saveSessionsNeedsMac: string;
+    saveSessionsNeedsLinux: string;
+    saveSessionsCantRun: string;
     runtimeSettingUp: string;
     runtimeProgress: string;
     doneWithHooks: string;
-    hooksRuntimeFailed: string;
+    hooksOffline: string;
+    hooksNeedsNewerMac: string;
+    hooksNeedsNewerLinux: string;
+    hooksCantRun: string;
+    hooksNeedsAttention: string;
     hooksFailed: string;
     hooksOtherBrain: string;
     connectAgain: string;
