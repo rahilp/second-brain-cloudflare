@@ -41,6 +41,7 @@ export function registerMemoryExplorer(server: McpServer): void {
   );
 }
 
+
 // The page script. It writes text with textContent only, never markup, and
 // calls tools only through the bridge's allowlist. `__name` covers the helper a
 // bundler with keepNames inserts into the embedded bridge function's source.
@@ -49,11 +50,21 @@ const __name = (f) => f;
 const createHostBridge = ${String(createHostBridge)};
 const ALLOWED = ${JSON.stringify(EXPLORER_READ_TOOLS)};
 const HELD_PREFIX = /^(Held out of recall|held:)/;
-const HELD_NOTICE = "Held out of recall. Content hidden from AI tools until released.";
+const HELD_NOTICE = "Hidden from AI until you approve in Second Brain";
 const MAX_ROWS = 10, MAX_PREVIEW = 600, MAX_ASK = 4000, MAX_CHIPS = 3;
+const READ_BUTTONS = ["recent", "projects", "recent-tab", "projects-tab", "search"];
+const LAYERS = { "layer-all": "", "layer-mine": "personal", "layer-team": "company" };
+// The source a client wrote, as people know the app. Anything not listed shows as written.
+const SOURCES = new Map(Object.entries({
+  claude: "Claude", "claude-desktop": "Claude", "claude-ai": "Claude", "claude-code": "Claude Code",
+  chatgpt: "ChatGPT", codex: "Codex", "codex-session": "Codex", cursor: "Cursor", "cursor-session": "Cursor",
+  devin: "Devin", "devin-session": "Devin", opencode: "OpenCode", "opencode-session": "OpenCode",
+  gemini: "Gemini", phone: "Phone", browser: "Browser", voice: "Voice", cli: "CLI", email: "Email",
+}));
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); if (cls) n.className = cls; return n; };
 let ready = false, busy = false, shared = false, added = false, selected = null, selectedRow = null, started = false, hasRows = false;
+let layer = "", rows = [];
 // Sizing. The host sizes its inline frame from what the view reports; a host that ignores it still gets a scrollable page and the hint below.
 let displayMode = "inline", hostModes = [], fixedHeight = false, maxHeight = 0, lastHeight = null, sizeQueued = false;
 const bridge = createHostBridge(window, {
@@ -72,22 +83,32 @@ function loadOnce() {
   started = true;
   void read("recent");
 }
-function notice(text) { $("notice").textContent = text; }
+// The status line is read to screen readers. It shows on screen only for something to act on:
+// an error, or a nudge. Progress and confirmations stay off screen.
+function notice(text, show) {
+  const n = $("notice");
+  n.textContent = text;
+  n.className = show && text ? "notice" : "notice sr";
+}
 function update() {
-  document.querySelectorAll("[data-read]").forEach((b) => { b.disabled = !ready || busy; });
+  for (const id of READ_BUTTONS) $(id).disabled = !ready || busy;
   $("full").disabled = !ready || busy || !selected || selected.held || selected.full;
   // Each way to hand a selection to the chat shows only when the host offers it; a held row never goes either way.
   const canAsk = ready && bridge.canSendMessage, canAdd = ready && bridge.canUpdateModelContext;
   const off = !ready || busy || !selected || selected.held;
   $("ask").hidden = !canAsk; $("ask").disabled = off || !canAsk;
   $("share").hidden = !canAdd; $("share").disabled = off || !canAdd || added;
-  $("share").textContent = added ? "Added \u2713" : "Add to my next message";
+  $("share").textContent = added ? "Added ✓" : "Add to my next message";
+  $("share").setAttribute("data-added", String(added));
   $("added").hidden = !added;
-  $("share-note").textContent = canAsk && canAdd ? "Ask about this sends the memory to the chat as your message. Add to my next message attaches it quietly instead. Neither changes a memory."
-    : canAsk ? "Ask about this sends the memory to the chat as your message. It changes no memory."
-    : canAdd ? "This attaches the memory to your next message. It sends nothing and changes no memory." : "";
-  $("share-note").hidden = !(canAsk || canAdd);
-  $("hint").textContent = canAsk || canAdd ? "Pick a memory from the list to read it here, then ask about it in the chat." : "Pick a memory from the list to read it here.";
+}
+function setView(view) {
+  for (const [id, on] of [["recent", view !== "projects"], ["recent-tab", view !== "projects"], ["projects", view === "projects"], ["projects-tab", view === "projects"]]) $(id).setAttribute("aria-pressed", String(on));
+}
+function setLayer(id) {
+  layer = LAYERS[id];
+  for (const key of Object.keys(LAYERS)) $(key).setAttribute("aria-pressed", String(key === id));
+  $("project").value = "";
 }
 function applyContext(ctx) {
   if (!ctx || typeof ctx !== "object") return;
@@ -111,6 +132,7 @@ function applyContext(ctx) {
   }
   if (sizing) lastHeight = null;
   syncExpand();
+  fitAll();
   scheduleSize();
 }
 // Reports the content height with ui/notifications/size-changed, one animation frame after the
@@ -146,23 +168,27 @@ function updateHint() {
   $("more").hidden = !(root.scrollHeight > view + 8 && top + view < root.scrollHeight - 8);
 }
 function syncExpand() {
-  const full = displayMode === "fullscreen";
+  const full = displayMode === "fullscreen", label = full ? "Collapse" : "Expand";
   $("expand").hidden = !(hostModes.includes("fullscreen") && (full || displayMode === "inline"));
-  $("expand").textContent = full ? "Collapse" : "Expand";
+  $("expand").setAttribute("aria-label", label);
+  $("expand").setAttribute("title", label);
+  $("expand").setAttribute("data-mode", full ? "fullscreen" : "inline");
 }
 async function toggleDisplay() {
   const next = displayMode === "fullscreen" ? "inline" : "fullscreen";
   try { displayMode = await bridge.requestDisplayMode(next); lastHeight = null; syncExpand(); scheduleSize(); }
-  catch { notice("The host did not change the view size."); }
-}
-// A narrow, one-column layout puts the selection below the whole list: bring it into view.
-function revealSelection() {
-  const side = $("side");
-  if (typeof window.matchMedia === "function" && window.matchMedia("(max-width:640px)").matches && typeof side.scrollIntoView === "function") side.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  catch { notice("The host did not change the view size.", true); }
 }
 function textOf(result) {
   const content = result && Array.isArray(result.content) ? result.content : [];
   return content.filter((c) => c && c.type === "text").map((c) => String(c.text)).join("\n");
+}
+// The meta line as people read it: the year dropped when it is this year, the source as the
+// app's name, and the shared layer as "Team".
+function friendly(meta) {
+  const parts = meta.split(" · "), year = ", " + new Date().getFullYear();
+  if (parts[0] && parts[0].endsWith(year)) parts[0] = parts[0].slice(0, -year.length);
+  return parts.map((p, i) => p === "shared" ? "Team" : i === 1 && SOURCES.has(p) ? SOURCES.get(p) : p).join(" · ");
 }
 // Rows come from the text the tools already return, never from extra data. A
 // list_recent row is "N. [header]\nID: <id>\n<snippet>"; a held one is a single
@@ -188,7 +214,7 @@ function parseHead(head) {
   const pct = /\((\d{1,3})% match\)/.exec(after);
   if (pct) extra.push(pct[1] + "% match");
   for (const m of after.matchAll(/\[([^\]]{1,40})\]/g)) if (!/^related/.test(m[1])) extra.push(m[1]);
-  return { meta: [meta.trim()].concat(extra).filter(Boolean).join(" · "), tags };
+  return { meta: [friendly(meta.trim())].concat(extra).filter(Boolean).join(" · "), tags };
 }
 // Chips for the tags a person chose. Machine tags (kind:, status:, volatility: and any
 // other "key:value") stay out; a project tag becomes one chip of its own, shown first.
@@ -202,7 +228,7 @@ function chipsOf(tags) {
   return { chips, more };
 }
 // The server marks a cut snippet with "[truncated · N chars total · get(...)]"; the
-// three-line clamp already says there is more, so the marker is dropped (even when cut short).
+// one-line row already says there is more, so the marker is dropped (even when cut short).
 function stripMarker(body) { return body.replace(/\n?\[truncated · [^\n]*/g, "").trim(); }
 function parseRows(raw) {
   const text = String(raw || "")
@@ -213,7 +239,7 @@ function parseRows(raw) {
     if (line.startsWith((chunks.length + 1) + ". [")) chunks.push([line]);
     else if (chunks.length) chunks[chunks.length - 1].push(line);
   }
-  const rows = [];
+  const out = [];
   for (const lines of chunks.slice(0, MAX_ROWS)) {
     const head = lines[0];
     const heldLine = /^\d+\. \[held: [^\]]*\] ID: ([\w-]{1,80}),/.exec(head);
@@ -223,9 +249,9 @@ function parseRows(raw) {
     const held = Boolean(heldLine) || head.includes("the text at that date was held and is not shown");
     const parsed = held ? { meta: "Held", tags: [] } : parseHead(head);
     const body = held ? HELD_NOTICE : stripMarker(lines.slice(2).join("\n"));
-    rows.push({ id, held, meta: parsed.meta || "Memory", tags: parsed.tags, preview: body.slice(0, MAX_PREVIEW) });
+    out.push({ id, held, meta: parsed.meta || "Memory", tags: parsed.tags, preview: body.slice(0, MAX_PREVIEW) });
   }
-  return rows;
+  return out;
 }
 function showState(title, body) {
   const s = el("div", undefined, "state");
@@ -233,37 +259,69 @@ function showState(title, body) {
   $("cards").replaceChildren(s);
   scheduleSize();
 }
+// Draws the first n chips of a row and folds the rest into "+N".
+function drawChips(row, n) {
+  const parts = row.chips.slice(0, n).map((chip) => {
+    const c = el("span", chip.text, chip.project ? "chip p" : "chip");
+    c.setAttribute("title", chip.project ? "Project: " + chip.text : chip.text);
+    return c;
+  });
+  const more = row.more + row.chips.length - n;
+  if (more > 0) parts.push(el("span", "+" + more, "chip more"));
+  row.chipBox.replaceChildren(...parts);
+}
+// A closed row keeps its chips on one line: while they overflow, the last one folds into "+N"
+// (tags before the project), so no chip is ever cut. An open row wraps and shows them all.
+function fitChips(row) {
+  if (!row.chipBox) return;
+  let n = row.chips.length;
+  drawChips(row, n);
+  if (row === selectedRow) return;
+  while (n > 0 && row.chipBox.scrollWidth > row.chipBox.clientWidth + 1) drawChips(row, --n);
+}
+function fitAll() { for (const row of rows) fitChips(row); }
 function paint(row, on) {
-  row.card.className = (row.held ? "card held" : "card") + (on ? " selected" : "");
-  if (!row.held) { row.button.textContent = on ? "Selected" : "Inspect"; row.button.setAttribute("aria-pressed", String(on)); }
+  row.card.className = on ? "row selected" : "row";
+  row.button.setAttribute("aria-expanded", String(on));
 }
 function rowEl(row) {
-  const c = el("article", undefined, row.held ? "card held" : "card");
-  const meta = el("div", row.meta, "meta");
-  meta.setAttribute("title", row.meta);
-  c.append(meta);
-  c.append(el("p", row.preview, "body"));
-  const { chips, more } = chipsOf(row.tags);
-  // Short chips keep their width on a narrow card; only long ones give way, with an ellipsis.
-  if (chips.length) {
-    const t = el("div", undefined, "tags");
-    for (const chip of chips) { const n = el("span", chip.text, chip.project ? "chip project" : "chip"); n.setAttribute("title", chip.project ? "Project: " + chip.text : chip.text); if (chip.text.length <= 12) n.style.flexShrink = "0"; t.append(n); }
-    if (more > 0) t.append(el("span", "+" + more, "chip more"));
-    c.append(t);
+  const c = el("article", undefined, row.held ? "row held" : "row");
+  row.card = c;
+  if (row.held) {
+    // One quiet line and no control: a held memory cannot be opened or handed on from here.
+    const line = el("div", undefined, "held-t");
+    const icon = el("span", undefined, "ic");
+    icon.setAttribute("aria-hidden", "true");
+    line.append(icon, el("span", row.preview));
+    c.append(line);
+    return c;
   }
-  const b = el("button", row.held ? "Held: review it in Second Brain" : "Inspect");
-  b.disabled = row.held;
+  const b = el("button", undefined, "hit");
+  b.type = "button";
+  b.setAttribute("aria-expanded", "false");
+  const meta = el("span", row.meta, "meta");
+  meta.setAttribute("title", row.meta);
+  const l2 = el("span", undefined, "l2");
+  l2.append(meta);
+  const { chips, more } = chipsOf(row.tags);
+  if (chips.length || more > 0) {
+    row.chips = chips; row.more = more;
+    row.chipBox = el("span", undefined, "chips");
+    l2.append(row.chipBox);
+    drawChips(row, chips.length);
+  }
+  b.append(el("span", row.preview, "l1"), l2);
   b.addEventListener("click", () => select(row));
   c.append(b);
-  row.card = c; row.button = b;
+  row.button = b;
   return c;
 }
-// list_projects lines look like "- slug \u2014 Name (layer) ...". Only a slug that
+// list_projects lines look like "- slug — Name (layer) ...". Only a slug that
 // matches the same pattern the tools accept ever reaches the picker, as text.
 function parseProjects(raw) {
   const out = [];
   for (const line of String(raw || "").split("\n")) {
-    const m = /^- ([a-z0-9][a-z0-9_-]{0,99}) \u2014 (.+)$/.exec(line);
+    const m = /^- ([a-z0-9][a-z0-9_-]{0,99}) — (.+)$/.exec(line);
     if (m && out.length < 50) out.push({ id: m[1], name: m[2].split(" (")[0].slice(0, 100) });
   }
   return out;
@@ -277,64 +335,81 @@ function fillProjects(projects) {
   const wrap = $("project-wrap");
   if (wrap) wrap.hidden = sel.hidden;
 }
+function projectEl(p) {
+  const c = el("article", undefined, "row");
+  const b = el("button", undefined, "hit");
+  b.type = "button";
+  b.setAttribute("title", "Show its memories");
+  const l2 = el("span", undefined, "l2");
+  l2.append(el("span", p.name, "meta"));
+  b.append(el("span", p.id, "l1"), l2);
+  b.addEventListener("click", () => { $("project").value = p.id; void read("recent"); });
+  c.append(b);
+  return c;
+}
 function render(result, heading, kind) {
   const text = textOf(result);
-  const rows = kind === "projects" ? [] : parseRows(text);
+  const parsed = kind === "projects" ? [] : parseRows(text);
   const projects = kind === "projects" ? parseProjects(text) : [];
-  hasRows = rows.length > 0 || projects.length > 0;
-  $("heading").textContent = heading;
-  $("source").textContent = text || "No text returned.";
+  hasRows = parsed.length > 0 || projects.length > 0;
   const list = $("cards");
+  list.setAttribute("aria-label", heading);
   list.replaceChildren();
+  rows = parsed;
   if (kind === "projects") fillProjects(projects);
-  if (rows.length) for (const row of rows) list.append(rowEl(row));
-  else if (projects.length) for (const p of projects) {
-    const c = el("article", undefined, "card");
-    c.append(el("div", p.id, "meta"), el("p", p.name, "body"));
-    const b = el("button", "Show its memories");
-    b.addEventListener("click", () => { $("project").value = p.id; void read("recent"); });
-    c.append(b); list.append(c);
-  }
+  if (parsed.length) for (const row of parsed) list.append(rowEl(row));
+  else if (projects.length) for (const p of projects) list.append(projectEl(p));
   else if (kind === "projects" && /^No projects/.test(text)) showState("No projects yet", "Projects appear here once a memory is saved to one. Ask your AI to remember something for a project.");
   else if (kind === "recent" && /^No entries found/.test(text)) showState("No memories yet", "Ask your AI to remember something and it will show up here.");
   else if (kind === "search" && text.includes("Nothing found matching that query.")) showState("Nothing matched that search", "Try different words, or choose Recent to see your latest memories.");
   else if (!text) showState("Nothing to show", "The read came back empty. Try again in a moment.");
-  else list.append(el("pre", text));
+  else list.append(el("pre", text, "raw"));
+  fitAll();
   scheduleSize();
 }
-function paintSelection(on) { $("selection").hidden = !on; $("hint").hidden = on; scheduleSize(); }
+// The open row carries the one detail block (text and actions); closed, it waits out of sight.
 function clearSelection() {
-  if (selectedRow) paint(selectedRow, false);
+  const was = selectedRow;
   selectedRow = null; selected = null; added = false;
-  $("selection").textContent = ""; paintSelection(false);
+  if (was) { paint(was, false); fitChips(was); }
+  $("selection").textContent = "";
+  $("park").append($("detail"));
+  scheduleSize();
 }
+// Selecting a row opens it in place; selecting the open row again closes it.
 function select(row) {
-  if (selectedRow && selectedRow !== row) paint(selectedRow, false);
-  selectedRow = row; paint(row, true);
-  selected = { id: row.id, text: row.preview, held: row.held, full: false };
+  if (row.held) return;
+  if (selectedRow === row) { clearSelection(); update(); return; }
+  const was = selectedRow;
+  selectedRow = row;
+  if (was) { paint(was, false); fitChips(was); }
+  paint(row, true); fitChips(row);
+  selected = { id: row.id, text: row.preview, held: false, full: false };
   added = false;
-  $("selection").textContent = selected.text; paintSelection(true);
-  update(); revealSelection();
+  $("selection").textContent = selected.text;
+  row.card.append($("detail"));
+  update(); scheduleSize();
 }
 async function clearShared() {
   if (!shared) return;
-  try { await bridge.updateModelContext([]); shared = false; } catch { notice("The host could not clear the context shared earlier."); }
+  try { await bridge.updateModelContext([]); shared = false; } catch { notice("The host could not clear the context shared earlier.", true); }
 }
 function failed() {
-  if (hasRows) { notice("Could not read just now. What is shown may be out of date."); return; }
+  if (hasRows) { notice("Could not read just now. What is shown may be out of date.", true); return; }
   notice("Could not read just now.");
   showState("Could not load your memories", "Something went wrong while reading from Second Brain. Choose Recent to try again.");
 }
 async function run(work) {
   if (!ready || busy) return null;
   busy = true; update(); notice("Reading…");
-  try { const r = await work(); if (r && r.isError) { failed(); return null; } notice("Done. Nothing was changed."); return r; }
+  $("cards").setAttribute("aria-busy", "true");
+  try { const r = await work(); if (r && r.isError) { failed(); return null; } notice(""); return r; }
   catch { failed(); return null; }
-  finally { busy = false; update(); }
+  finally { busy = false; $("cards").setAttribute("aria-busy", "false"); update(); }
 }
 function scope() {
-  const workspace = $("workspace").value, project = $("project").value.trim();
-  return Object.assign({}, workspace ? { workspace } : {}, project ? { project } : {});
+  const project = $("project").value.trim();
+  return Object.assign({}, layer ? { workspace: layer } : {}, project ? { project } : {});
 }
 async function read(kind) {
   await clearShared();
@@ -342,14 +417,17 @@ async function read(kind) {
   const args = scope();
   if (kind === "search") {
     const query = $("query").value.trim();
-    if (!query) { notice("Type what you want to find first."); return; }
+    if (!query) { notice("Type what you want to find first.", true); return; }
+    setView("search");
     const r = await run(() => bridge.callTool("recall", Object.assign(args, { query, topK: 5 })));
     if (r) render(r, "Search results", "search");
   } else if (kind === "projects") {
+    setView("projects");
     delete args.project;
     const r = await run(() => bridge.callTool("list_projects", args));
     if (r) render(r, "Projects", "projects");
   } else {
+    setView("recent");
     const r = await run(() => bridge.callTool("list_recent", Object.assign(args, { n: 10 })));
     if (r) render(r, "Recent memories", "recent");
   }
@@ -375,7 +453,7 @@ async function ask() {
   const sel = selected;
   busy = true; update();
   try { await bridge.sendMessage(askText(sel)); notice("Sent to the chat."); }
-  catch { notice("The host did not accept the message."); }
+  catch { notice("The host did not accept the message.", true); }
   finally { busy = false; update(); }
 }
 async function share() {
@@ -386,20 +464,19 @@ async function share() {
     shared = true;
     if (selected === sel) { added = true; update(); scheduleSize(); }
     notice("Added to your next message. Nothing was sent.");
-  } catch { notice("The host did not accept the context."); }
+  } catch { notice("The host did not accept the context.", true); }
 }
-$("recent").addEventListener("click", () => { void read("recent"); });
+for (const id of ["recent", "recent-tab"]) $(id).addEventListener("click", () => { void read("recent"); });
+for (const id of ["projects", "projects-tab"]) $(id).addEventListener("click", () => { void read("projects"); });
+for (const id of Object.keys(LAYERS)) $(id).addEventListener("click", () => setLayer(id));
 $("search").addEventListener("click", () => { void read("search"); });
-$("projects").addEventListener("click", () => { void read("projects"); });
 $("query").addEventListener("keydown", (e) => { if (e.key === "Enter") void read("search"); });
-$("workspace").addEventListener("change", () => { $("project").value = ""; });
 $("full").addEventListener("click", () => { void readFull(); });
 $("share").addEventListener("click", () => { void share(); });
 $("ask").addEventListener("click", () => { void ask(); });
 $("expand").addEventListener("click", () => { void toggleDisplay(); });
-$("log").addEventListener("toggle", scheduleSize);
 window.addEventListener("scroll", updateHint, { passive: true });
-window.addEventListener("resize", scheduleSize);
+window.addEventListener("resize", () => { fitAll(); scheduleSize(); });
 (async () => {
   try {
     const init = await bridge.initialize();
@@ -421,10 +498,18 @@ window.addEventListener("resize", scheduleSize);
 })();
 `;
 
+const LOGO = `<svg class="mark" width="18" height="18" viewBox="0 -53.35 270.27 270.27" aria-hidden="true" focusable="false"><path fill="#fd540a" d="M268.74,163.58l-215.87-3.24c-29.16-.43-52.56-24.16-52.87-53.22v-.02l95.03,1.42,142.95,5.69c5.87,2.72,11.13,6.51,15.58,11.15,9.6,9.85,15.4,23.37,15.17,38.21ZM270.26,57.5l-119.25-1.79-114.51-4.51C15.85,43.45,1.26,23.39,1.61,0l215.81,3.24c14.84.23,28.17,6.41,37.72,16.3,9.5,9.79,15.29,23.25,15.13,37.96Z"/><path fill="#fd6f12" d="M270.26,57.5v.25c-.29,14.7-6.47,27.97-16.24,37.47-5.4,5.23-11.93,9.36-19.11,11.93h-.06l-87.8.89h-.31l-51.59.49h-.12L0,107.11v-.02c0-.41.02-.84.04-1.26.87-22.44,15.52-41.36,35.64-48.48l125.21-1.26-9.87-.39,119.25,1.79Z"/></svg>`;
+const LOCK = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="7" width="10" height="7.5" rx="1.75"/><path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2"/></svg>`;
+const SEARCH = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.75"/><path d="m10.6 10.6 3.4 3.4"/></svg>`;
+const ASK_NOTE = "Posts this memory to the chat as your message. Changes no memory.";
+const FULL_NOTE = "Loads the whole memory here. Changes nothing.";
+const SHARE_NOTE = "Attaches it quietly to your next message. Sends nothing and changes no memory.";
+
 export const memoryExplorerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Memory Explorer</title><style>${explorerStyles}</style></head><body><main>
-<header><div class="brand"><svg class="mark" width="20" height="20" viewBox="0 -53.35 270.27 270.27" aria-hidden="true" focusable="false"><path fill="#fd540a" d="M268.74,163.58l-215.87-3.24c-29.16-.43-52.56-24.16-52.87-53.22v-.02l95.03,1.42,142.95,5.69c5.87,2.72,11.13,6.51,15.58,11.15,9.6,9.85,15.4,23.37,15.17,38.21ZM270.26,57.5l-119.25-1.79-114.51-4.51C15.85,43.45,1.26,23.39,1.61,0l215.81,3.24c14.84.23,28.17,6.41,37.72,16.3,9.5,9.79,15.29,23.25,15.13,37.96Z"/><path fill="#fd6f12" d="M270.26,57.5v.25c-.29,14.7-6.47,27.97-16.24,37.47-5.4,5.23-11.93,9.36-19.11,11.93h-.06l-87.8.89h-.31l-51.59.49h-.12L0,107.11v-.02c0-.41.02-.84.04-1.26.87-22.44,15.52-41.36,35.64-48.48l125.21-1.26-9.87-.39,119.25,1.79Z"/></svg><span class="eyebrow">Second Brain</span><h1>Memory Explorer</h1></div><div class="head-r"><button id="expand" type="button" hidden>Expand</button><span class="badge">Read only</span></div></header>
-<div class="toolbar"><div class="find"><input id="query" type="search" maxlength="500" placeholder="Search your memories" aria-label="Search"><button class="primary" data-read id="search" disabled>Search</button></div><div class="scope"><span class="sel"><select id="workspace" aria-label="Layer"><option value="">All layers</option><option value="personal">Personal</option><option value="company">Company</option></select></span><span class="sel" id="project-wrap" hidden><select id="project" aria-label="Project" hidden><option value="">All projects</option></select></span><button data-read id="recent" disabled>Recent</button><button data-read id="projects" disabled>Projects</button></div></div>
-<p id="notice" class="notice" role="status" aria-live="polite">Connecting to your Second Brain…</p>
-<div class="grid"><section class="panel"><h2 id="heading">Results</h2><div id="cards" class="cards"><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div></div><details id="log"><summary class="muted">Full tool reply</summary><pre id="source">Nothing read yet.</pre></details></section>
-<aside class="panel" id="side"><h2>Selected memory</h2><p id="hint">Pick a memory from the list to read it here.</p><pre id="selection" hidden></pre><div class="actions"><button class="primary" id="ask" type="button" hidden disabled>Ask about this</button><button id="full" type="button" disabled>Read full memory</button><div class="add"><button class="quiet" id="share" type="button" hidden disabled>Add to my next message</button><span id="added" class="added" hidden>Your assistant sees it with your next message.</span></div></div><p id="share-note" class="muted" hidden></p></aside></div>
+<header class="hd">${LOGO}<h1>Memory Explorer</h1><div class="seg sm" role="group" aria-label="View"><button type="button" data-read id="recent" aria-pressed="true" disabled>Recent</button><button type="button" data-read id="projects" aria-pressed="false" disabled>Projects</button></div><span class="spacer"></span><span class="ro" title="Read only: this panel never changes a memory">${LOCK}Read only</span><button type="button" id="expand" class="ibtn" aria-label="Expand" title="Expand" data-mode="inline" hidden></button></header>
+<div class="tb"><div class="field">${SEARCH}<input id="query" type="search" maxlength="500" placeholder="Search your memories" aria-label="Search"><button type="button" class="go" data-read id="search" disabled>Search</button></div><div class="seg" role="group" aria-label="Whose memories"><button type="button" id="layer-all" aria-pressed="true">All</button><button type="button" id="layer-mine" aria-pressed="false" title="Only your own memories">Mine</button><button type="button" id="layer-team" aria-pressed="false" title="Only memories shared with your team">Team</button></div><span class="sel" id="project-wrap" hidden><select id="project" aria-label="Project" hidden><option value="">All projects</option></select></span></div>
+<div class="tabs" role="group" aria-label="View"><button type="button" data-read id="recent-tab" aria-pressed="true" disabled>Recent</button><button type="button" data-read id="projects-tab" aria-pressed="false" disabled>Projects</button></div>
+<p id="notice" class="notice sr" role="status" aria-live="polite">Connecting to your Second Brain…</p>
+<div id="cards" class="list" role="region" aria-label="Recent memories" aria-busy="true"><p class="status">Loading your memories…</p><div class="skel" aria-hidden="true"><i style="width:72%"></i><i style="width:32%"></i></div><div class="skel" aria-hidden="true"><i style="width:58%"></i><i style="width:18%"></i></div><div class="skel" aria-hidden="true"><i style="width:80%"></i><i style="width:40%"></i></div></div>
+<div id="park" hidden><div id="detail" class="detail"><pre id="selection"></pre><div class="acts"><button class="btn pri" id="ask" type="button" title="${ASK_NOTE}" aria-describedby="ask-note" hidden disabled>Ask about this</button><button class="btn" id="full" type="button" title="${FULL_NOTE}" aria-describedby="full-note" disabled>Read full memory</button><span class="add"><button class="btn quiet" id="share" type="button" title="${SHARE_NOTE}" aria-describedby="share-note" hidden disabled>Add to my next message</button><span id="added" class="added" hidden>Your assistant sees it with your next message.</span></span></div><span id="ask-note" class="sr">${ASK_NOTE}</span><span id="full-note" class="sr">${FULL_NOTE}</span><span id="share-note" class="sr">${SHARE_NOTE}</span></div></div>
 </main><div id="more" aria-hidden="true" hidden>Scroll for more ↓</div><script type="module">${pageScript}</script></body></html>`;
