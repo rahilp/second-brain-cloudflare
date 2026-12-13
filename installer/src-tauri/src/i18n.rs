@@ -129,6 +129,7 @@ pub enum Key {
     ErrorUnknownTool,
     ErrorNoHomeFolder,
     ErrorMcpConfigFailed,
+    ErrorDevinConfigNotPlainJson,
     ErrorCliConfigFailed,
     ErrorInstallInterrupted,
     ErrorClipboardFailed,
@@ -277,6 +278,9 @@ pub fn t(locale: Locale, key: Key) -> &'static str {
         (Locale::En, Key::ErrorNoHomeFolder) => "We couldn't find the folder this computer uses for app settings. Restart the app and try again.",
         (Locale::En, Key::ErrorMcpConfigFailed) => {
             "We couldn't update that tool's settings. You can paste the link manually instead."
+        }
+        (Locale::En, Key::ErrorDevinConfigNotPlainJson) => {
+            "Devin's settings file is not strict JSON (it may contain comments or trailing commas). Add the MCP server manually in Devin instead."
         }
         (Locale::En, Key::ErrorCliConfigFailed) => {
             "We couldn't finish setting up the optional terminal command. Your Second Brain still works in the app."
@@ -481,6 +485,9 @@ would send your new password unprotected."
         (Locale::It, Key::ErrorNoHomeFolder) => "Non è stato possibile trovare la cartella che questo computer usa per le impostazioni delle app. Riavvia l'app e riprova.",
         (Locale::It, Key::ErrorMcpConfigFailed) => {
             "Impossibile aggiornare le impostazioni dello strumento. Puoi incollare il link manualmente."
+        }
+        (Locale::It, Key::ErrorDevinConfigNotPlainJson) => {
+            "Il file delle impostazioni di Devin non è JSON rigoroso (può contenere commenti o virgole finali). Aggiungi manualmente il server MCP in Devin."
         }
         (Locale::It, Key::ErrorCliConfigFailed) => {
             "Non è stato possibile completare la configurazione del comando opzionale per il terminale. Il tuo Second Brain funziona comunque nell'app."
@@ -702,6 +709,7 @@ mod tests {
             ErrorUnknownTool,
             ErrorNoHomeFolder,
             ErrorMcpConfigFailed,
+            ErrorDevinConfigNotPlainJson,
             ErrorCliConfigFailed,
             ErrorInstallInterrupted,
             ErrorClipboardFailed,

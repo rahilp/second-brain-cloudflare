@@ -555,6 +555,34 @@ describe("core.performCapture", () => {
     expect(out).toEqual({ sent: false, reason: "worker-too-old" });
   });
 
+  it("gates on every turn the caller passes, so a long session with a thin tail is still captured", async () => {
+    const dir = tmp();
+    // The whole-transcript contract Cursor relies on: four older substantial
+    // turns pass the gate even though the tail is two short messages and the
+    // rendered body only ever shows the last few turns. Cutting these sessions
+    // was the regression this pin guards.
+    const substantial = "x".repeat(120);
+    const turns = [substantial, substantial, substantial, substantial, "ok", "ok"];
+    let posted: any = null;
+    const out = await withStub(
+      (u, init) => {
+        if (u.pathname === "/health") return { status: 200, body: { ok: true, version: "3.1.0" } };
+        if (u.pathname === "/capture") { posted = JSON.parse(String(init?.body)); return { status: 200, body: { ok: true } }; }
+        return null;
+      },
+      () => core.performCapture({
+        env: { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t" },
+        userTurns: turns, meta, namespace: "cursor", sessionId: "s-window", cacheDir: dir,
+      }),
+    );
+    expect(out).toMatchObject({ sent: true });
+    // The body still renders only the last few turns — exactly one of the four
+    // substantial ones is inside that window — because the gate measures the
+    // session while the upload shows its tail.
+    expect(posted.content).toContain("ok");
+    expect((posted.content.match(/x{120}/g) ?? []).length).toBe(1);
+  });
+
   it("skips capture below the gate", async () => {
     const dir = tmp();
     const out = await withStub(
@@ -796,6 +824,38 @@ describe("capture spool: never lose a failed upload silently", () => {
     expect(posts).toHaveLength(1);
     expect(JSON.parse(posts[0])).toMatchObject({ source: "codex-session" });
     expect(core.readCaptureSpool("codex", dir)).toHaveLength(0);
+  });
+
+  it("the capture opt-out holds back spooled captures instead of uploading them next session", async () => {
+    const dir = tmp();
+    expect(core.spoolCapture("codex", { content: "queued" }, dir)).toBe(true);
+    for (const env of [
+      { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t", SECOND_BRAIN_HOOK_CAPTURE: "0" },
+      { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t", SECOND_BRAIN_HOOK_CAPTURE_CODEX: "0" },
+    ]) {
+      let posts = 0;
+      const out = await withStub(
+        (u) => {
+          if (u.pathname === "/capture") { posts++; return { status: 200, body: { ok: true } }; }
+          if (u.pathname === "/health") return { status: 200, body: { ok: true, version: "3.1.0" } };
+          return null;
+        },
+        () => core.flushCaptureSpool({ env, namespace: "codex", cacheDir: dir }),
+      );
+      expect(posts).toBe(0);
+      expect(out).toEqual({ flushed: 0, remaining: 1 });
+    }
+    // Held back, not deleted: opting back in flushes them again.
+    let posts = 0;
+    await withStub(
+      (u) => {
+        if (u.pathname === "/capture") { posts++; return { status: 200, body: { ok: true } }; }
+        if (u.pathname === "/health") return { status: 200, body: { ok: true, version: "3.1.0" } };
+        return null;
+      },
+      () => core.flushCaptureSpool({ env: { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t" }, namespace: "codex", cacheDir: dir }),
+    );
+    expect(posts).toBe(1);
   });
 
   const env = { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t" };

@@ -40,7 +40,7 @@ function scan(): Hit[] {
     const text = readFileSync(path, "utf8");
     for (const span of templateSpans(text) as unknown as { start: number; end: number }[]) {
       const sql = text.slice(span.start + 1, span.end);
-      if (LIVENESS_FILTER.test(sql) && !carriesValidity(sql)) hits.push({ file: relative(ROOT, path), sql: sql.replace(/\s+/g, " ").trim() });
+      if (LIVENESS_FILTER.test(sql) && !carriesValidity(sql)) hits.push({ file: relative(ROOT, path).replace(/\\/g, "/"), sql: sql.replace(/\s+/g, " ").trim() });
     }
   }
   return hits;

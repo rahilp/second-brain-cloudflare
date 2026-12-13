@@ -91,7 +91,7 @@ function runHook(script: string, payload: object, extraEnv: Record<string, strin
       cwd: hooksHome,
       env: {
         PATH: process.env.PATH,
-        HOME: scratch, XDG_CACHE_HOME: cacheDir,
+        HOME: scratch, USERPROFILE: scratch, XDG_CACHE_HOME: cacheDir,
         SECOND_BRAIN_URL: origin, SECOND_BRAIN_TOKEN: "test-token",
         ...extraEnv,
       } as unknown as NodeJS.ProcessEnv, // wrangler's types make AUTH_TOKEN required; the hook must not inherit it

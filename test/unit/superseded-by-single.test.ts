@@ -24,7 +24,7 @@ function literals(): { file: string; sql: string }[] {
   for (const path of walk(join(ROOT, "src"))) {
     const text = readFileSync(path, "utf8");
     for (const span of templateSpans(text) as unknown as { start: number; end: number }[]) {
-      out.push({ file: relative(ROOT, path), sql: text.slice(span.start + 1, span.end) });
+      out.push({ file: relative(ROOT, path).replace(/\\/g, "/"), sql: text.slice(span.start + 1, span.end) });
     }
   }
   return out;

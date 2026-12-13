@@ -750,6 +750,7 @@ pub fn get_connection_details(
 pub struct ToolStatus {
     pub claude_code: bool,
     pub cursor: bool,
+    pub devin: bool,
 }
 
 #[tauri::command]
@@ -758,6 +759,7 @@ pub fn detect_tools() -> ToolStatus {
     ToolStatus {
         claude_code: mcp_config::detect(mcp_config::Tool::ClaudeCode, &home),
         cursor: mcp_config::detect(mcp_config::Tool::Cursor, &home),
+        devin: mcp_config::detect(mcp_config::Tool::Devin, &home),
     }
 }
 
@@ -778,7 +780,11 @@ pub fn connect_tool(
     }
     let path = mcp_config::connect(tool, &home, &outcome.mcp_url).map_err(|e| {
         log::warn!("mcp config write failed: {e}");
-        user_err(locale, Key::ErrorMcpConfigFailed)
+        if matches!(e, mcp_config::McpConfigError::DevinConfigNotPlainJson) {
+            user_err(locale, Key::ErrorDevinConfigNotPlainJson)
+        } else {
+            user_err(locale, Key::ErrorMcpConfigFailed)
+        }
     })?;
     Ok(path.display().to_string())
 }
@@ -4840,7 +4846,7 @@ mod tests {
             .expect("the brain's own password opens the route that closes the tools");
         assert_eq!(body["ok"], true);
         assert_eq!(
-            body["revoked"], 2,
+            body["revoked"], 3,
             "the Worker's own count, passed through rather than summarised: it is \
              what tells the user how many tools were holding access"
         );

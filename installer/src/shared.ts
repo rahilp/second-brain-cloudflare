@@ -15,6 +15,7 @@ export interface ConnectionDetails {
 export interface ToolStatus {
   claudeCode: boolean;
   cursor: boolean;
+  devin: boolean;
 }
 
 export interface CliStatus {
@@ -319,6 +320,7 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
   container.append(
     localTool(t("tools.claudeCode"), "claude-code", tools.claudeCode),
     localTool(t("tools.cursor"), "cursor", tools.cursor),
+    localTool(t("tools.devin"), "devin", tools.devin),
     cliRow(),
     webTool(t("tools.chatgpt"), "https://chatgpt.com/#settings/Connectors"),
     webTool(t("tools.claudeWeb"), "https://claude.ai/settings/connectors"),

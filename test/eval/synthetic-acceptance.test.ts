@@ -30,8 +30,9 @@ describe("synthetic corpora stay out of the core eval", () => {
   it("never lets a synthetic corpus read or write the committed core replay cache", () => {
     for (const id of SYNTHETIC_CORPORA) {
       const p = replayPaths("@cf/baai/bge-small-en-v1.5", id);
-      expect(p.write).toContain(`.eval-cache/replay/${id}.`);
-      expect(p.read.every(f => !f.includes("test/eval/data"))).toBe(true);
+      const posix = (f: string) => f.replace(/\\/g, "/");
+      expect(posix(p.write)).toContain(`.eval-cache/replay/${id}.`);
+      expect(p.read.every(f => !posix(f).includes("test/eval/data"))).toBe(true);
     }
   });
 

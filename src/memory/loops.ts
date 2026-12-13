@@ -4,7 +4,7 @@
  * Live counts against prod D1 (2026-09-21): 523 entries carry "task" without
  * "status:deprecated" — deprecation is not a completion signal, only 13 rows
  * were ever deprecated. Excluding agent-log tags (claude-response,
- * codex-response, build-log, resume-playbook) leaves 192 real candidates, a
+ * codex-response, devin-response, build-log, resume-playbook) leaves 192 real candidates, a
  * mix of user commitments and agent build notes without a done signal.
  *
  * One definition, shared by GET /loops's queue, its count, and the count
@@ -24,6 +24,7 @@ export const openLoopSql = (now: number) => `tags LIKE '%"task"%'
          AND tags NOT LIKE '%"task:done"%'
          AND tags NOT LIKE '%"claude-response"%'
          AND tags NOT LIKE '%"codex-response"%'
+         AND tags NOT LIKE '%"devin-response"%'
          AND tags NOT LIKE '%"build-log"%'
          AND tags NOT LIKE '%"resume-playbook"%'
          AND (valid_until IS NULL OR valid_until > ${now})`;

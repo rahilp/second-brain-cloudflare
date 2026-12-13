@@ -50,7 +50,7 @@ describe("isInsightEligible()", () => {
   });
 });
 
-describe("codex-session, cursor-session and opencode-session are transcript sources, not mirrored sources", () => {
+describe("codex-session, cursor-session, devin-session and opencode-session are transcript sources, not mirrored sources", () => {
   // Deliberate MCP writes from these clients use "codex" / "cursor" / "opencode"
   // — a bare source string, never these hook-only labels — so sharing a label
   // with the hook would let an automatic capture supersede a deliberate memory
@@ -58,11 +58,13 @@ describe("codex-session, cursor-session and opencode-session are transcript sour
   it("all are in TRANSCRIPT_SOURCES (excluded from insights, cannot supersede another source)", () => {
     expect(TRANSCRIPT_SOURCES.has("codex-session")).toBe(true);
     expect(TRANSCRIPT_SOURCES.has("cursor-session")).toBe(true);
+    expect(TRANSCRIPT_SOURCES.has("devin-session")).toBe(true);
     expect(TRANSCRIPT_SOURCES.has("opencode-session")).toBe(true);
   });
   it("none is in MIRRORED_SOURCES", () => {
     expect(MIRRORED_SOURCES.has("codex-session")).toBe(false);
     expect(MIRRORED_SOURCES.has("cursor-session")).toBe(false);
+    expect(MIRRORED_SOURCES.has("devin-session")).toBe(false);
     expect(MIRRORED_SOURCES.has("opencode-session")).toBe(false);
   });
 });
@@ -71,6 +73,7 @@ describe("isAssistantAuthored()", () => {
   it("recognises an assistant-written memory", () => {
     expect(isAssistantAuthored(["work", "claude-response"])).toBe(true);
     expect(isAssistantAuthored(["work", "codex-response"])).toBe(true);
+    expect(isAssistantAuthored(["work", "devin-response"])).toBe(true);
   });
 
   it("does not claim a user-written memory", () => {

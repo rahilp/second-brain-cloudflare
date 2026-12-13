@@ -100,9 +100,9 @@ const UNREACHABLE: &str = "http://127.0.0.1:1";
 /// non-empty, so nothing breaks if a caller uses a different string.
 pub const DEFAULT_TOKEN: &str = "demo";
 
-/// AI tools a demo brain starts out believing are connected — the two the app
-/// can connect, Claude Code and Cursor.
-const OAUTH_CONNECTIONS: u32 = 2;
+/// AI tools a demo brain starts out believing are connected — the three the
+/// app can connect: Claude Code, Cursor and Devin.
+const OAUTH_CONNECTIONS: u32 = 3;
 
 const THREADS: usize = 3;
 
@@ -126,8 +126,8 @@ pub struct Options {
     /// How many AI tools this brain believes are connected through the browser
     /// OAuth flow, before anything disconnects them.
     ///
-    /// Two, because that is what the app can connect: Claude Code and Cursor.
-    /// A count rather than a fixed reply so the route can report what it
+    /// Three, because that is what the app can connect: Claude Code, Cursor
+    /// and Devin. A count rather than a fixed reply so the route can report what it
     /// actually closed and then report nothing left, which is the sequence a
     /// user sees when they press the button twice.
     pub oauth_connections: u32,
@@ -359,10 +359,10 @@ impl Demo {
     /// to close a door has to be demonstrable, or the one screen that must not
     /// lie is the one nobody ever sees.
     ///
-    /// Counts down rather than replying with a fixed number: pressing the button
-    /// twice reports two connections closed and then none left, which is the
-    /// real sequence. A constant `{ ok: true, revoked: 2 }` would report closing
-    /// connections that were already closed.
+    /// Counts down rather than replying with a fixed number: the first press
+    /// reports every live connection closed and the next one none left, which
+    /// is the real sequence. A constant count would report closing connections
+    /// that were already closed.
     fn revoke_all(&self) -> Value {
         let mut state = self.state.lock().unwrap();
         let live = state.oauth_connections.unwrap_or(self.options.oauth_connections);
@@ -987,7 +987,7 @@ mod tests {
     /// Disconnecting reports what it closed, then reports nothing left.
     ///
     /// The second call is the point of the test. A demo route that always
-    /// answered `{ revoked: 2 }` would tell a user it had just closed two
+    /// answered with a fixed count would tell a user it had just closed
     /// connections that were already closed — and this is the one action whose
     /// entire value is that its report can be believed.
     #[tokio::test]
@@ -1000,9 +1000,9 @@ mod tests {
         // A literal, not `OAUTH_CONNECTIONS`. Comparing the constant to itself
         // would pass whatever the demo brain claimed to hold — set it to 0 and
         // this stays green while the screen reports "0 connections closed" for a
-        // brain the app says has two connected tools. The number is the point:
-        // it is what the app can connect, Claude Code and Cursor.
-        assert_eq!(body["revoked"], 2);
+        // brain the app says has three connected tools. The number is the point:
+        // it is what the app can connect: Claude Code, Cursor and Devin.
+        assert_eq!(body["revoked"], 3);
         assert_eq!(body["failed"], 0);
 
         let (status, body) = post(&url, "/oauth/revoke-all").await;

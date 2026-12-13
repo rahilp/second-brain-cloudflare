@@ -459,6 +459,7 @@ export type Messages = {
     pasteInSettings: string;
     claudeCode: string;
     cursor: string;
+    devin: string;
     cliTitle: string;
     chatgpt: string;
     claudeWeb: string;

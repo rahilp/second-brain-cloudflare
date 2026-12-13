@@ -957,6 +957,10 @@ async function flushCaptureSpool({
   if (target) recoverStaleClaims(target);
   const entries = readCaptureSpool(namespace, cacheDir);
   if (!entries.length) return { flushed: 0, remaining: 0 };
+  // A spooled capture is still a capture: the opt-out must hold it back too,
+  // or disabling capture would not stop the next session uploading what a
+  // previous one queued. The entries stay spooled, so re-enabling resumes them.
+  if (!captureEnabled(env, `SECOND_BRAIN_HOOK_CAPTURE_${String(namespace || '').toUpperCase()}`)) return { flushed: 0, remaining: entries.length };
   const creds = loadCredentials(env, configPath);
   if (!creds) return { flushed: 0, remaining: entries.length };
   let flushed = 0;
@@ -1087,6 +1091,12 @@ async function performCapture({
     noticeOncePerDay(`capture-needs-v3-${namespace}`, `session capture needs Worker 3.0+ (this brain reports ${major}.x); recall still works.`, Date.now(), cacheDir);
     return { sent: false, reason: 'worker-too-old' };
   }
+  // The gate measures exactly the turns the caller passes, while the body
+  // always renders only the last few of them. An adapter whose transcript is
+  // the whole session passes it whole — a long conversation must not be
+  // dropped because its tail is a few short messages. An adapter with a
+  // documented capture window passes exactly that window instead, so nothing
+  // older can push a session past the threshold that would not be uploaded.
   if (!shouldCaptureSession(userTurns)) return { sent: false, reason: 'below-threshold' };
 
   const body = buildSessionCaptureBody(userTurns, { ...meta, token: creds.token });
