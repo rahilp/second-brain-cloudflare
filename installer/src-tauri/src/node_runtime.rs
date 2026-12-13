@@ -542,8 +542,44 @@ fn reports_pinned_version(exe: &Path) -> bool {
         .unwrap_or(false)
 }
 
+// ── Locks ──────────────────────────────────────────────────────────────────
+//
+// Two locks, both separate from hook_install's, which only covers the
+// integrations folder:
+//
+//   * INSTALL_LOCK makes the download single-flight. Whoever holds it checks
+//     for an installed runtime first, so a second Connect that needs one
+//     waits for the first download and then uses its result; it never
+//     downloads again or writes into the same staging folder. A Connect for
+//     a tool whose system `node` is fine never takes it.
+//   * USERS keeps garbage collection away from a runtime someone is about to
+//     use. Every hooks Connect holds a read lease from before it picks a node
+//     until its choice is recorded; [`remove_unused_if_idle`] only runs when it
+//     can take the write side without waiting, so it skips (and the next
+//     Connect retries) instead of deleting a version between another
+//     Connect's download and its record.
+
 /// One download at a time: two Connect clicks share the first one's result.
 static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+static USERS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// Serializes the read-modify-write of the record file.
+static RECORD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Held by a hooks Connect from picking its node until [`record_hooks`] has
+/// noted it, so no other Connect's clean-up removes that node in between.
+pub async fn lease() -> tokio::sync::RwLockReadGuard<'static, ()> {
+    USERS.read().await
+}
+
+/// [`remove_unused`], unless another Connect holds a [`lease`]. Never waits.
+pub fn remove_unused_if_idle(root: &Path) -> Vec<PathBuf> {
+    match USERS.try_write() {
+        Ok(_only_one) => remove_unused(root),
+        Err(_) => Vec::new(),
+    }
+}
 
 /// Removes downloads and staging folders a crash or a quit left behind.
 fn remove_leftovers(root: &Path) {
@@ -564,9 +600,17 @@ pub async fn ensure_at(
     root: &Path,
     source: &Source,
     client: &reqwest::Client,
-    progress: impl FnMut(u64, u64) + Send,
+    mut progress: impl FnMut(u64, u64) + Send,
 ) -> Result<PathBuf, RuntimeError> {
-    let _guard = INSTALL_LOCK.lock().await;
+    let _guard = match INSTALL_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            // Another Connect is downloading. Say "setting up" on this row
+            // too, then use what that one installs.
+            progress(0, source.size);
+            INSTALL_LOCK.lock().await
+        }
+    };
     if let Some(exe) = installed(root) {
         return Ok(exe);
     }
@@ -612,6 +656,7 @@ fn read_record(root: &Path) -> serde_json::Map<String, serde_json::Value> {
 /// Notes which node a tool's hooks were just registered with (`None` = the
 /// system's `node`). Called only after that tool's installer succeeded.
 pub fn record_hooks(root: &Path, tool_folder: &str, node: Option<&Path>) -> io::Result<()> {
+    let _guard = RECORD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut record = read_record(root);
     record.insert(
         tool_folder.to_string(),
@@ -627,6 +672,7 @@ pub fn record_hooks(root: &Path, tool_folder: &str, node: Option<&Path>) -> io::
 /// Safe to call after any Connect: a version some tool still points at stays
 /// until that tool is connected again with the new one. Returns what it removed.
 pub fn remove_unused(root: &Path) -> Vec<PathBuf> {
+    let _guard = RECORD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let in_use: Vec<PathBuf> = read_record(root)
         .values()
         .filter_map(|v| v.as_str().map(PathBuf::from))
@@ -910,6 +956,23 @@ mod tests {
         url
     }
 
+    /// [`serve`] that also counts the requests it answered.
+    fn serve_counting(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/node.tar.gz", server.server_addr().to_ip().unwrap());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // Slow enough that the second Connect arrives mid-download.
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = request.respond(tiny_http::Response::from_data(body.clone()));
+            }
+        });
+        (url, count)
+    }
+
     fn client() -> reqwest::Client {
         reqwest::Client::builder().no_proxy().build().unwrap()
     }
@@ -953,6 +1016,62 @@ mod tests {
         source.url = "http://127.0.0.1:9/unreachable".into();
         let again = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), |_, _| {})).unwrap();
         assert_eq!(again, exe);
+    }
+
+    /// Two Connects that both need the runtime: one download, one install,
+    /// the same node for both, and nothing half-written left behind.
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_connects_share_one_download() {
+        let root = temp_dir("single-flight");
+        let script = format!("#!/bin/sh\necho v{NODE_VERSION}\n");
+        let bytes = tar_gz(&[
+            Item::Dir(TOP),
+            Item::Dir("node-vT-test/bin"),
+            Item::File("node-vT-test/bin/node", script.as_bytes(), 0o755),
+        ]);
+        let mut source = source_for(&bytes, ArchiveKind::TarGz);
+        let (url, requests) = serve_counting(bytes);
+        source.url = url;
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                let (root, source, start) = (root.clone(), source.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    let mut seen = Vec::new();
+                    let exe = tauri::async_runtime::block_on(ensure_at(&root, &source, &client(), |got, total| {
+                        seen.push((got, total))
+                    }));
+                    (exe.unwrap(), seen)
+                })
+            })
+            .collect();
+        let results: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1, "downloaded twice");
+        assert_eq!(results[0].0, results[1].0);
+        assert_eq!(entries(&root), vec![version_dir_name()]);
+        // Both rows said "setting up" from the start, the waiting one included.
+        for (_, seen) in &results {
+            assert_eq!(seen.first().map(|s| s.0), Some(0));
+        }
+    }
+
+    /// Clean-up never runs while another Connect holds a lease: that Connect
+    /// may be between its download and its record.
+    #[test]
+    fn cleanup_waits_for_no_one_and_skips_while_a_connect_is_in_flight() {
+        let root = temp_dir("lease");
+        let unused = root.join("node-v1.0.0");
+        fs::create_dir_all(unused.join("bin")).unwrap();
+        tauri::async_runtime::block_on(async {
+            let held = lease().await;
+            assert!(remove_unused_if_idle(&root).is_empty());
+            assert!(unused.exists());
+            drop(held);
+        });
+        assert_eq!(remove_unused_if_idle(&root), vec![unused.clone()]);
+        assert!(!unused.exists());
     }
 
     #[test]
@@ -1082,6 +1201,50 @@ mod tests {
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&loads.stdout).trim(), "ok", "{}", String::from_utf8_lossy(&loads.stderr));
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The two app-owned folders share a parent. Refreshing integrations/
+    /// (prune, temp-file and legacy-sibling sweeps) never touches runtime/,
+    /// and the runtime's own clean-up never touches integrations/.
+    #[test]
+    fn integrations_refresh_and_runtime_cleanup_leave_each_other_alone() {
+        let base = temp_dir("siblings");
+        let integrations = base.join("integrations");
+        let runtime = base.join("runtime");
+        crate::hook_install::extract(&integrations).unwrap();
+        let core = integrations.join("agent-hooks-core/core.js");
+        let core_bytes = fs::read(&core).unwrap();
+
+        // A runtime in use, its record, and the in-progress names the runtime
+        // uses, which look like leftovers to nobody but the runtime itself.
+        let node = runtime.join(version_dir_name()).join("bin/node");
+        fs::create_dir_all(node.parent().unwrap()).unwrap();
+        fs::write(&node, "node").unwrap();
+        record_hooks(&runtime, "claude-code-hooks", Some(&node)).unwrap();
+        fs::write(runtime.join(".download-1-2"), "partial").unwrap();
+        fs::create_dir_all(runtime.join(".staging-x-1-2")).unwrap();
+
+        for _ in 0..2 {
+            crate::hook_install::extract(&integrations).unwrap();
+        }
+        assert!(node.is_file(), "an integrations refresh removed the runtime");
+        assert!(runtime.join(RECORD_FILE).is_file());
+        assert!(runtime.join(".download-1-2").is_file());
+        assert!(runtime.join(".staging-x-1-2").is_dir());
+
+        // Runtime-side clean-up, including folders named like the
+        // integrations' own, which a runtime sweep must not care about.
+        fs::create_dir_all(integrations.join("node-v1.0.0")).unwrap();
+        remove_leftovers(&runtime);
+        assert!(remove_unused(&runtime).is_empty());
+        assert!(node.is_file());
+        assert_eq!(fs::read(&core).unwrap(), core_bytes);
+        assert!(integrations.join("node-v1.0.0").is_dir());
+        assert_eq!(entries(&base), vec!["integrations".to_string(), "runtime".to_string()]);
+
+        // And the real roots are siblings, neither inside the other.
+        let (real_rt, real_int) = (runtime_root().unwrap(), crate::hook_install::integrations_root().unwrap());
+        assert!(!real_rt.starts_with(&real_int) && !real_int.starts_with(&real_rt));
     }
 
     #[test]

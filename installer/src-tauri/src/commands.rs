@@ -953,6 +953,9 @@ async fn install_hooks(app: &AppHandle, tool: mcp_config::Tool, tool_id: &str, h
             return HooksOutcome::Failed;
         }
     };
+    // Until this Connect has recorded which node it used, no other Connect's
+    // clean-up may remove that node (see node_runtime's locks).
+    let lease = node_runtime::lease().await;
     let node = match hooks_node(app, tool_id).await {
         Ok(node) => node,
         Err(e) => {
@@ -960,7 +963,7 @@ async fn install_hooks(app: &AppHandle, tool: mcp_config::Tool, tool_id: &str, h
             return HooksOutcome::RuntimeFailed;
         }
     };
-    tauri::async_runtime::spawn_blocking(move || {
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         match cli_config::write_config_for_hooks(&home, &info.worker_url, &info.auth_token) {
             Ok(cli_config::SharedConfig::Written) => {}
             Ok(cli_config::SharedConfig::OtherBrain) => {
@@ -976,22 +979,30 @@ async fn install_hooks(app: &AppHandle, tool: mcp_config::Tool, tool_id: &str, h
             log::warn!("hook install for {tool:?} failed: {e}");
             return HooksOutcome::Failed;
         }
-        // Old runtime versions go only once every tool that used one has been
-        // re-registered with the current one (see node_runtime's module docs).
         if let Some(root) = node_runtime::runtime_root() {
-            match node_runtime::record_hooks(&root, hook_install::folder_for(tool), node.as_deref()) {
-                Ok(()) => {
-                    for removed in node_runtime::remove_unused(&root) {
-                        log::info!("removed unused Node.js runtime {}", removed.display());
-                    }
-                }
-                Err(e) => log::warn!("could not record which Node.js the hooks use: {e}"),
+            if let Err(e) = node_runtime::record_hooks(&root, hook_install::folder_for(tool), node.as_deref()) {
+                log::warn!("could not record which Node.js the hooks use: {e}");
             }
         }
         HooksOutcome::Installed
     })
     .await
-    .unwrap_or(HooksOutcome::Failed)
+    .unwrap_or(HooksOutcome::Failed);
+    drop(lease);
+    // Old runtime versions go only once every tool that used one has been
+    // re-registered with the current one (see node_runtime's module docs),
+    // and only when no other Connect is mid-way.
+    if outcome == HooksOutcome::Installed {
+        let _ = tauri::async_runtime::spawn_blocking(|| {
+            if let Some(root) = node_runtime::runtime_root() {
+                for removed in node_runtime::remove_unused_if_idle(&root) {
+                    log::info!("removed unused Node.js runtime {}", removed.display());
+                }
+            }
+        })
+        .await;
+    }
+    outcome
 }
 
 #[tauri::command]
