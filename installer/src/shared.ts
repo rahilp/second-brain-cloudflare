@@ -230,9 +230,11 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
     ]),
     h("div", { class: "row-sub" }, [t("tools.saveSessionsHint")]),
   ]);
-  if (tools.nodeDownloadMb) {
-    optIn.append(h("div", { class: "row-sub" }, [t("tools.saveSessionsDownload", { mb: String(tools.nodeDownloadMb) })]));
-  }
+  // Removed once a Connect has set automatic saving up: the download is done.
+  const downloadNote = tools.nodeDownloadMb
+    ? h("div", { class: "row-sub" }, [t("tools.saveSessionsDownload", { mb: String(tools.nodeDownloadMb) })])
+    : null;
+  if (downloadNote) optIn.append(downloadNote);
 
   const localTool = (title: string, id: string, installed: boolean) => {
     const sub = h("div", { class: "row-sub" }, [
@@ -269,6 +271,7 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
           btn.textContent = t("tools.connectAgain");
           btn.setAttribute("aria-label", `${t("tools.connectAgain")} ${title}`);
           btn.disabled = false;
+          if (result.hooks === "installed") downloadNote?.remove();
         } catch (e) {
           btn.textContent = t("common.connect");
           btn.disabled = false;
