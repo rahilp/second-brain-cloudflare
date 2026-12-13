@@ -28,7 +28,14 @@ class StubEl {
   attrs: Record<string, string> = {};
   value = "";
   lang = "";
-  style = { setProperty() {}, colorScheme: "" };
+  style: Record<string, any> = { setProperty() {}, colorScheme: "" };
+  // Layout the test controls, read by the page's size reporting and scroll hint.
+  rectHeight = 0;
+  scrollHeight = 0;
+  scrollTop = 0;
+  scrolled: unknown[] = [];
+  getBoundingClientRect() { return { height: this.style.height === "max-content" ? this.rectHeight : 0 }; }
+  scrollIntoView(options: unknown) { this.scrolled.push(options); }
   constructor(readonly tag: string) {}
   append(...nodes: StubEl[]) { this.children.push(...nodes); }
   replaceChildren(...nodes: StubEl[]) { this.children = nodes; }
@@ -37,24 +44,42 @@ class StubEl {
   set innerHTML(_: string) { throw new Error("innerHTML must never be used"); }
 }
 
-const IDS = ["notice", "full", "share", "heading", "source", "cards", "selection", "hint", "workspace", "project", "query", "recent", "search", "projects"];
+const IDS = ["notice", "full", "share", "heading", "source", "cards", "selection", "hint", "workspace", "project", "query", "recent", "search", "projects", "expand", "more", "log", "side"];
 
 function harness(script: string = scriptSource) {
   const els = new Map<string, StubEl>(IDS.map((id) => [id, new StubEl("div")]));
   const posted: { message: any; target: string }[] = [];
   const listeners: ((e: any) => void)[] = [];
+  const windowEvents: Record<string, (() => void)[]> = {};
+  const frames: (() => void)[] = [];
+  const observers: { callback: () => void; observed: unknown[] }[] = [];
   const parent = { postMessage: (message: any, target: string) => posted.push({ message, target }) };
   const document = {
     getElementById: (id: string) => els.get(id),
     createElement: (tag: string) => new StubEl(tag),
     querySelectorAll: () => [] as StubEl[],
     documentElement: new StubEl("html"),
+    body: new StubEl("body"),
   };
+  class StubResizeObserver {
+    entry: { callback: () => void; observed: unknown[] };
+    constructor(callback: () => void) { this.entry = { callback, observed: [] }; observers.push(this.entry); }
+    observe(target: unknown) { this.entry.observed.push(target); }
+    disconnect() {}
+  }
   const window: any = {
     parent,
-    addEventListener: (_: string, fn: (e: any) => void) => listeners.push(fn),
+    addEventListener: (type: string, fn: (e: any) => void) => {
+      if (type === "message") listeners.push(fn);
+      else (windowEvents[type] ??= []).push(fn as () => void);
+    },
     setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
     clearTimeout: (t: any) => clearTimeout(t),
+    requestAnimationFrame: (fn: () => void) => frames.push(fn),
+    ResizeObserver: StubResizeObserver,
+    innerWidth: 480,
+    innerHeight: 260,
+    scrollY: 0,
   };
   const context = vm.createContext({ window, document });
   const run = () => new vm.Script(script).runInContext(context);
@@ -63,7 +88,11 @@ function harness(script: string = scriptSource) {
   const reply = (id: number, result: unknown) => deliver({ jsonrpc: "2.0", id, result });
   const toolCalls = () => posted.filter((p) => p.message.method === "tools/call");
   const $ = (id: string) => els.get(id)!;
-  return { run, flush, deliver, reply, posted, toolCalls, $ };
+  /** Runs the animation frames queued so far (not ones queued while they run). */
+  const frame = () => { const due = frames.splice(0); due.forEach((fn) => fn()); };
+  const sizes = () => posted.filter((p) => p.message.method === "ui/notifications/size-changed");
+  const emit = (type: string) => (windowEvents[type] ?? []).forEach((fn) => fn());
+  return { run, flush, deliver, reply, posted, toolCalls, $, document, window, frames, frame, sizes, observers, emit };
 }
 
 async function connect(h: ReturnType<typeof harness>) {
@@ -318,5 +347,202 @@ describe("explorer page script: selected state and project picker", () => {
     await h.flush();
     expect(h.$("project").hidden).toBe(true);
     expect(h.$("cards").children[0].children[0].textContent).toBe("No projects yet");
+  });
+});
+
+describe("explorer page script: reporting its size to the host", () => {
+  it("sends nothing about size before ui/initialize has been answered", async () => {
+    const h = harness();
+    h.document.documentElement.rectHeight = 300;
+    h.run();
+    h.frame();
+    h.emit("resize");
+    h.frame();
+    expect(h.observers).toHaveLength(0);
+    expect(h.sizes()).toHaveLength(0);
+    expect(h.posted).toHaveLength(1); // only ui/initialize
+  });
+
+  it("sends size-changed to the pinned origin right after initialize, and again after results render", async () => {
+    const h = harness();
+    h.document.documentElement.rectHeight = 180; // the skeleton
+    await connect(h);
+    expect(h.frames.length).toBe(1);
+    h.frame();
+    expect(h.sizes()).toHaveLength(1);
+    expect(h.sizes()[0]).toEqual({ target: HOST, message: { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { width: 480, height: 180 } } });
+    expect(h.posted.findIndex((p) => p.message.method === "ui/notifications/size-changed")).toBeGreaterThan(h.posted.findIndex((p) => p.message.method === "ui/notifications/initialized"));
+
+    h.reply(h.toolCalls()[0].message.id, { content: [{ type: "text", text: LIST_TEXT }] });
+    await h.flush();
+    h.document.documentElement.rectHeight = 420; // the rows
+    h.frame();
+    expect(h.sizes()).toHaveLength(2);
+    expect(h.sizes()[1]).toMatchObject({ target: HOST, message: { params: { width: 480, height: 420 } } });
+  });
+
+  it("measures the root with its height forced to max-content and puts it back", async () => {
+    const h = harness();
+    h.document.documentElement.rectHeight = 200.2;
+    h.document.documentElement.style.height = "auto";
+    await connect(h);
+    h.frame();
+    expect(h.sizes()[0].message.params.height).toBe(201);
+    expect(h.document.documentElement.style.height).toBe("auto");
+  });
+
+  it("does not resend when the height has not changed, and coalesces bursts into one frame", async () => {
+    const h = harness();
+    h.document.documentElement.rectHeight = 300;
+    await connect(h);
+    h.frame();
+    expect(h.sizes()).toHaveLength(1);
+    // Observers fire (also on the host's own resize) with the same height: nothing is sent.
+    h.observers.forEach((o) => o.callback());
+    h.emit("resize");
+    h.frame();
+    expect(h.sizes()).toHaveLength(1);
+    // A burst of layout changes queues a single frame.
+    h.observers.forEach((o) => o.callback());
+    h.observers.forEach((o) => o.callback());
+    h.emit("resize");
+    expect(h.frames).toHaveLength(1);
+    h.frame();
+    expect(h.sizes()).toHaveLength(1);
+    // A sub-pixel difference is not a change; a whole pixel is.
+    h.document.documentElement.rectHeight = 300.4;
+    h.emit("resize"); h.frame();
+    expect(h.sizes()).toHaveLength(2); // ceil(300.4) = 301, one pixel taller
+    h.document.documentElement.rectHeight = 301;
+    h.emit("resize"); h.frame();
+    expect(h.sizes()).toHaveLength(2);
+    h.document.documentElement.rectHeight = 150;
+    h.emit("resize"); h.frame();
+    expect(h.sizes()).toHaveLength(3);
+    expect(h.sizes()[2].message.params.height).toBe(150);
+  });
+
+  it("observes the root and body, and reports again when a selection or the details change the layout", async () => {
+    const h = await loaded();
+    expect(h.observers).toHaveLength(1);
+    expect(h.observers[0].observed).toEqual([h.document.documentElement, h.document.body]);
+    h.document.documentElement.rectHeight = 500;
+    h.frame();
+    const before = h.sizes().length;
+    h.document.documentElement.rectHeight = 640;
+    click(rowButton(h, 0));
+    expect(h.frames).toHaveLength(1);
+    h.frame();
+    expect(h.sizes()).toHaveLength(before + 1);
+    h.document.documentElement.rectHeight = 700;
+    h.$("log").handlers.toggle.forEach((fn) => fn({}));
+    h.frame();
+    expect(h.sizes().at(-1)!.message.params.height).toBe(700);
+  });
+
+  it("never reports more than the host's maxHeight, and nothing when the host fixes the height", async () => {
+    const capped = harness();
+    capped.document.documentElement.rectHeight = 900;
+    capped.run();
+    capped.reply(capped.posted[0].message.id, { hostCapabilities: {}, hostContext: { containerDimensions: { maxHeight: 600 } } });
+    await capped.flush();
+    capped.frame();
+    expect(capped.sizes().map((s) => s.message.params.height)).toEqual([600]);
+
+    const fixed = harness();
+    fixed.document.documentElement.rectHeight = 900;
+    fixed.run();
+    fixed.reply(fixed.posted[0].message.id, { hostCapabilities: {}, hostContext: { containerDimensions: { height: 500 } } });
+    await fixed.flush();
+    fixed.frame();
+    expect(fixed.sizes()).toHaveLength(0);
+  });
+
+  it("shows 'Scroll for more' only while the document is taller than the frame and not at its end", async () => {
+    const h = await loaded();
+    const root = h.document.documentElement;
+    root.scrollHeight = 200; // fits in the 260px frame
+    h.frame();
+    expect(h.$("more").hidden).toBe(true);
+    root.scrollHeight = 900; // taller than the 260px frame
+    h.emit("resize"); h.frame();
+    expect(h.$("more").hidden).toBe(false);
+    h.window.scrollY = 639; // within a few pixels of the end: 639 + 260 >= 900 - 8
+    h.emit("scroll");
+    expect(h.$("more").hidden).toBe(true);
+    h.window.scrollY = 100;
+    h.emit("scroll");
+    expect(h.$("more").hidden).toBe(false);
+    // The host resized the frame to fit: no hint.
+    h.window.innerHeight = 900;
+    h.emit("resize"); h.frame();
+    expect(h.$("more").hidden).toBe(true);
+  });
+
+  it("keeps the list ahead of the selection in the markup, with no fixed or viewport heights", () => {
+    expect(memoryExplorerHtml.indexOf('id="cards"')).toBeLessThan(memoryExplorerHtml.indexOf('id="side"'));
+    expect(memoryExplorerHtml.indexOf('id="query"')).toBeLessThan(memoryExplorerHtml.indexOf('id="cards"'));
+    const css = /<style>([\s\S]*?)<\/style>/.exec(memoryExplorerHtml)![1];
+    expect(css).not.toMatch(/\b\d*vh\b|height:\s*100%|min-height:\s*100/);
+    expect(css).toMatch(/line-clamp:3/);
+  });
+
+  it("scrolls the selection panel into view on a narrow layout only", async () => {
+    const h = await loaded();
+    h.window.matchMedia = () => ({ matches: false });
+    click(rowButton(h, 0));
+    expect(h.$("side").scrolled).toHaveLength(0);
+    h.window.matchMedia = () => ({ matches: true });
+    click(rowButton(h, 0));
+    expect(h.$("side").scrolled).toEqual([{ block: "nearest", behavior: "smooth" }]);
+  });
+});
+
+describe("explorer page script: the Expand button", () => {
+  async function withContext(hostContext: any) {
+    const h = harness();
+    h.run();
+    h.reply(h.posted[0].message.id, { hostCapabilities: {}, hostContext });
+    await h.flush();
+    return h;
+  }
+
+  it("declares its display modes in ui/initialize", () => {
+    const h = harness();
+    h.run();
+    expect(h.posted[0].message.params.appCapabilities).toEqual({ availableDisplayModes: ["inline", "fullscreen"] });
+  });
+
+  it("stays hidden unless the host offers fullscreen", async () => {
+    expect((await withContext({ displayMode: "inline" })).$("expand").hidden).toBe(true);
+    expect((await withContext({ displayMode: "inline", availableDisplayModes: ["inline"] })).$("expand").hidden).toBe(true);
+    expect((await withContext({ displayMode: "pip", availableDisplayModes: ["inline", "fullscreen", "pip"] })).$("expand").hidden).toBe(true);
+    const h = await withContext({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] });
+    expect(h.$("expand").hidden).toBe(false);
+    expect(h.$("expand").textContent).toBe("Expand");
+  });
+
+  it("requests fullscreen at the pinned origin and flips to Collapse with the mode the host set", async () => {
+    const h = await withContext({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] });
+    click(h.$("expand"));
+    const req = h.posted.at(-1)!;
+    expect(req).toMatchObject({ target: HOST, message: { method: "ui/request-display-mode", params: { mode: "fullscreen" } } });
+    h.reply(req.message.id, { mode: "fullscreen" });
+    await h.flush();
+    expect(h.$("expand")).toMatchObject({ hidden: false, textContent: "Collapse" });
+    // In fullscreen the host fixes the frame: no size reports.
+    h.document.documentElement.rectHeight = 777;
+    h.frame();
+    expect(h.sizes().every((s) => s.message.params.height !== 777)).toBe(true);
+    click(h.$("expand"));
+    expect(h.posted.at(-1)!.message.params).toEqual({ mode: "inline" });
+  });
+
+  it("stays as it was when the host declines", async () => {
+    const h = await withContext({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] });
+    click(h.$("expand"));
+    h.reply(h.posted.at(-1)!.message.id, { mode: "inline" });
+    await h.flush();
+    expect(h.$("expand").textContent).toBe("Expand");
   });
 });

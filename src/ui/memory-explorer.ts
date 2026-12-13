@@ -52,8 +52,10 @@ const MAX_ROWS = 10, MAX_PREVIEW = 600;
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); if (cls) n.className = cls; return n; };
 let ready = false, busy = false, shared = false, selected = null, selectedRow = null, started = false, hasRows = false;
+// Sizing. The host sizes its inline frame from what the view reports; a host that ignores it still gets a scrollable page and the hint below.
+let displayMode = "inline", hostModes = [], fixedHeight = false, maxHeight = 0, lastHeight = null, sizeQueued = false;
 const bridge = createHostBridge(window, {
-  appName: "second-brain-memory-explorer", appVersion: "1.0.0", allowedTools: ALLOWED,
+  appName: "second-brain-memory-explorer", appVersion: "1.0.0", allowedTools: ALLOWED, displayModes: ["inline", "fullscreen"],
   onNotification(method, params) {
     if (method === "ui/notifications/tool-result") onHostResult(params);
     else if (method === "ui/notifications/host-context-changed") applyContext(params);
@@ -85,6 +87,65 @@ function applyContext(ctx) {
     }
   }
   if (typeof ctx.locale === "string" && ctx.locale.length < 36) root.lang = ctx.locale;
+  let sizing = false;
+  if (typeof ctx.displayMode === "string") { displayMode = ctx.displayMode; sizing = true; }
+  if (Array.isArray(ctx.availableDisplayModes)) hostModes = ctx.availableDisplayModes.filter((m) => typeof m === "string");
+  const cd = ctx.containerDimensions;
+  if (cd && typeof cd === "object") {
+    fixedHeight = typeof cd.height === "number";
+    maxHeight = typeof cd.maxHeight === "number" && cd.maxHeight > 0 ? Math.floor(cd.maxHeight) : 0;
+    sizing = true;
+  }
+  if (sizing) lastHeight = null;
+  syncExpand();
+  scheduleSize();
+}
+// Reports the content height with ui/notifications/size-changed, one animation frame after the
+// layout changes and only when it moved by a pixel or more, so the host's resize cannot feed back.
+// The measure is the root element's own height with the height forced to max-content, as the
+// MCP Apps SDK does, so a frame taller than the content never keeps the page tall.
+function measureHeight() {
+  const root = document.documentElement, before = root.style.height;
+  root.style.height = "max-content";
+  const h = Math.ceil(root.getBoundingClientRect().height);
+  root.style.height = before;
+  return h;
+}
+function sizeFrame() {
+  sizeQueued = false;
+  updateHint();
+  if (!ready || fixedHeight || displayMode === "fullscreen") return;
+  let h = measureHeight();
+  if (!(h > 0)) return;
+  if (maxHeight && h > maxHeight) h = maxHeight;
+  if (lastHeight !== null && Math.abs(h - lastHeight) < 1) return;
+  if (bridge.notifySize(Math.ceil(window.innerWidth || 0), h)) lastHeight = h;
+}
+function scheduleSize() {
+  if (!ready || sizeQueued) return;
+  sizeQueued = true;
+  if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(sizeFrame);
+  else window.setTimeout(sizeFrame, 16);
+}
+// "Scroll for more" shows only while the document is taller than the frame and not yet at its end.
+function updateHint() {
+  const root = document.documentElement, view = window.innerHeight || 0, top = window.scrollY || root.scrollTop || 0;
+  $("more").hidden = !(root.scrollHeight > view + 8 && top + view < root.scrollHeight - 8);
+}
+function syncExpand() {
+  const full = displayMode === "fullscreen";
+  $("expand").hidden = !(hostModes.includes("fullscreen") && (full || displayMode === "inline"));
+  $("expand").textContent = full ? "Collapse" : "Expand";
+}
+async function toggleDisplay() {
+  const next = displayMode === "fullscreen" ? "inline" : "fullscreen";
+  try { displayMode = await bridge.requestDisplayMode(next); lastHeight = null; syncExpand(); scheduleSize(); }
+  catch { notice("The host did not change the view size."); }
+}
+// A narrow, one-column layout puts the selection below the whole list: bring it into view.
+function revealSelection() {
+  const side = $("side");
+  if (typeof window.matchMedia === "function" && window.matchMedia("(max-width:640px)").matches && typeof side.scrollIntoView === "function") side.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 function textOf(result) {
   const content = result && Array.isArray(result.content) ? result.content : [];
@@ -122,6 +183,7 @@ function showState(title, body) {
   const s = el("div", undefined, "state");
   s.append(el("strong", title), el("p", body));
   $("cards").replaceChildren(s);
+  scheduleSize();
 }
 function paint(row, on) {
   row.card.className = (row.held ? "card held" : "card") + (on ? " selected" : "");
@@ -179,8 +241,9 @@ function render(result, heading, kind) {
   else if (kind === "search" && text.includes("Nothing found matching that query.")) showState("Nothing matched that search", "Try different words, or choose Recent to see your latest memories.");
   else if (!text) showState("Nothing to show", "The read came back empty. Try again in a moment.");
   else list.append(el("pre", text));
+  scheduleSize();
 }
-function paintSelection(on) { $("selection").hidden = !on; $("hint").hidden = on; }
+function paintSelection(on) { $("selection").hidden = !on; $("hint").hidden = on; scheduleSize(); }
 function clearSelection() {
   if (selectedRow) paint(selectedRow, false);
   selectedRow = null; selected = null;
@@ -191,7 +254,7 @@ function select(row) {
   selectedRow = row; paint(row, true);
   selected = { id: row.id, text: row.preview, held: row.held, full: false };
   $("selection").textContent = selected.text; paintSelection(true);
-  update();
+  update(); revealSelection();
 }
 async function clearShared() {
   if (!shared) return;
@@ -237,10 +300,10 @@ async function readFull() {
   const r = await run(() => bridge.callTool("get", { id }));
   if (!r || !selected || selected.id !== id) return;
   const text = textOf(r);
-  if (HELD_PREFIX.test(text)) { selected.held = true; $("selection").textContent = "This memory is held. Review it in Second Brain."; update(); return; }
+  if (HELD_PREFIX.test(text)) { selected.held = true; $("selection").textContent = "This memory is held. Review it in Second Brain."; update(); scheduleSize(); return; }
   selected.text = text; selected.full = true;
   $("selection").textContent = text;
-  update();
+  update(); scheduleSize();
 }
 async function share() {
   if (!selected || selected.held) return;
@@ -257,12 +320,23 @@ $("query").addEventListener("keydown", (e) => { if (e.key === "Enter") void read
 $("workspace").addEventListener("change", () => { $("project").value = ""; });
 $("full").addEventListener("click", () => { void readFull(); });
 $("share").addEventListener("click", () => { void share(); });
+$("expand").addEventListener("click", () => { void toggleDisplay(); });
+$("log").addEventListener("toggle", scheduleSize);
+window.addEventListener("scroll", updateHint, { passive: true });
+window.addEventListener("resize", scheduleSize);
 (async () => {
   try {
     const init = await bridge.initialize();
     applyContext(init && init.hostContext);
     ready = true; update();
     notice("Connected.");
+    syncExpand();
+    if (typeof window.ResizeObserver === "function") {
+      const observer = new window.ResizeObserver(scheduleSize);
+      observer.observe(document.documentElement);
+      if (document.body) observer.observe(document.body);
+    }
+    scheduleSize();
     loadOnce();
   } catch {
     notice("Not connected.");
@@ -272,9 +346,9 @@ $("share").addEventListener("click", () => { void share(); });
 `;
 
 export const memoryExplorerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Memory Explorer</title><style>${explorerStyles}</style></head><body><main>
-<header><div><div class="brand"><svg class="mark" width="20" height="20" viewBox="0 -53.35 270.27 270.27" aria-hidden="true" focusable="false"><path fill="#fd540a" d="M268.74,163.58l-215.87-3.24c-29.16-.43-52.56-24.16-52.87-53.22v-.02l95.03,1.42,142.95,5.69c5.87,2.72,11.13,6.51,15.58,11.15,9.6,9.85,15.4,23.37,15.17,38.21ZM270.26,57.5l-119.25-1.79-114.51-4.51C15.85,43.45,1.26,23.39,1.61,0l215.81,3.24c14.84.23,28.17,6.41,37.72,16.3,9.5,9.79,15.29,23.25,15.13,37.96Z"/><path fill="#fd6f12" d="M270.26,57.5v.25c-.29,14.7-6.47,27.97-16.24,37.47-5.4,5.23-11.93,9.36-19.11,11.93h-.06l-87.8.89h-.31l-51.59.49h-.12L0,107.11v-.02c0-.41.02-.84.04-1.26.87-22.44,15.52-41.36,35.64-48.48l125.21-1.26-9.87-.39,119.25,1.79Z"/></svg><span class="eyebrow">Second Brain</span></div><h1>Memory Explorer</h1><p class="muted">Browse recent memories, search, and choose what to bring into the chat.</p></div><span class="badge">Read only</span></header>
-<div class="toolbar"><div class="find"><input id="query" type="search" maxlength="500" placeholder="What do you want to find?" aria-label="Search"><button class="primary" data-read id="search" disabled>Search</button></div><div class="scope"><select id="workspace" aria-label="Layer"><option value="">All layers</option><option value="personal">Personal</option><option value="company">Company</option></select><select id="project" aria-label="Project" hidden><option value="">All projects</option></select><button data-read id="recent" disabled>Recent</button><button data-read id="projects" disabled>Projects</button></div></div>
+<header><div class="brand"><svg class="mark" width="20" height="20" viewBox="0 -53.35 270.27 270.27" aria-hidden="true" focusable="false"><path fill="#fd540a" d="M268.74,163.58l-215.87-3.24c-29.16-.43-52.56-24.16-52.87-53.22v-.02l95.03,1.42,142.95,5.69c5.87,2.72,11.13,6.51,15.58,11.15,9.6,9.85,15.4,23.37,15.17,38.21ZM270.26,57.5l-119.25-1.79-114.51-4.51C15.85,43.45,1.26,23.39,1.61,0l215.81,3.24c14.84.23,28.17,6.41,37.72,16.3,9.5,9.79,15.29,23.25,15.13,37.96Z"/><path fill="#fd6f12" d="M270.26,57.5v.25c-.29,14.7-6.47,27.97-16.24,37.47-5.4,5.23-11.93,9.36-19.11,11.93h-.06l-87.8.89h-.31l-51.59.49h-.12L0,107.11v-.02c0-.41.02-.84.04-1.26.87-22.44,15.52-41.36,35.64-48.48l125.21-1.26-9.87-.39,119.25,1.79Z"/></svg><span class="eyebrow">Second Brain</span><h1>Memory Explorer</h1></div><div class="head-r"><button id="expand" type="button" hidden>Expand</button><span class="badge">Read only</span></div></header>
+<div class="toolbar"><div class="find"><input id="query" type="search" maxlength="500" placeholder="Search your memories" aria-label="Search"><button class="primary" data-read id="search" disabled>Search</button></div><div class="scope"><select id="workspace" aria-label="Layer"><option value="">All layers</option><option value="personal">Personal</option><option value="company">Company</option></select><select id="project" aria-label="Project" hidden><option value="">All projects</option></select><button data-read id="recent" disabled>Recent</button><button data-read id="projects" disabled>Projects</button></div></div>
 <p id="notice" class="notice" role="status" aria-live="polite">Connecting to your Second Brain…</p>
-<div class="grid"><section class="panel"><h2 id="heading">Results</h2><div id="cards" class="cards"><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div></div><details><summary class="muted">Full tool reply</summary><pre id="source">Nothing read yet.</pre></details></section>
-<aside class="panel"><h2>Selected memory</h2><p id="hint">Pick a memory from the list to read it here. You can then open the full text or add it to your next message.</p><pre id="selection" hidden></pre><button id="full" disabled>Read full memory</button><button class="primary" id="share" disabled>Use selected context in chat</button><p class="muted">This adds the selection to the context of your next message. It sends nothing and changes no memory.</p></aside></div>
-</main><script type="module">${pageScript}</script></body></html>`;
+<div class="grid"><section class="panel"><h2 id="heading">Results</h2><div id="cards" class="cards"><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div></div><details id="log"><summary class="muted">Full tool reply</summary><pre id="source">Nothing read yet.</pre></details></section>
+<aside class="panel" id="side"><h2>Selected memory</h2><p id="hint">Pick a memory from the list to read it here. You can then open the full text or add it to your next message.</p><pre id="selection" hidden></pre><button id="full" disabled>Read full memory</button><button class="primary" id="share" disabled>Use selected context in chat</button><p class="muted">This adds the selection to the context of your next message. It sends nothing and changes no memory.</p></aside></div>
+</main><div id="more" aria-hidden="true" hidden>Scroll for more ↓</div><script type="module">${pageScript}</script></body></html>`;
