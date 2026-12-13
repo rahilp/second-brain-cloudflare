@@ -48,11 +48,9 @@ pub fn write_config(
 ) -> Result<PathBuf, CliConfigError> {
     let path = config_path(home);
 
-    let mut root: Value = match fs::read_to_string(&path) {
-        Ok(text) if !text.trim().is_empty() => {
-            serde_json::from_str(&text).map_err(|_| CliConfigError::Malformed)?
-        }
-        _ => Value::Object(Map::new()),
+    let mut root: Value = match read_config_text(&path)? {
+        Some(text) => serde_json::from_str(&text).map_err(|_| CliConfigError::Malformed)?,
+        None => Value::Object(Map::new()),
     };
     let obj = root.as_object_mut().ok_or(CliConfigError::Malformed)?;
     obj.insert("workerUrl".to_string(), Value::String(worker_url.to_string()));
@@ -96,15 +94,28 @@ pub fn write_config_for_hooks(
     write_config(home, worker_url, auth_token).map(|_| SharedConfig::Written)
 }
 
+/// The config file's text: `None` when it is not there or is blank, an error
+/// when it is there but cannot be read (no permission, not UTF-8). Callers
+/// never treat "could not read" as "empty": a file that could not be read is
+/// not one to write over.
+fn read_config_text(path: &Path) -> Result<Option<String>, CliConfigError> {
+    match fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => Ok(None),
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(CliConfigError::Io(e)),
+    }
+}
+
 /// The Worker URL the shared config file names, if it names one. Missing,
-/// empty, or naming no brain is `None`.
+/// empty, or naming no brain is `None`; unreadable or malformed is an error.
 fn existing_worker_url(home: &Path) -> Result<Option<String>, CliConfigError> {
-    let existing = match fs::read_to_string(config_path(home)) {
-        Ok(text) if !text.trim().is_empty() => {
+    let existing = match read_config_text(&config_path(home))? {
+        Some(text) => {
             let root: Value = serde_json::from_str(&text).map_err(|_| CliConfigError::Malformed)?;
             root.get("workerUrl").and_then(Value::as_str).map(str::to_string)
         }
-        _ => None,
+        None => None,
     };
     Ok(existing.filter(|url| !url.trim().is_empty()))
 }
@@ -171,44 +182,15 @@ pub(crate) fn create_owner_only(path: &Path) -> std::io::Result<fs::File> {
 }
 
 /// Replaces `path` with `contents` through an owner-only temp file in the same
-/// folder, renamed into place. The file holds the brain's bearer token, and the
-/// session hooks read it too, so it is never world-readable, not even briefly:
-/// matching what integrations/*/install.sh write. On any failure the temp file
-/// is removed and the previous file, if any, is left as it was.
+/// folder, renamed into place (see [`crate::atomic_file`]). The file holds the
+/// brain's bearer token, and the session hooks read it too, so it is never
+/// world-readable, not even briefly: matching what integrations/*/install.sh
+/// write. A symlink at `path` is followed, so a config someone keeps in a
+/// dotfiles repository stays a link. On any failure the temp file is removed
+/// and the previous file, if any, is left as it was.
 pub(crate) fn write_owner_only(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("config.json");
-    let tmp = path.with_file_name(format!(
-        ".{name}.tmp-{}-{}",
-        std::process::id(),
-        TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let result = (|| {
-        let mut file = create_owner_only(&tmp)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        drop(file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // umask can only remove bits, so this is a check, not a fix-up.
-            let mode = fs::metadata(&tmp)?.permissions().mode() & 0o777;
-            if mode & 0o077 != 0 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "could not make the credentials file owner-only",
-                ));
-            }
-        }
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    crate::atomic_file::write_atomic(path, contents, crate::atomic_file::Permissions::OwnerOnly)
 }
-
-static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 // ── Running commands ──────────────────────────────────────────────────────
 
@@ -789,6 +771,45 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec!["config.json".to_string()]);
+    }
+
+    /// A config.json that cannot be read is not the same as one that names no
+    /// brain: it is left exactly as it was, and the caller hears about it.
+    #[test]
+    fn an_unreadable_config_is_never_written_over() {
+        let home = temp_home();
+        let path = config_path(&home);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Not UTF-8: read_to_string fails, as it does for a permission error.
+        let original: &[u8] = b"{\"workerUrl\":\"https://other.workers.dev\",\"authToken\":\"\xff\xfe\"}";
+        fs::write(&path, original).unwrap();
+        assert!(matches!(existing_worker_url(&home), Err(CliConfigError::Io(_))));
+        assert!(names_other_brain(&home, URL).is_err());
+        assert!(write_config(&home, URL, TOKEN).is_err());
+        assert!(write_config_for_hooks(&home, URL, TOKEN).is_err());
+        assert!(write_config_for_cli(&home, URL, TOKEN, false).is_err());
+        assert!(write_config_for_cli(&home, URL, TOKEN, true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no temp file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_kept_behind_a_symlink_stays_a_symlink() {
+        use std::os::unix::fs::symlink;
+        let home = temp_home();
+        let path = config_path(&home);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let repo = home.join("dotfiles");
+        fs::create_dir_all(&repo).unwrap();
+        let real = repo.join("brain.json");
+        fs::write(&real, r#"{"defaultTags":["work"]}"#).unwrap();
+        symlink(&real, &path).unwrap();
+        write_config(&home, URL, TOKEN).unwrap();
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&real).unwrap()).unwrap();
+        assert_eq!(parsed["workerUrl"], URL);
+        assert_eq!(parsed["defaultTags"][0], "work");
     }
 
     #[cfg(unix)]

@@ -7,6 +7,7 @@
 
 mod app_menus;
 mod app_update;
+mod atomic_file;
 mod cf;
 mod cli_config;
 mod commands;

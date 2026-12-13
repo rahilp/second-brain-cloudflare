@@ -60,6 +60,7 @@ struct ConfigEnv {
     appdata: Option<std::ffi::OsString>,
     xdg_config_home: Option<std::ffi::OsString>,
     opencode_config_dir: Option<std::ffi::OsString>,
+    codex_home: Option<std::ffi::OsString>,
 }
 
 impl ConfigEnv {
@@ -68,6 +69,7 @@ impl ConfigEnv {
             appdata: std::env::var_os("APPDATA"),
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
             opencode_config_dir: std::env::var_os("OPENCODE_CONFIG_DIR"),
+            codex_home: std::env::var_os("CODEX_HOME"),
         }
     }
 }
@@ -99,7 +101,7 @@ impl Tool {
                 env.xdg_config_home.as_deref(),
             )
             .join("mcp_config.json"),
-            Tool::Codex => codex_home(home).join("config.toml"),
+            Tool::Codex => codex_home_for(home, env.codex_home.as_deref()).join("config.toml"),
             Tool::OpenCode => opencode_config_file(&opencode_config_dir_for(
                 home,
                 env.opencode_config_dir.as_deref(),
@@ -132,7 +134,7 @@ fn detect_for(tool: Tool, home: &Path, platform: ConfigPlatform, env: &ConfigEnv
             env.xdg_config_home.as_deref(),
         )
         .is_dir(),
-        Tool::Codex => home.join(".codex").is_dir(),
+        Tool::Codex => codex_home_for(home, env.codex_home.as_deref()).is_dir(),
         Tool::OpenCode => opencode_config_dir_for(
             home,
             env.opencode_config_dir.as_deref(),
@@ -170,16 +172,17 @@ fn connect_at_path(tool: Tool, path: &Path, mcp_url: &str) -> Result<(), McpConf
             Tool::OpenCode => McpConfigError::OpenCodeConfigNotPlainJson,
             _ => McpConfigError::Malformed,
         })?,
-        _ => Value::Object(Map::new()),
+        Ok(_) => Value::Object(Map::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Object(Map::new()),
+        // A file that is there but cannot be read is not an empty one: it is
+        // never written over.
+        Err(e) => return Err(e.into()),
     };
     let obj = root.as_object_mut().ok_or(McpConfigError::Malformed)?;
 
     if tool == Tool::OpenCode {
         merge_opencode(obj, tool.server_entry(mcp_url))?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, serde_json::to_string_pretty(&root)? + "\n")?;
+        write_tool_file(path, &(serde_json::to_string_pretty(&root)? + "\n"))?;
         return Ok(());
     }
 
@@ -189,11 +192,15 @@ fn connect_at_path(tool: Tool, path: &Path, mcp_url: &str) -> Result<(), McpConf
     let servers = servers.as_object_mut().ok_or(McpConfigError::Malformed)?;
     servers.insert(SERVER_KEY.to_string(), tool.server_entry(mcp_url));
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, serde_json::to_string_pretty(&root)? + "\n")?;
+    write_tool_file(path, &(serde_json::to_string_pretty(&root)? + "\n"))?;
     Ok(())
+}
+
+/// Writes another tool's settings file the safe way: whole, through a temp
+/// file renamed into place, following a symlink and keeping the file's
+/// permissions (see [`crate::atomic_file`]).
+fn write_tool_file(path: &Path, text: &str) -> std::io::Result<()> {
+    crate::atomic_file::write_atomic(path, text.as_bytes(), crate::atomic_file::Permissions::KeepExisting)
 }
 
 /// OpenCode has two config shapes. V1 keys servers directly under `mcp`; V2
@@ -253,7 +260,11 @@ fn opencode_config_file(dir: &Path) -> PathBuf {
 
 /// `$CODEX_HOME`, else `~/.codex`.
 pub fn codex_home(home: &Path) -> PathBuf {
-    present_path(std::env::var_os("CODEX_HOME").as_deref()).unwrap_or_else(|| home.join(".codex"))
+    codex_home_for(home, std::env::var_os("CODEX_HOME").as_deref())
+}
+
+fn codex_home_for(home: &Path, codex_home: Option<&OsStr>) -> PathBuf {
+    present_path(codex_home).unwrap_or_else(|| home.join(".codex"))
 }
 
 /// The command the app runs (through the login shell) to add the Second Brain
@@ -409,10 +420,7 @@ pub fn connect_codex_toml(path: &Path, mcp_url: &str) -> Result<(), McpConfigErr
     if codex_entry_in(&check, mcp_url) != CodexEntry::Matches {
         return Err(McpConfigError::CodexConfigNotToml);
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, text)?;
+    write_tool_file(path, &text)?;
     Ok(())
 }
 
@@ -583,6 +591,75 @@ mod tests {
             fs::read_to_string(home.join(".claude.json")).unwrap(),
             "not json at all {{{"
         );
+    }
+
+    #[test]
+    fn an_unreadable_config_is_not_clobbered() {
+        let home = temp_home();
+        // Not UTF-8, so reading it as text fails.
+        let original: &[u8] = b"{\"mcpServers\":{\"x\":{\"url\":\"\xff\xfe\"}}}";
+        fs::write(home.join(".claude.json"), original).unwrap();
+        let err = connect(Tool::ClaudeCode, &home, MCP).unwrap_err();
+        assert!(matches!(err, McpConfigError::Io(_)), "{err:?}");
+        assert_eq!(fs::read(home.join(".claude.json")).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_are_atomic_keep_the_mode_and_follow_a_symlink() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let home = temp_home();
+        // Direct file: the mode a person gave it survives, no temp file is left.
+        let direct = home.join(".cursor").join("mcp.json");
+        fs::create_dir_all(direct.parent().unwrap()).unwrap();
+        fs::write(&direct, r#"{"mcpServers":{"other":{"url":"https://o/mcp"}}}"#).unwrap();
+        fs::set_permissions(&direct, fs::Permissions::from_mode(0o640)).unwrap();
+        connect(Tool::Cursor, &home, MCP).unwrap();
+        assert_eq!(fs::metadata(&direct).unwrap().permissions().mode() & 0o7777, 0o640);
+        assert_eq!(fs::read_dir(direct.parent().unwrap()).unwrap().count(), 1);
+
+        // ~/.claude.json is a link into a dotfiles repository: still a link.
+        let repo = home.join("dotfiles");
+        fs::create_dir_all(&repo).unwrap();
+        let real = repo.join("claude.json");
+        fs::write(&real, r#"{"numStartups":3}"#).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = home.join(".claude.json");
+        symlink(&real, &link).unwrap();
+        connect(Tool::ClaudeCode, &home, MCP).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&real).unwrap()).unwrap();
+        assert_eq!(parsed["numStartups"], 3);
+        assert_eq!(parsed["mcpServers"][SERVER_KEY]["url"], MCP);
+        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o7777, 0o600);
+        assert_eq!(fs::read_dir(&repo).unwrap().count(), 1, "no temp file in the repo");
+
+        // Same for Codex's TOML.
+        let codex = home.join(".codex").join("config.toml");
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        let real_toml = repo.join("codex.toml");
+        fs::write(&real_toml, "model = \"x\"\n").unwrap();
+        symlink(&real_toml, &codex).unwrap();
+        connect_codex_toml(&codex, MCP).unwrap();
+        assert!(fs::symlink_metadata(&codex).unwrap().file_type().is_symlink());
+        assert!(fs::read_to_string(&real_toml).unwrap().contains(MCP));
+    }
+
+    #[test]
+    fn codex_home_moves_detection_as_well_as_connect() {
+        let home = temp_home();
+        let custom = home.join("my-codex");
+        fs::create_dir_all(&custom).unwrap();
+        let env = ConfigEnv { codex_home: Some(custom.clone().into_os_string()), ..ConfigEnv::default() };
+        assert!(!detect_for(Tool::Codex, &home, ConfigPlatform::Unix, &ConfigEnv::default()));
+        assert!(detect_for(Tool::Codex, &home, ConfigPlatform::Unix, &env));
+        assert_eq!(
+            Tool::Codex.config_path_for(&home, ConfigPlatform::Unix, &env),
+            custom.join("config.toml")
+        );
+        // An empty value counts as unset, as it does for connect.
+        let empty = ConfigEnv { codex_home: Some("".into()), ..ConfigEnv::default() };
+        assert!(!detect_for(Tool::Codex, &home, ConfigPlatform::Unix, &empty));
     }
 
     #[test]
