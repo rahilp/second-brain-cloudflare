@@ -28,27 +28,8 @@ pub enum Tool {
     OpenCode,
 }
 
-// Each variant is constructed only on its own platform's build (and in tests
-// on every platform), so dead-code analysis always sees one side unused.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ConfigPlatform {
-    Windows,
-    Unix,
-}
-
-impl ConfigPlatform {
-    fn current() -> Self {
-        #[cfg(windows)]
-        {
-            ConfigPlatform::Windows
-        }
-        #[cfg(not(windows))]
-        {
-            ConfigPlatform::Unix
-        }
-    }
-}
+/// Shared with `cli_config`, which builds the command lines.
+type ConfigPlatform = crate::cli_config::Platform;
 
 fn present_path(value: Option<&OsStr>) -> Option<PathBuf> {
     value.filter(|v| !v.is_empty()).map(PathBuf::from)
@@ -252,13 +233,20 @@ pub fn codex_home(home: &Path) -> PathBuf {
 }
 
 /// The command the app runs (through the login shell) to add the Second Brain
-/// server to Codex. `exec` replaces the shell so a timeout can stop Codex
-/// itself. The URL is the MCP endpoint only; no credential is ever on it.
+/// server to Codex. The URL is the MCP endpoint only; no credential is ever on
+/// it.
 pub fn codex_add_script(mcp_url: &str) -> String {
-    format!(
-        "exec codex mcp add {SERVER_KEY} --url {}",
-        crate::cli_config::shell_quote(mcp_url)
-    )
+    codex_add_script_for(ConfigPlatform::current(), mcp_url)
+}
+
+fn codex_add_script_for(platform: ConfigPlatform, mcp_url: &str) -> String {
+    let url = crate::cli_config::shell_quote_for(platform, mcp_url);
+    match platform {
+        // `exec` replaces the shell so a timeout stops Codex itself.
+        ConfigPlatform::Unix => format!("exec codex mcp add {SERVER_KEY} --url {url}"),
+        // cmd.exe has no `exec`. The timeout kills the whole process tree.
+        ConfigPlatform::Windows => format!("codex mcp add {SERVER_KEY} --url {url}"),
+    }
 }
 
 /// True once Codex's config has a `[mcp_servers.second-brain]` table.
@@ -623,16 +611,31 @@ mod tests {
 
     #[test]
     fn codex_add_script_carries_only_the_mcp_url() {
-        let script = codex_add_script(MCP);
-        #[cfg(not(windows))]
+        for platform in [ConfigPlatform::Unix, ConfigPlatform::Windows] {
+            let script = codex_add_script_for(platform, MCP);
+            assert!(script.contains(MCP));
+            assert!(!script.contains("bearer"));
+            assert!(!script.contains("token"));
+            assert!(!script.contains("--env"));
+        }
+    }
+
+    #[test]
+    fn codex_add_script_execs_codex_on_unix() {
+        // `exec` replaces the login shell, so a timeout stops Codex itself.
         assert_eq!(
-            script,
+            codex_add_script_for(ConfigPlatform::Unix, MCP),
             "exec codex mcp add second-brain --url 'https://second-brain.demo.workers.dev/mcp'"
         );
-        assert!(script.contains(MCP));
-        assert!(!script.contains("bearer"));
-        assert!(!script.contains("token"));
-        assert!(!script.contains("--env"));
+    }
+
+    #[test]
+    fn codex_add_script_is_a_plain_cmd_line_on_windows() {
+        // cmd.exe has no `exec`; it would try to run a program by that name.
+        assert_eq!(
+            codex_add_script_for(ConfigPlatform::Windows, MCP),
+            "codex mcp add second-brain --url \"https://second-brain.demo.workers.dev/mcp\""
+        );
     }
 
     #[test]
