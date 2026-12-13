@@ -119,7 +119,7 @@ let settings = {};
 if (fs.existsSync(SETTINGS_FILE)) {
   const raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
   if (raw.trim()) {
-    try { settings = JSON.parse(raw); } catch (e) {
+    try { settings = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch (e) {
       console.error(`Refusing to touch ${SETTINGS_FILE}: it is not valid JSON (${e.message}).`);
       console.error('Gemini CLI settings must be plain JSON - no comments or trailing commas. Fix the file and re-run.');
       process.exit(1);

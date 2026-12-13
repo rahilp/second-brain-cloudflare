@@ -133,7 +133,7 @@ if ($Mode -eq "uninstall") {
   } elseif (Remove-OurInstall) {
     Write-Host "Removed $Target"
   } else {
-    Stop-WithError "Refusing to remove $Target: it is not a Second Brain plugin."
+    Stop-WithError "Refusing to remove ${Target}: it is not a Second Brain plugin."
   }
   Write-Host "Done. Credentials in $ConfigFile were left in place."
   exit 0
@@ -167,7 +167,7 @@ New-Item -ItemType Directory -Force -Path $PluginsDir | Out-Null
 
 if (Test-Path -LiteralPath $Target) {
   if (-not (Remove-OurInstall)) {
-    Stop-WithError "Refusing to replace $Target: it is not a Second Brain plugin."
+    Stop-WithError "Refusing to replace ${Target}: it is not a Second Brain plugin."
   }
 }
 

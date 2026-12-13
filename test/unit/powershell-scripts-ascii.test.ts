@@ -32,4 +32,19 @@ describe("PowerShell scripts", () => {
       .flatMap((line, i) => (/[^\x00-\x7F]/.test(line) ? [`line ${i + 1}: ${line.trim().slice(0, 80)}`] : []));
     expect(offenders).toEqual([]);
   });
+
+  // `"... $Target: ..."` is a parse error in both PowerShell 5.1 and 7: `$Target:` reads as a
+  // drive- or scope-qualified variable (like `$env:PATH`) and the script will not load at all.
+  // Windows CI parses every script with both shells; this catches the same slip on every platform.
+  it.each(scripts.map((s) => [relative(root, s), s]))("%s has no `$name:` inside a string", (_name, path) => {
+    const scopes = new Set(["env", "script", "global", "local", "private", "using", "variable", "function", "alias", "script", "this"]);
+    const offenders = readFileSync(path, "utf8")
+      .split("\n")
+      .flatMap((line, i) =>
+        [...line.matchAll(/\$([A-Za-z_]\w*):(?=[\s"'.,)]|$)/g)]
+          .filter((m) => !scopes.has(m[1].toLowerCase()))
+          .map((m) => `line ${i + 1}: ${m[0]}  (write \${${m[1]}}: instead)`),
+      );
+    expect(offenders).toEqual([]);
+  });
 });

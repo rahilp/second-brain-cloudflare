@@ -99,6 +99,8 @@ try {
       PreToolUse = @(@{ matcher = "Bash"; hooks = @(@{ type = "command"; command = "echo foreign-hook" }) })
     }
   } | ConvertTo-Json -Depth 10
+  # Windows PowerShell 5.1's `-Encoding utf8` writes a byte-order mark, as Notepad
+  # does, so this is the file a Windows user's settings.json really looks like.
   Set-Content -Path $settingsFile -Value $seed -Encoding utf8
 
   $r = Install-Hooks @("-WorkerUrl", "http://127.0.0.1:9", "-Token", "ci-dummy-token-not-a-secret")
@@ -116,10 +118,12 @@ try {
     $end = @($parsed.hooks.SessionEnd)
     Check ($start.Count -eq 1) "one SessionStart entry"
     Check ($end.Count -eq 1) "one SessionEnd entry"
-    Check ($start[0].hooks[0].command -like "*claude-code-hooks/session-start.js*") "SessionStart runs session-start.js"
-    Check ($end[0].hooks[0].command -like "*claude-code-hooks/session-end.js*") "SessionEnd runs session-end.js"
-    Check ($end[0].hooks[0].timeout -eq 30) "SessionEnd has its 30 s timeout"
-    Check ($start[0].matcher -eq "startup|clear|compact") "SessionStart matcher is set"
+    if ($start.Count -ge 1 -and $end.Count -ge 1) {
+      Check ($start[0].hooks[0].command -like "*claude-code-hooks/session-start.js*") "SessionStart runs session-start.js"
+      Check ($end[0].hooks[0].command -like "*claude-code-hooks/session-end.js*") "SessionEnd runs session-end.js"
+      Check ($end[0].hooks[0].timeout -eq 30) "SessionEnd has its 30 s timeout"
+      Check ($start[0].matcher -eq "startup|clear|compact") "SessionStart matcher is set"
+    }
   }
   Check ($raw -notmatch "ci-dummy-token") "the token is not in settings.json"
   Check (Test-Path $configFile) "credentials went to config.json"
