@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { extractHashtags, extractHashtagsKeepLines } from "../../src/text/hashtags";
+import { extractHashtags, extractHashtagsKeepLines, hashtagAt } from "../../src/text/hashtags";
+import { MAX_INPUT_TAGS, MAX_INPUT_TAG_CHARS, validInputTags } from "../../src/tags/system";
 import { normalizeCaptureInput } from "../../src/capture/entry";
 
 describe("extractHashtags", () => {
@@ -250,5 +251,198 @@ describe("extractHashtagsKeepLines: fences and hard breaks", () => {
   it("keeps a Markdown hard break as two trailing spaces", () => {
     const { cleanContent } = extractHashtagsKeepLines("line one    \nline two \nline three");
     expect(cleanContent).toBe("line one  \nline two\nline three");
+  });
+});
+
+const BOTH = [extractHashtags, extractHashtagsKeepLines] as const;
+
+describe("fences inside containers", () => {
+  it("a fence inside a list item closes on its indented closer, and text after it is scanned", () => {
+    const input = "- ```c\n  #include <stdio.h>\n  ```\nafter #topic";
+    const { cleanContent, hashtags } = extractHashtagsKeepLines(input);
+    expect(cleanContent).toBe("- ```c\n  #include <stdio.h>\n  ```\nafter");
+    expect(hashtags).toEqual(["topic"]);
+    expect(extractHashtags(input).hashtags).toEqual(["topic"]);
+  });
+
+  it("an unclosed fence in a list item ends with the item", () => {
+    const { cleanContent, hashtags } = extractHashtagsKeepLines("- ```c\n  #include <stdio.h>\n\nafter #topic");
+    expect(cleanContent).toBe("- ```c\n  #include <stdio.h>\n\nafter");
+    expect(hashtags).toEqual(["topic"]);
+  });
+
+  it("a blockquoted fence keeps CSS selectors, and ends with the quote", () => {
+    const input = "> ```css\n> #main-nav { color: red; }\n> ```\n> #quoted\n\n> ```css\n> #open-nav {}\noutside #after";
+    const { cleanContent, hashtags } = extractHashtagsKeepLines(input);
+    expect(cleanContent).toBe("> ```css\n> #main-nav { color: red; }\n> ```\n>\n\n> ```css\n> #open-nav {}\noutside");
+    expect(hashtags).toEqual(["quoted", "after"]);
+  });
+
+  it("a fence in a list inside a blockquote", () => {
+    const input = "> - ```js\n>   #private = 1\n>   ```\n> - item #tagged";
+    const { cleanContent, hashtags } = extractHashtagsKeepLines(input);
+    expect(cleanContent).toBe("> - ```js\n>   #private = 1\n>   ```\n> - item");
+    expect(hashtags).toEqual(["tagged"]);
+  });
+
+  it("an ordered-list fence (1. and 1))", () => {
+    for (const marker of ["1.", "2)"]) {
+      const { hashtags } = extractHashtagsKeepLines(`${marker} \`\`\`\n   #define X\n   \`\`\`\nnext #ok`);
+      expect(hashtags).toEqual(["ok"]);
+    }
+  });
+
+  it("a same-line triple-backtick span is not a fence", () => {
+    for (const extract of BOTH) {
+      const { cleanContent, hashtags } = extract("use ```x``` here #after\nand #more");
+      expect(hashtags).toEqual(["after", "more"]);
+      expect(cleanContent.startsWith("use ```x``` here")).toBe(true);
+    }
+  });
+
+  it("a closer needs the same character, at least the opener's length, and nothing after it", () => {
+    const input = "````\n```\n~~~~\n```` trailing\n#still-code\n````\n#out";
+    const { cleanContent, hashtags } = extractHashtagsKeepLines(input);
+    expect(cleanContent).toBe("````\n```\n~~~~\n```` trailing\n#still-code\n````");
+    expect(hashtags).toEqual(["out"]);
+  });
+
+  it("an unclosed fence runs to the end (capture too)", () => {
+    for (const extract of BOTH) {
+      expect(extract("intro #a\n```\n#define X 1\n#more").hashtags).toEqual(["a"]);
+    }
+  });
+});
+
+describe("hashtag boundaries: nothing a person typed is mangled", () => {
+  it("never extracts from a Markdown link destination or reference definition", () => {
+    for (const extract of BOTH) {
+      const { cleanContent, hashtags } = extract("[intro](#getting-started) ![i](#img) #docs\n[x]: #anchor\n  > [y]:  #anchor-two");
+      expect(hashtags).toEqual(["docs"]);
+      expect(cleanContent).toContain("[intro](#getting-started)");
+      expect(cleanContent).toContain("![i](#img)");
+      expect(cleanContent).toContain("[x]: #anchor");
+      expect(cleanContent).toContain("#anchor-two");
+    }
+  });
+
+  it("does not start a hashtag after URL-ish characters", () => {
+    const input = "https://a.example/p-#getting-started x?#a y=#b z.#c :#d %#e +#f ~#g @#h /#i &#j `#k`";
+    for (const extract of BOTH) {
+      const { cleanContent, hashtags } = extract(input);
+      expect(cleanContent).toBe(input);
+      expect(hashtags).toEqual([]);
+    }
+  });
+
+  it("starts after whitespace, ( [ { \" ' , ; ! * and Unicode punctuation", () => {
+    const { cleanContent, hashtags } = extractHashtags("(#a) [#b] {#c} \"#d\" '#e' ,#f ;#g !#h *#i* 「#j」 “#k” 、#l #m");
+    expect(hashtags).toEqual(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"]);
+    expect(cleanContent).toBe("() [] {} \"\" '' , ; ! ** 「」 “” 、");
+  });
+
+  it("a match followed by a Unicode letter, number or mark is not a hashtag", () => {
+    for (const extract of BOTH) {
+      const { cleanContent, hashtags } = extract("note #co-opération #café #a-é #naïve #x́ #ok");
+      expect(cleanContent).toBe("note #co-opération #café #a-é #naïve #x́");
+      expect(hashtags).toEqual(["ok"]);
+    }
+  });
+
+  it("a match followed by : and a word character is not a hashtag", () => {
+    for (const extract of BOTH) {
+      const { cleanContent, hashtags } = extract("note #status:canonical #kind:é #end: done");
+      expect(cleanContent).toBe("note #status:canonical #kind:é : done");
+      expect(hashtags).toEqual(["end"]);
+    }
+  });
+
+  it("hashtagAt is the one per-position test", () => {
+    expect(hashtagAt("a #Motion-Idea.", 2)).toEqual({ tag: "motion-idea", end: 14 });
+    expect(hashtagAt("a #298", 2)).toBeNull();
+    expect(hashtagAt("a#b", 1)).toBeNull();
+    expect(hashtagAt("#café", 0)).toBeNull();
+    expect(hashtagAt("#owed-to-me", 0)).toBeNull();
+    expect(hashtagAt("x", 0)).toBeNull();
+  });
+});
+
+describe("tag limits (validInputTags)", () => {
+  it("lifts at most MAX_INPUT_TAGS distinct hashtags; the rest stay in the content as written", () => {
+    const input = Array.from({ length: MAX_INPUT_TAGS + 1 }, (_, i) => `#release-${i}`).join(" ");
+    for (const extract of BOTH) {
+      const { cleanContent, hashtags } = extract(input);
+      expect(hashtags).toHaveLength(MAX_INPUT_TAGS);
+      expect(validInputTags(hashtags)).toBe(true);
+      expect(cleanContent).toBe(`#release-${MAX_INPUT_TAGS}`);
+    }
+  });
+
+  it("dedupes before counting: a repeated hashtag takes one slot and is lifted everywhere", () => {
+    const input = "#a ".repeat(100) + Array.from({ length: MAX_INPUT_TAGS - 1 }, (_, i) => `#t${i}`).join(" ") + " #over";
+    const { cleanContent, hashtags } = extractHashtags(input);
+    expect(hashtags).toHaveLength(MAX_INPUT_TAGS);
+    expect(cleanContent).toBe("#over");
+  });
+
+  it("counts the person's existing tags, not Worker-owned ones, and a held tag takes no new slot", () => {
+    const existing = [...Array.from({ length: MAX_INPUT_TAGS - 1 }, (_, i) => `t${i}`), "kind:semantic", "rolled-up"];
+    const { cleanContent, hashtags } = extractHashtagsKeepLines("#t3 #new #newer", { existingTags: existing });
+    expect(hashtags).toEqual(["t3", "new"]);
+    expect(cleanContent).toBe("#newer");
+  });
+
+  it("a tag longer than MAX_INPUT_TAG_CHARS stays in the content", () => {
+    const fits = "a".repeat(MAX_INPUT_TAG_CHARS);
+    const tooLong = "b-".repeat(MAX_INPUT_TAG_CHARS / 2) + "b";
+    const { cleanContent, hashtags } = extractHashtags(`#${fits} #${tooLong}`);
+    expect(hashtags).toEqual([fits]);
+    expect(cleanContent).toBe(`#${tooLong}`);
+  });
+
+  it("capture merges hashtags with explicit tags within the limit", () => {
+    const explicit = Array.from({ length: MAX_INPUT_TAGS - 1 }, (_, i) => `t${i}`);
+    const { content, tags } = normalizeCaptureInput("note #t0 #one #two", explicit);
+    expect(tags).toHaveLength(MAX_INPUT_TAGS);
+    expect(validInputTags(tags)).toBe(true);
+    expect(tags.slice(-1)).toEqual(["one"]);
+    expect(content).toBe("note #two");
+  });
+});
+
+describe("linear time on 128 KB adversarial input", () => {
+  const N = 128 * 1024;
+  const CASES: Record<string, string> = {
+    "long internal space run": "a" + " ".repeat(N - 3) + "b\n",
+    "long internal tab run": "a" + "\t".repeat(N - 3) + "b\n",
+    "spaces before a reference definition's #": "[a]:" + " ".repeat(N - 10) + "#x",
+    "many #": "#".repeat(N),
+    "many '# '": "# ".repeat(N / 2),
+    "long #a-a-a chain": "#a" + "-a".repeat(N / 2 - 1),
+    "long #a-a-a chain ending in a letter": "#a" + "-a".repeat(N / 2 - 2) + "é",
+    "long - run": "#a" + "-".repeat(N - 2),
+    "many distinct tags": Array.from({ length: N / 9 }, (_, i) => `#t${i}x`).join(" "),
+    "long backtick run": "`".repeat(N),
+    "long tilde run": "~".repeat(N),
+    "many fence lines": "```\n".repeat(N / 4),
+    "many list fence lines": "- ```\n".repeat(N / 6),
+    "long > run": ">".repeat(N - 4) + "```",
+    "many ]: #": "]: #".repeat(N / 4),
+    "many ](#": "](#a".repeat(N / 4),
+    "many [": "[".repeat(N / 2) + "]: #x",
+    "many #a:": "#a:".repeat(N / 3),
+    "newlines only": "\n".repeat(N),
+  };
+
+  it.each(Object.entries(CASES))("%s", (_name, input) => {
+    expect(input.length).toBeLessThanOrEqual(N);
+    for (const extract of BOTH) {
+      extract(input);
+      const t = performance.now();
+      extract(input);
+      // Linear work here is a few ms; the 368 ms-at-16 KB regression this guards against
+      // was quadratic and took seconds at this size. Generous so a slow CI runner never flakes.
+      expect(performance.now() - t).toBeLessThan(50);
+    }
   });
 });

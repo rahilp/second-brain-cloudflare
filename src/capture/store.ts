@@ -332,13 +332,11 @@ export async function updateEntryContent(
   // "" (COALESCE-equivalent), so the pin must match that or a legitimate legacy row's every write
   // reports "moved" forever. Normalize once here rather than trust every call site to.
   const pinnedWorkspaceId = authorizedWorkspaceId ?? "";
-  // captureEntry's hashtag extraction, line-preserving: a replacement keeps its line breaks, lists
-  // and fenced code (untouched); capture still flattens. Never yields a Worker-owned marker, which
-  // matters because these merge after applyTagReplacement's reserved-tag guard (src/text/hashtags.ts).
-  const { cleanContent, hashtags } = extractHashtagsKeepLines(newContent);
-  // Content that is nothing but hashtags cleans down to "", which would blank the entry —
-  // keep it as written in that case and let the tags be extracted anyway.
-  const finalContent = cleanContent || newContent;
+  // The content this write stores, after hashtag extraction. Set per attempt below: which hashtags
+  // are lifted depends on the tag set they merge into, known only once the row is read.
+  let finalContent = newContent;
+  // The finalContent `reembedded` was made from, so a retry whose text changed embeds again.
+  let embeddedContent: string | null = null;
 
   // The row this write embedded from. The commit compares-and-sets on it (and on the vector_ids read),
   // so a second writer that committed in between is never overwritten in D1.
@@ -390,6 +388,15 @@ export async function updateEntryContent(
     // classifier's `kind:semantic`. Without a replacement this is the union it has
     // always been, which is why nothing could be removed before.
     const baseTags = replaceTags ? applyTagReplacement(existingTags, replaceTags) : existingTags;
+    // captureEntry's hashtag extraction, line-preserving: a replacement keeps its line breaks, lists
+    // and fenced code (untouched); capture still flattens. Never yields a Worker-owned marker, which
+    // matters because these merge after applyTagReplacement's reserved-tag guard (src/text/hashtags.ts).
+    // Counted against baseTags, so the entry never carries more of the person's tags than an edit may
+    // re-send (MAX_INPUT_TAGS); a hashtag past that limit stays in the text as written.
+    const { cleanContent, hashtags } = extractHashtagsKeepLines(newContent, { existingTags: baseTags });
+    // Content that is nothing but hashtags cleans down to "", which would blank the entry —
+    // keep it as written in that case and let the tags be extracted anyway.
+    finalContent = cleanContent || newContent;
     const strippedTags = tagsAfterWrite([...new Set([...baseTags, ...hashtags])]);
     const mergedTags = (volatility ? withVolatility(strippedTags, volatility) : strippedTags)
       // `rolled-up` is a claim about content that no longer exists: the nightly digest wrote
@@ -439,7 +446,7 @@ export async function updateEntryContent(
     // (T-0089.4.2): an edit that keeps an ALREADY-held row held (D4.1, not rescored) must skip it
     // too — committedTags still carries the quarantine: tag, and upsertEntryVectors' own gate
     // now refuses that content outright rather than silently indexing a row a hold excludes.
-    if (!heldTags && !alreadyHeld && (attempt === 1 || embeddedFrom !== readContent)) {
+    if (!heldTags && !alreadyHeld && (attempt === 1 || embeddedFrom !== readContent || embeddedContent !== finalContent)) {
       // A previous attempt's embed is being abandoned for this fresh one (content moved again since
       // it ran): delete its upload now, before embedding again.
       await recoverFromLostAttempt();
@@ -450,6 +457,7 @@ export async function updateEntryContent(
         return { status: "reembed_failed" };
       }
       embeddedFrom = readContent;
+      embeddedContent = finalContent;
     }
     if (heldTags) await recoverFromLostAttempt();
     const newVectorIds = reembedded?.vectorIds ?? null;

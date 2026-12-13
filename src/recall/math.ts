@@ -3,6 +3,7 @@ import { getStatus } from "../memory/status";
 import { getVolatility } from "../memory/volatility";
 import { hasStaleAsOf } from "../memory/stale";
 import { RETRACTED_SOURCE_TAG } from "../memory/validity";
+import { isWorkerOwnedTag } from "../tags/system";
 import { DEFAULTS, type Config } from "../config";
 import { sourceClass, sourceWeight } from "./source-trust";
 import type { RecallIntent } from "./query-profile";
@@ -101,6 +102,58 @@ const rerankDefaults = (args: Partial<RerankArgs>): RerankArgs => [
   args[4] ?? new Map(), args[5] ?? new Map(), args[6] ?? new Map(), args[7] ?? DEFAULTS, args[8] ?? {},
 ];
 
+/**
+ * The tag a hyphenated query tag was stored as before 4.2.1, or null.
+ *
+ * Until 4.2.1 a captured `#motion-idea` became the tag `motion` (the hashtag
+ * pattern stopped at the first hyphen), so a brain holds both spellings of the
+ * same intent: old rows carry `motion`, new rows `motion-idea`. The legacy
+ * spelling is always the first hyphen-separated segment. It must itself be
+ * something capture could have minted: it has a letter or underscore (`#2026-q1`
+ * never produced a tag `2026`), and it is not one of the Worker's own markers.
+ */
+export function legacyHashtagAlias(queryTag: string): string | null {
+  const dash = queryTag.indexOf("-");
+  if (dash <= 0) return null;
+  const head = queryTag.slice(0, dash);
+  if (!/^\w+$/.test(head) || !/[A-Za-z_]/.test(head) || isWorkerOwnedTag(head)) return null;
+  return head;
+}
+
+/**
+ * How many of the query's tags an entry carries, counting a hyphenated query tag
+ * as present when the entry carries its pre-4.2.1 spelling (legacyHashtagAlias)
+ * instead.
+ *
+ * The alias lives here, in the comparison, and NOT as an extra inferred tag in
+ * inferQueryTags' result, on purpose. Appending `motion` next to `motion-idea`
+ * there would change every consumer's arithmetic: a new row tagged `motion-idea`
+ * would match one of two query tags instead of one of one (search.ts's root
+ * tagAlignment divides by queryTags.length), and a row carrying both spellings
+ * would get two boost steps for one intent. Counting per query tag instead:
+ *
+ * - each distinct query tag contributes at most 1, whichever spelling matched,
+ *   so a row with both spellings scores exactly what a row with either does;
+ * - an alias only counts when the query does not also name that tag outright
+ *   (`#motion #motion-idea` on a row tagged `motion` is one match, not two);
+ * - with no hyphenated query tag this is exactly the old entry-side count.
+ *
+ * Nothing filters on query tags today; this is ranking only, so the alias can
+ * widen which rows get the boost but can never narrow or widen a result set.
+ */
+export function queryTagOverlap(tags: readonly string[], queryTags: readonly string[]): number {
+  if (!queryTags.length || !tags.length) return 0;
+  const have = new Set(tags);
+  const asked = new Set(queryTags);
+  let overlap = 0;
+  for (const q of asked) {
+    if (have.has(q)) { overlap++; continue; }
+    const alias = legacyHashtagAlias(q);
+    if (alias && !asked.has(alias) && have.has(alias)) overlap++;
+  }
+  return overlap;
+}
+
 /** The multiplier the score actually applied, plus the age-known flag `why` reports: shared by both entry points below. */
 function scoredMultiplier(
   match: VectorizeMatch,
@@ -149,7 +202,7 @@ function scoredMultiplier(
     importance = 0.8 + (effectiveImp / 5) * 0.4;
   }
 
-  const overlap = queryTags.length ? tags.filter(t => queryTags.includes(t)).length : 0;
+  const overlap = queryTagOverlap(tags, queryTags);
   const tagBoost = overlap ? Math.min(config.TAG_BOOST_MAX, 1 + overlap * config.TAG_BOOST_STEP) : 1.0;
 
   const source = options.d1Sources?.get(parentId) ?? (typeof meta?.source === "string" ? meta.source : undefined);

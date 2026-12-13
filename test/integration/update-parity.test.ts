@@ -344,6 +344,37 @@ describe("POST /update and the MCP update tool write identical state (#289)", ()
       },
     },
     {
+      name: "(c) a fence inside a list item or blockquote is code; links, URLs and longer tokens keep their #",
+      world: { seed: { content: "old", tags: ["docs"] } },
+      content: "- ```c\n  #include <stdio.h>\n  ```\n> ```css\n> #main-nav {}\n> ```\n"
+        + "See [intro](#getting-started), https://a.example/p-#top, #co-opération and #status:canonical #after",
+      expect: (s) => {
+        expect(s.row!.content).toBe("- ```c\n  #include <stdio.h>\n  ```\n> ```css\n> #main-nav {}\n> ```\n"
+          + "See [intro](#getting-started), https://a.example/p-#top, #co-opération and #status:canonical");
+        expect(tagsOf(s)).toEqual(["docs", "after"]);
+      },
+    },
+    {
+      name: "(c) hashtags never push the person's tags past MAX_INPUT_TAGS: the overflow stays in the text",
+      world: {
+        seed: {
+          content: "old release notes",
+          // 62 of the person's own tags plus a Worker-owned one, which does not count.
+          tags: ["home", ...Array.from({ length: 61 }, (_, i) => `t${i}`), "kind:semantic"],
+        },
+      },
+      content: "Release notes #home #r1 #r2 #r3",
+      expect: (s) => {
+        // #home is already held (no new slot); #r1 and #r2 fill the entry to 64; #r3 stays as written,
+        // so the dashboard, which re-sends every visible tag on edit, can still save this entry.
+        expect(s.row!.content).toBe("Release notes #r3");
+        const tags = tagsOf(s);
+        expect(tags).toContain("r2");
+        expect(tags).not.toContain("r3");
+        expect(tags.filter(t => t !== "kind:semantic")).toHaveLength(64);
+      },
+    },
+    {
       name: "a hashtag already held as a tag is not duplicated",
       world: { seed: { content: "Berlin flat", tags: ["home"] } },
       content: "Lisbon flat #home",

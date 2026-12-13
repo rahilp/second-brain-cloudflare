@@ -30,7 +30,7 @@ keyring = { version = "3", features = ["apple-native", "windows-native"] }
 sha1 = "0.11"
 sha2 = "0.11"
 base64 = "0.23"
-rand = "0.10"
+rand = { version = "0.10", features = ["unbiased"] }
 zxcvbn = "3"
 tiny_http = "0.12"
 include_dir = "0.7"

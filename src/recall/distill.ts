@@ -12,13 +12,37 @@ import type { Identity } from "../lib/identity";
 import { scopeWhereForRead, type ScopeClause } from "../lib/scope";
 import { tokenizeQuery } from "../text/tokenize";
 import { CONTENT_LIKE_ESCAPE, contentLikePattern } from "../text/like";
-import { extractHashtags } from "../text/hashtags";
+import { extractHashtags, hashtagAt } from "../text/hashtags";
 import { isTopicTag } from "../compression/eligibility";
 import { getTagVocabulary } from "../tags/vocabulary";
+import { isWorkerOwnedTag } from "../tags/system";
 import { deterministicVariants } from "./query-profile";
 import { FTS_LIVENESS_SQL, ftsCountSafeToken, ftsEligibleToken, ftsMatchQuery, ftsReady, ftsShortToken, isFtsLiveRows } from "./fts";
 
 /**
+ * A `#` that does not open a hashtag: one glued to a word (`foo#bar`) or following a
+ * URL-ish character (`/ - ? = . : % + ~ @ &`), as in `https://a/guide#intro`,
+ * `/page/#top`, `?tab=#x` or `&#39;`. Everything after it up to the next whitespace is
+ * a fragment or an identifier, not language, so the vocabulary fallback must not
+ * read a tag out of it either. Uses hashtagAt (src/text/hashtags.ts), the same
+ * per-position check capture and update use, so the two cannot drift.
+ */
+function blankNonHashtagFragments(query: string): string {
+  return query.replace(/#\S*/g, (m, offset: number) => (hashtagAt(query, offset) ? m : " "));
+}
+
+/**
+ * Tags the query names, for the ranking boost (math.ts queryTagOverlap) and the graph
+ * root alignment in search.ts. Never a filter.
+ *
+ * Hyphenated query tags are returned as written (`motion-idea`); the pre-4.2.1
+ * spelling those rows were captured with (`motion`) is matched at comparison time by
+ * queryTagOverlap, not added here, so this list stays one entry per intent. See that
+ * function for why.
+ *
+ * Never returns one of the Worker's own markers (isWorkerOwnedTag): hashtag
+ * extraction already refuses them, and the vocabulary fallback filters them here.
+ *
  * `ctx` is optional only so this stays callable from tests and any future internal
  * caller; pass it wherever there is one, or an aged-out vocabulary is rebuilt on the
  * request's own critical path instead of behind it.
@@ -32,9 +56,12 @@ export async function inferQueryTags(query: string, env: Env, ctx?: ExecutionCon
   //
   // System tags describe processing state, not the entry's subject. Keep only
   // topic tags for the ranking boost.
-  const knownTags = (await getTagVocabulary(env, ctx, identity)).filter(isTopicTag);
+  const knownTags = (await getTagVocabulary(env, ctx, identity)).filter(t => isTopicTag(t) && !isWorkerOwnedTag(t));
 
-  const lowerQuery = query.toLowerCase();
+  // Same boundaries as hashtag extraction: `bar` in `foo#bar` and `intro` in
+  // `https://a/guide#intro` are not named by the query. Blanked with a space so the
+  // words either side of a fragment are not joined into one.
+  const lowerQuery = blankNonHashtagFragments(query).toLowerCase();
   const keywordMatches = knownTags.filter(t =>
     new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lowerQuery)
   );
