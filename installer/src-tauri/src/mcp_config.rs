@@ -3,8 +3,8 @@
 //! Existing config is merged, never replaced. Claude Code and Cursor keep
 //! fixed home-relative config paths; Devin follows the platform config
 //! directory (`%APPDATA%\devin` on Windows, `$XDG_CONFIG_HOME/devin` or
-//! `~/.config/devin` elsewhere). OpenCode reads `$XDG_CONFIG_HOME/opencode`
-//! (or `~/.config/opencode`). Codex is TOML and normally goes through its own
+//! `~/.config/devin` elsewhere). OpenCode reads `$OPENCODE_CONFIG_DIR`, else
+//! `$XDG_CONFIG_HOME/opencode` (or `~/.config/opencode`). Codex is TOML and normally goes through its own
 //! `codex mcp add` command; the file path here is only the fallback.
 
 use serde_json::{json, Map, Value};
@@ -52,15 +52,24 @@ fn devin_config_dir_for(
     base.join("devin")
 }
 
-fn devin_config_dir(home: &Path) -> PathBuf {
-    let appdata = std::env::var_os("APPDATA");
-    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
-    devin_config_dir_for(
-        home,
-        ConfigPlatform::current(),
-        appdata.as_deref(),
-        xdg_config_home.as_deref(),
-    )
+/// The environment variables that move tool config folders. Read once per
+/// call from the process; tests build one by hand instead of mutating the
+/// process environment.
+#[derive(Debug, Clone, Default)]
+struct ConfigEnv {
+    appdata: Option<std::ffi::OsString>,
+    xdg_config_home: Option<std::ffi::OsString>,
+    opencode_config_dir: Option<std::ffi::OsString>,
+}
+
+impl ConfigEnv {
+    fn from_process() -> Self {
+        ConfigEnv {
+            appdata: std::env::var_os("APPDATA"),
+            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
+            opencode_config_dir: std::env::var_os("OPENCODE_CONFIG_DIR"),
+        }
+    }
 }
 
 impl Tool {
@@ -76,12 +85,26 @@ impl Tool {
     }
 
     fn config_path(self, home: &Path) -> PathBuf {
+        self.config_path_for(home, ConfigPlatform::current(), &ConfigEnv::from_process())
+    }
+
+    fn config_path_for(self, home: &Path, platform: ConfigPlatform, env: &ConfigEnv) -> PathBuf {
         match self {
             Tool::ClaudeCode => home.join(".claude.json"),
             Tool::Cursor => home.join(".cursor").join("mcp.json"),
-            Tool::Devin => devin_config_dir(home).join("mcp_config.json"),
+            Tool::Devin => devin_config_dir_for(
+                home,
+                platform,
+                env.appdata.as_deref(),
+                env.xdg_config_home.as_deref(),
+            )
+            .join("mcp_config.json"),
             Tool::Codex => codex_home(home).join("config.toml"),
-            Tool::OpenCode => opencode_config_file(&opencode_config_dir(home)),
+            Tool::OpenCode => opencode_config_file(&opencode_config_dir_for(
+                home,
+                env.opencode_config_dir.as_deref(),
+                env.xdg_config_home.as_deref(),
+            )),
         }
     }
 
@@ -98,33 +121,30 @@ impl Tool {
     }
 }
 
-fn detect_for(
-    tool: Tool,
-    home: &Path,
-    platform: ConfigPlatform,
-    appdata: Option<&OsStr>,
-    xdg_config_home: Option<&OsStr>,
-) -> bool {
+fn detect_for(tool: Tool, home: &Path, platform: ConfigPlatform, env: &ConfigEnv) -> bool {
     match tool {
         Tool::ClaudeCode => home.join(".claude.json").exists() || home.join(".claude").is_dir(),
         Tool::Cursor => home.join(".cursor").is_dir(),
-        Tool::Devin => devin_config_dir_for(home, platform, appdata, xdg_config_home).is_dir(),
+        Tool::Devin => devin_config_dir_for(
+            home,
+            platform,
+            env.appdata.as_deref(),
+            env.xdg_config_home.as_deref(),
+        )
+        .is_dir(),
         Tool::Codex => home.join(".codex").is_dir(),
-        Tool::OpenCode => opencode_config_dir_for(home, xdg_config_home).is_dir(),
+        Tool::OpenCode => opencode_config_dir_for(
+            home,
+            env.opencode_config_dir.as_deref(),
+            env.xdg_config_home.as_deref(),
+        )
+        .is_dir(),
     }
 }
 
 /// "Installed" = the tool has left its config footprint in the home/config dir.
 pub fn detect(tool: Tool, home: &Path) -> bool {
-    let appdata = std::env::var_os("APPDATA");
-    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
-    detect_for(
-        tool,
-        home,
-        ConfigPlatform::current(),
-        appdata.as_deref(),
-        xdg_config_home.as_deref(),
-    )
+    detect_for(tool, home, ConfigPlatform::current(), &ConfigEnv::from_process())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -202,17 +222,21 @@ fn merge_opencode(obj: &mut Map<String, Value>, entry: Value) -> Result<(), McpC
     Ok(())
 }
 
-/// `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`. OpenCode uses the
-/// XDG layout on every platform, Windows included.
-fn opencode_config_dir_for(home: &Path, xdg_config_home: Option<&OsStr>) -> PathBuf {
-    present_path(xdg_config_home)
-        .unwrap_or_else(|| home.join(".config"))
-        .join("opencode")
-}
-
-fn opencode_config_dir(home: &Path) -> PathBuf {
-    let xdg = std::env::var_os("XDG_CONFIG_HOME");
-    opencode_config_dir_for(home, xdg.as_deref())
+/// `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else
+/// `~/.config/opencode`, empty values counting as unset: the order
+/// integrations/opencode-plugin/install.sh (and install.ps1) use, so the MCP
+/// entry and the plugin always land in the same OpenCode config. OpenCode uses
+/// the XDG layout on every platform, Windows included.
+fn opencode_config_dir_for(
+    home: &Path,
+    opencode_config_dir: Option<&OsStr>,
+    xdg_config_home: Option<&OsStr>,
+) -> PathBuf {
+    present_path(opencode_config_dir).unwrap_or_else(|| {
+        present_path(xdg_config_home)
+            .unwrap_or_else(|| home.join(".config"))
+            .join("opencode")
+    })
 }
 
 /// The global config file to merge into: an existing `opencode.json` first,
@@ -579,54 +603,36 @@ mod tests {
         assert!(!detect_for(
             Tool::ClaudeCode,
             &home,
-            ConfigPlatform::Unix,
-            None,
-            None
-        ));
+            ConfigPlatform::Unix, &ConfigEnv::default()));
         assert!(!detect_for(
             Tool::Cursor,
             &home,
-            ConfigPlatform::Unix,
-            None,
-            None
-        ));
+            ConfigPlatform::Unix, &ConfigEnv::default()));
         assert!(!detect_for(
             Tool::Devin,
             &home,
-            ConfigPlatform::Unix,
-            None,
-            None
-        ));
+            ConfigPlatform::Unix, &ConfigEnv::default()));
         fs::create_dir_all(home.join(".cursor")).unwrap();
         assert!(detect_for(
             Tool::Cursor,
             &home,
-            ConfigPlatform::Unix,
-            None,
-            None
-        ));
+            ConfigPlatform::Unix, &ConfigEnv::default()));
         fs::write(home.join(".claude.json"), "{}").unwrap();
         assert!(detect_for(
             Tool::ClaudeCode,
             &home,
-            ConfigPlatform::Unix,
-            None,
-            None
-        ));
+            ConfigPlatform::Unix, &ConfigEnv::default()));
         fs::create_dir_all(home.join(".config").join("devin")).unwrap();
         assert!(detect_for(
             Tool::Devin,
             &home,
-            ConfigPlatform::Unix,
-            None,
-            None
-        ));
+            ConfigPlatform::Unix, &ConfigEnv::default()));
     }
 
     #[test]
     fn opencode_creates_a_fresh_config() {
         let home = temp_home();
-        let dir = opencode_config_dir_for(&home, None);
+        let dir = opencode_config_dir_for(&home, None, None);
         assert_eq!(dir, home.join(".config").join("opencode"));
         let path = opencode_config_file(&dir);
         assert_eq!(path, dir.join("opencode.json"));
@@ -640,12 +646,39 @@ mod tests {
     fn opencode_dir_follows_xdg() {
         let home = temp_home();
         assert_eq!(
-            opencode_config_dir_for(&home, Some(OsStr::new("/xdg"))),
+            opencode_config_dir_for(&home, None, Some(OsStr::new("/xdg"))),
             PathBuf::from("/xdg").join("opencode")
         );
         assert_eq!(
-            opencode_config_dir_for(&home, Some(OsStr::new(""))),
+            opencode_config_dir_for(&home, None, Some(OsStr::new(""))),
             home.join(".config").join("opencode")
+        );
+    }
+
+    /// The same order integrations/opencode-plugin/install.sh resolves, so the
+    /// MCP entry and the plugin land in the same OpenCode config.
+    #[test]
+    fn opencode_dir_prefers_opencode_config_dir() {
+        let home = temp_home();
+        assert_eq!(
+            opencode_config_dir_for(&home, Some(OsStr::new("/oc")), Some(OsStr::new("/xdg"))),
+            PathBuf::from("/oc")
+        );
+        // Set but empty counts as unset, as `${VAR:-...}` does.
+        assert_eq!(
+            opencode_config_dir_for(&home, Some(OsStr::new("")), Some(OsStr::new("/xdg"))),
+            PathBuf::from("/xdg").join("opencode")
+        );
+        let custom = home.join("oc-custom");
+        fs::create_dir_all(&custom).unwrap();
+        let env = ConfigEnv {
+            opencode_config_dir: Some(custom.clone().into_os_string()),
+            ..ConfigEnv::default()
+        };
+        assert!(detect_for(Tool::OpenCode, &home, ConfigPlatform::Unix, &env));
+        assert_eq!(
+            Tool::OpenCode.config_path_for(&home, ConfigPlatform::Unix, &env),
+            custom.join("opencode.json")
         );
     }
 
@@ -919,12 +952,12 @@ mod tests {
     #[test]
     fn detect_codex_and_opencode_by_footprint() {
         let home = temp_home();
-        assert!(!detect_for(Tool::Codex, &home, ConfigPlatform::Unix, None, None));
-        assert!(!detect_for(Tool::OpenCode, &home, ConfigPlatform::Unix, None, None));
+        assert!(!detect_for(Tool::Codex, &home, ConfigPlatform::Unix, &ConfigEnv::default()));
+        assert!(!detect_for(Tool::OpenCode, &home, ConfigPlatform::Unix, &ConfigEnv::default()));
         fs::create_dir_all(home.join(".codex")).unwrap();
         fs::create_dir_all(home.join(".config").join("opencode")).unwrap();
-        assert!(detect_for(Tool::Codex, &home, ConfigPlatform::Unix, None, None));
-        assert!(detect_for(Tool::OpenCode, &home, ConfigPlatform::Unix, None, None));
+        assert!(detect_for(Tool::Codex, &home, ConfigPlatform::Unix, &ConfigEnv::default()));
+        assert!(detect_for(Tool::OpenCode, &home, ConfigPlatform::Unix, &ConfigEnv::default()));
     }
 
     #[test]
