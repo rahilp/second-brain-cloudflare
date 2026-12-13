@@ -397,6 +397,10 @@ div[role="alert"]:not(:empty) {
    the rarer path). A transparent border on the base keeps every button the
    same size, so a hover or focus edge never nudges the layout. */
 button {
+  /* Buttons don't inherit color; without this, any button that sets no color
+     of its own (the brain picker's address rows, choice cards) falls back to
+     the system's black text, which disappears in dark mode. */
+  color: var(--text);
   font-family: var(--font-sans);
   font-size: var(--fs-body);
   font-weight: 600;
