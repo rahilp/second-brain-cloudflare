@@ -68,6 +68,9 @@ configuration. Running the installer with `SECOND_BRAIN_NODE=/absolute/path/to/n
 uses that node for the install and records it as `"node"` in
 `second-brain.json` (a `second-brain.jsonc` is left as it is). The desktop app
 does this with its own private Node.js on a computer that has none.
+On Windows that is its `sb-node.exe` launcher in `%LOCALAPPDATA%\SecondBrain\bin`:
+the same path every other hook installer registers. OpenCode starts the bridge
+with that path directly, with no shell, so quoting does not matter here.
 
 Reload OpenCode with `/reload`, or restart it, after installing. Config changes
 inside OpenCode apply live; plugin setup does not rerun until a reload.

@@ -23,6 +23,11 @@
 //! version is deleted only once no tool is recorded as using it (see
 //! [`record_hooks`] and [`remove_unused`]).
 //!
+//! On Windows the hooks do not name the version folder at all: they run the
+//! app's own `sb-node.exe` (a hard link to this runtime's node.exe in a folder
+//! with no spaces, see [`crate::node_launcher`]), so a hook command parses in
+//! every shell, and clean-up can delete a version without breaking one.
+//!
 //! Follow-up, not done here: re-running the hook installers on app start when
 //! the pinned version changed. It needs a download outside a click, and a
 //! failed one would have to be reported somewhere, so for now the old
@@ -672,7 +677,7 @@ fn extract_zip(archive: &Path, dest: &Path, top: &str) -> Result<(), RuntimeErro
     Ok(())
 }
 
-fn unique_suffix() -> String {
+pub(crate) fn unique_suffix() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -810,7 +815,7 @@ pub fn installed(root: &Path) -> Option<PathBuf> {
     reports_pinned_version(&exe).then_some(exe)
 }
 
-fn reports_pinned_version(exe: &Path) -> bool {
+pub(crate) fn reports_pinned_version(exe: &Path) -> bool {
     if !exe.is_file() {
         return false;
     }

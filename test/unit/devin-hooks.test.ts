@@ -406,6 +406,17 @@ describe("merge-config", () => {
     expect(readFileSync(file, "utf8")).toBe(broken);
   });
 
+  it("accepts a config saved with a byte-order mark, as Notepad and PowerShell 5.1 write it", () => {
+    const dir = tmp();
+    const file = join(dir, "devin", "config.json");
+    mkdirSync(join(dir, "devin"), { recursive: true });
+    writeFileSync(file, "\uFEFF" + JSON.stringify({ model: "kept", hooks: {} }));
+    merge.writeMergedConfig({ file, hooksDir: HOOKS_DIR, mode: "install" });
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    expect(parsed.model).toBe("kept");
+    expect(parsed.hooks.SessionStart).toHaveLength(1);
+  });
+
   it("resolves platform config paths with APPDATA and XDG_CONFIG_HOME", () => {
     expect(merge.resolveUserConfigFile({ APPDATA: "C:/Roaming" }, "win32", "C:/Home")).toBe(join("C:/Roaming", "devin", "config.json"));
     expect(merge.resolveUserConfigFile({}, "win32", "C:/Home")).toBe(join("C:/Home", "AppData", "Roaming", "devin", "config.json"));

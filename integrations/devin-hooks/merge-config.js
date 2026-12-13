@@ -53,8 +53,22 @@ function quoteCommandPath(file) {
 
 // SECOND_BRAIN_NODE names an absolute node binary for a computer where node is
 // not on PATH (the desktop app's private runtime). Unset = a bare `node`.
-function nodeCommand(env = process.env) {
-  return env.SECOND_BRAIN_NODE ? quoteCommandPath(env.SECOND_BRAIN_NODE) : 'node';
+//
+// On Windows a plain absolute path (what the desktop app registers: its
+// sb-node.exe launcher, in a folder with no spaces) is written bare. A quoted
+// word at the start of a command is a parse error in PowerShell, which a host
+// may run hooks in, while a bare path runs the same in Git Bash, PowerShell and
+// cmd. Any other path stays quoted, as before.
+const BARE_WINDOWS_PATH = /^[A-Za-z]:\/[A-Za-z0-9_.\/~-]+$/;
+
+function nodeCommand(env = process.env, platform = process.platform) {
+  const node = env.SECOND_BRAIN_NODE;
+  if (!node) return 'node';
+  if (platform === 'win32') {
+    const normalized = normalizePathForCommand(node);
+    return BARE_WINDOWS_PATH.test(normalized) ? normalized : `"${normalized}"`;
+  }
+  return quoteCommandPath(node);
 }
 
 function hookCommand(hooksDir, script) {
@@ -138,7 +152,8 @@ function readStrictConfig(file) {
   const raw = fs.readFileSync(file, 'utf8');
   if (!raw.trim()) return {};
   try {
-    return JSON.parse(raw);
+    // Notepad and Windows PowerShell 5.1 save UTF-8 with a byte-order mark.
+    return JSON.parse(raw.replace(/^\uFEFF/, ''));
   } catch (e) {
     throw new MergeConfigError(
       `it is not valid strict JSON (${e.message}). Devin configuration supports comments and trailing commas, but this installer will not rewrite or discard them. Add the hook entries manually, or remove the JSONC syntax and re-run.`,
