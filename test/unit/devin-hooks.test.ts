@@ -330,7 +330,12 @@ describe("merge-config", () => {
     expect(merged.hooks.SessionStart[0].hooks[0].timeout).toBe(10);
     expect(merged.hooks.UserPromptSubmit[0].hooks[0].timeout).toBe(2);
     expect(merged.hooks.SessionEnd[0].hooks[0].timeout).toBe(45);
-    expect(entryCommands(merged, "SessionStart")[0]).toMatch(/node ".*\/devin-hooks\/session-start\.js"$/);
+    // quoteCommandPath quotes for the shell the hook runs under: double quotes
+    // on Windows, single quotes on POSIX.
+    const quoted = process.platform === "win32"
+      ? /node ".*\/devin-hooks\/session-start\.js"$/
+      : /node '.*\/devin-hooks\/session-start\.js'$/;
+    expect(entryCommands(merged, "SessionStart")[0]).toMatch(quoted);
   });
 
   it("preserves unrelated hooks and mixed user commands inside one matcher object", () => {
