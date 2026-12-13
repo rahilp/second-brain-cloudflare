@@ -1095,22 +1095,52 @@ pub async fn detect_cli() -> CliStatus {
     })
 }
 
+/// What the CLI row's setup did with the shared config file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum CliConnect {
+    /// The file now names this Second Brain.
+    Written { path: String },
+    /// The file names a different Second Brain and was left as it was. The
+    /// webview asks the person, then calls again with `force`. Only the other
+    /// brain's host is carried, never its token.
+    OtherBrain { host: String },
+}
+
+/// Demo-only switch that shows the "different Second Brain" question on the CLI
+/// row. Ignored outside dry-run.
+fn demo_cli_other_brain(dry_run: bool) -> bool {
+    dry_run && std::env::var_os("SECOND_BRAIN_DEMO_CLI_OTHER_BRAIN").is_some()
+}
+
 /// Writes the CLI's config file so `brain` uses this Second Brain immediately.
 /// Reads the Worker URL + token straight from secure storage — they never reach
-/// the webview.
+/// the webview. When the file already names a different Second Brain nothing is
+/// written and `OtherBrain` comes back, unless `force` says the person chose to
+/// switch (the session hooks read the same file, so they switch too).
 #[tauri::command]
-pub fn connect_cli(app: AppHandle, session: State<'_, SetupSession>) -> Result<String, String> {
+pub fn connect_cli(app: AppHandle, session: State<'_, SetupSession>, force: Option<bool>) -> Result<CliConnect, String> {
     let locale = locale_of(&app);
+    let force = force.unwrap_or(false);
     if session.dry_run {
-        return Ok("(demo) no changes written".into());
+        if !force && demo_cli_other_brain(true) {
+            return Ok(CliConnect::OtherBrain { host: "second-brain.example.workers.dev".into() });
+        }
+        return Ok(CliConnect::Written { path: "(demo) no changes written".into() });
     }
     let info = secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
     let home = dirs::home_dir().ok_or_else(|| user_err(locale, Key::ErrorNoHomeFolder))?;
-    let path = cli_config::write_config(&home, &info.worker_url, &info.auth_token).map_err(|e| {
+    let written = cli_config::write_config_for_cli(&home, &info.worker_url, &info.auth_token, force).map_err(|e| {
         log::warn!("cli config write failed: {e}");
         user_err(locale, Key::ErrorCliConfigFailed)
     })?;
-    Ok(path.display().to_string())
+    Ok(match written {
+        cli_config::CliWrite::Written(path) => CliConnect::Written { path: path.display().to_string() },
+        cli_config::CliWrite::OtherBrain { host } => {
+            log::info!("cli setup paused: config.json points at a different Second Brain");
+            CliConnect::OtherBrain { host }
+        }
+    })
 }
 
 /// Installs the CLI globally via npm through the user's login shell. Best-effort:
