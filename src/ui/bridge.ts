@@ -1,0 +1,129 @@
+/**
+ * postMessage JSON-RPC bridge between the Memory Explorer view and an MCP Apps
+ * host (Claude, ChatGPT and other hosts that render `text/html;profile=mcp-app`).
+ *
+ * Ported from the yusoofsh/secbrain fork, with one change to how the host's
+ * origin is handled. A view inside the host's iframe cannot know its parent's
+ * origin until the parent answers. Only ui/initialize is sent with targetOrigin
+ * "*". The reply's origin becomes the only target for everything after it, and
+ * the only origin whose messages are read. A reply from an opaque ("null")
+ * origin is refused, because nothing could then be addressed safely.
+ *
+ * createHostBridge is embedded in the view with String(createHostBridge), so it
+ * must stay self-contained: no imports, no references to module scope.
+ */
+
+/** The only tools the view may call. All are read-only. */
+export const EXPLORER_READ_TOOLS = ["list_recent", "recall", "get", "list_projects"] as const;
+
+export interface BridgeWindow {
+  parent: { postMessage(message: unknown, targetOrigin: string): void };
+  addEventListener(type: "message", listener: (event: { data: unknown; origin: string; source: unknown }) => void): void;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+export interface BridgeOptions {
+  appName: string;
+  appVersion: string;
+  allowedTools: readonly string[];
+  onNotification?: (method: string, params: any) => void;
+  timeoutMs?: number;
+}
+
+export function createHostBridge(win: BridgeWindow, opts: BridgeOptions) {
+  const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: unknown }>();
+  const allowed = new Set(opts.allowedTools);
+  let origin: string | null = null;
+  let sequence = 0;
+  let initId: number | null = null;
+  let modelContext = false;
+
+  function post(message: unknown) {
+    if (origin === null) throw new Error("Host origin is not known yet");
+    win.parent.postMessage(message, origin);
+  }
+
+  function request(method: string, params: unknown, target: string | null = origin): Promise<any> {
+    if (target === null) return Promise.reject(new Error("Host origin is not known yet"));
+    const id = ++sequence;
+    return new Promise((resolve, reject) => {
+      const timer = win.setTimeout(() => {
+        pending.delete(id);
+        reject(new Error("Request timed out"));
+      }, opts.timeoutMs ?? 60000);
+      pending.set(id, { resolve, reject, timer });
+      win.parent.postMessage({ jsonrpc: "2.0", id, method, params }, target);
+    });
+  }
+
+  win.addEventListener("message", (event) => {
+    if (event.source !== win.parent) return;
+    const m = event.data as any;
+    if (!m || typeof m !== "object" || m.jsonrpc !== "2.0") return;
+    const isReply = (typeof m.id === "number" || typeof m.id === "string") && ("result" in m || "error" in m);
+    if (origin === null) {
+      // Before the host is known, the one message worth reading is the reply to ui/initialize.
+      if (!isReply || m.id !== initId) return;
+      const p = pending.get(m.id);
+      if (!p) return;
+      pending.delete(m.id);
+      win.clearTimeout(p.timer);
+      if (typeof event.origin !== "string" || !event.origin || event.origin === "null") {
+        p.reject(new Error("Host origin is opaque"));
+        return;
+      }
+      origin = event.origin;
+      if (m.error) p.reject(new Error("Host refused initialize"));
+      else p.resolve(m.result);
+      return;
+    }
+    if (event.origin !== origin) return;
+    if (isReply) {
+      const p = pending.get(m.id as number);
+      if (!p) return;
+      pending.delete(m.id as number);
+      win.clearTimeout(p.timer);
+      if (m.error) p.reject(new Error("Host request failed"));
+      else p.resolve(m.result);
+      return;
+    }
+    if (typeof m.method !== "string") return;
+    if (m.method === "ui/resource-teardown") {
+      for (const p of pending.values()) {
+        win.clearTimeout(p.timer);
+        p.reject(new Error("View closed"));
+      }
+      pending.clear();
+      if (m.id !== undefined) post({ jsonrpc: "2.0", id: m.id, result: {} });
+    }
+    if (opts.onNotification) opts.onNotification(m.method, m.params);
+  });
+
+  return {
+    get origin() {
+      return origin;
+    },
+    get canUpdateModelContext() {
+      return modelContext;
+    },
+    async initialize() {
+      if (initId !== null) throw new Error("Already initialized");
+      const params = { appInfo: { name: opts.appName, version: opts.appVersion }, appCapabilities: {}, protocolVersion: "2026-01-26" };
+      const done = request("ui/initialize", params, "*");
+      initId = sequence;
+      const result = await done;
+      modelContext = Boolean(result && result.hostCapabilities && result.hostCapabilities.updateModelContext);
+      post({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+      return result;
+    },
+    callTool(name: string, args: Record<string, unknown>) {
+      if (!allowed.has(name)) return Promise.reject(new Error("Tool not allowed"));
+      return request("tools/call", { name, arguments: args });
+    },
+    updateModelContext(content: { type: "text"; text: string }[]) {
+      if (origin !== null && !modelContext) return Promise.reject(new Error("Host does not accept model context"));
+      return request("ui/update-model-context", { content });
+    },
+  };
+}
