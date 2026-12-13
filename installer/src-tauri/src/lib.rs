@@ -12,6 +12,7 @@ mod cli_config;
 mod commands;
 mod credits;
 mod demo_brain;
+mod hook_install;
 mod i18n;
 mod logging;
 mod mcp_config;

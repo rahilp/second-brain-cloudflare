@@ -12,7 +12,7 @@ use crate::app_menus::AppMenus;
 use crate::i18n::{self, AppLocale, Key, Locale};
 use crate::rotate::{self, RotateOutcome};
 use crate::worker_url::subdomain_of;
-use crate::{cli_config, mcp_config, password_check, secure_store, windows, worker_bundle};
+use crate::{cli_config, hook_install, mcp_config, password_check, secure_store, windows, worker_bundle};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -751,42 +751,173 @@ pub struct ToolStatus {
     pub claude_code: bool,
     pub cursor: bool,
     pub devin: bool,
+    pub codex: bool,
+    pub opencode: bool,
+    /// `node` resolves in the user's login shell. The session hooks are Node
+    /// scripts, so without it Connect sets up MCP only.
+    pub node_available: bool,
+}
+
+/// Demo-only switch so the "needs Node.js" state can be shown and tested on a
+/// machine that has Node. Ignored outside dry-run.
+fn demo_hides_node(dry_run: bool) -> bool {
+    dry_run && std::env::var_os("SECOND_BRAIN_DEMO_NO_NODE").is_some()
 }
 
 #[tauri::command]
-pub fn detect_tools() -> ToolStatus {
-    let home = dirs::home_dir().unwrap_or_default();
-    ToolStatus {
-        claude_code: mcp_config::detect(mcp_config::Tool::ClaudeCode, &home),
-        cursor: mcp_config::detect(mcp_config::Tool::Cursor, &home),
-        devin: mcp_config::detect(mcp_config::Tool::Devin, &home),
+pub async fn detect_tools(session: State<'_, SetupSession>) -> Result<ToolStatus, String> {
+    let hide_node = demo_hides_node(session.dry_run);
+    // Resolving `node` goes through a login shell; keep it off the main thread.
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        let home = dirs::home_dir().unwrap_or_default();
+        ToolStatus {
+            claude_code: mcp_config::detect(mcp_config::Tool::ClaudeCode, &home),
+            cursor: mcp_config::detect(mcp_config::Tool::Cursor, &home),
+            devin: mcp_config::detect(mcp_config::Tool::Devin, &home),
+            codex: mcp_config::detect(mcp_config::Tool::Codex, &home),
+            opencode: mcp_config::detect(mcp_config::Tool::OpenCode, &home),
+            node_available: !hide_node && cli_config::node_available(),
+        }
+    })
+    .await
+    .unwrap_or(ToolStatus {
+        claude_code: false,
+        cursor: false,
+        devin: false,
+        codex: false,
+        opencode: false,
+        node_available: false,
+    }))
+}
+
+/// What happened to the session hooks on a Connect. MCP itself either worked
+/// (this is returned) or failed (the command returns an error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HooksOutcome {
+    /// The "Save my sessions automatically" box was not checked.
+    NotRequested,
+    Installed,
+    /// Node.js is not on this computer, so only MCP was set up.
+    NodeMissing,
+    /// MCP is connected, but the hook installer did not finish.
+    Failed,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectToolResult {
+    pub hooks: HooksOutcome,
+}
+
+/// How long `codex mcp add` may run. It writes the config first and then, for
+/// a server that supports OAuth (ours does), opens the browser to sign in and
+/// waits. The sign-in is a bonus: Codex asks again on first use if it is
+/// stopped here, and the entry is already written.
+const CODEX_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+fn connect_codex(home: &std::path::Path, mcp_url: &str) -> Result<(), mcp_config::McpConfigError> {
+    let config = mcp_config::codex_home(home).join("config.toml");
+    if cli_config::resolves("codex") {
+        match cli_config::login_shell_output_timeout(&mcp_config::codex_add_script(mcp_url), CODEX_ADD_TIMEOUT) {
+            Ok(Some(out)) if out.status.success() => return Ok(()),
+            Ok(Some(out)) => log::warn!(
+                "codex mcp add exited with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Ok(None) => log::info!("codex mcp add still waiting on sign-in; stopped it"),
+            Err(e) => log::warn!("could not start codex mcp add: {e}"),
+        }
+        if mcp_config::codex_has_entry(&config) {
+            return Ok(());
+        }
+    }
+    mcp_config::connect_codex_toml(&config, mcp_url)
+}
+
+/// Writes the shared credentials file, then installs the tool's session hooks
+/// from the bundled copy. The token goes into the file only: never onto a
+/// command line, into the log, or back to the webview.
+fn install_hooks(tool: mcp_config::Tool, home: &std::path::Path) -> HooksOutcome {
+    if !cli_config::node_available() {
+        return HooksOutcome::NodeMissing;
+    }
+    let Some(info) = secure_store::load_setup() else {
+        log::warn!("hook install skipped: no stored connection on this computer");
+        return HooksOutcome::Failed;
+    };
+    if let Err(e) = cli_config::write_config(home, &info.worker_url, &info.auth_token) {
+        log::warn!("hook install: credentials file write failed: {e}");
+        return HooksOutcome::Failed;
+    }
+    match hook_install::install(tool, &info.auth_token) {
+        Ok(()) => HooksOutcome::Installed,
+        Err(e) => {
+            log::warn!("hook install for {tool:?} failed: {e}");
+            HooksOutcome::Failed
+        }
     }
 }
 
 #[tauri::command]
-pub fn connect_tool(
+pub async fn connect_tool(
     tool: String,
+    install_hooks: Option<bool>,
     app: AppHandle,
     session: State<'_, SetupSession>,
-) -> Result<String, String> {
+) -> Result<ConnectToolResult, String> {
     let locale = locale_of(&app);
     let tool = mcp_config::Tool::from_id(&tool).ok_or_else(|| user_err(locale, Key::ErrorUnknownTool))?;
     let outcome = details_from_anywhere(&session)
         .ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
     let home = dirs::home_dir().ok_or_else(|| user_err(locale, Key::ErrorNoHomeFolder))?;
+    let want_hooks = install_hooks.unwrap_or(false);
     if session.dry_run {
-        // Demo mode must not touch real tool configs.
-        return Ok("(demo) no changes written".into());
-    }
-    let path = mcp_config::connect(tool, &home, &outcome.mcp_url).map_err(|e| {
-        log::warn!("mcp config write failed: {e}");
-        if matches!(e, mcp_config::McpConfigError::DevinConfigNotPlainJson) {
-            user_err(locale, Key::ErrorDevinConfigNotPlainJson)
+        // Demo mode must not touch real tool configs, the credentials file or
+        // the hook folder. It still reports the outcome the UI would show.
+        let hooks = if !want_hooks {
+            HooksOutcome::NotRequested
+        } else if demo_hides_node(true) {
+            HooksOutcome::NodeMissing
         } else {
-            user_err(locale, Key::ErrorMcpConfigFailed)
-        }
+            HooksOutcome::Installed
+        };
+        return Ok(ConnectToolResult { hooks });
+    }
+    let mcp_url = outcome.mcp_url;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mcp = if tool == mcp_config::Tool::Codex {
+            connect_codex(&home, &mcp_url)
+        } else {
+            mcp_config::connect(tool, &home, &mcp_url).map(|_| ())
+        };
+        mcp?;
+        let hooks = if want_hooks {
+            self::install_hooks(tool, &home)
+        } else {
+            HooksOutcome::NotRequested
+        };
+        Ok::<_, mcp_config::McpConfigError>(hooks)
+    })
+    .await
+    .map_err(|e| {
+        log::error!("connect_tool task failed: {e}");
+        user_err(locale, Key::ErrorMcpConfigFailed)
     })?;
-    Ok(path.display().to_string())
+    let hooks = result.map_err(|e| {
+        log::warn!("mcp config write failed: {e}");
+        user_err(
+            locale,
+            match e {
+                mcp_config::McpConfigError::DevinConfigNotPlainJson => Key::ErrorDevinConfigNotPlainJson,
+                mcp_config::McpConfigError::OpenCodeConfigNotPlainJson => Key::ErrorOpenCodeConfigNotPlainJson,
+                mcp_config::McpConfigError::CodexEntryConflict => Key::ErrorCodexConfigConflict,
+                _ => Key::ErrorMcpConfigFailed,
+            },
+        )
+    })?;
+    Ok(ConnectToolResult { hooks })
 }
 
 // ── CLI setup ────────────────────────────────────────────────────────────────
