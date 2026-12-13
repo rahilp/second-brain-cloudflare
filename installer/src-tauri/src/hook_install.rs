@@ -6,13 +6,13 @@
 //! own `install.sh` / `install.ps1` runs exactly as a person would run it from
 //! a checkout. Every installer registers hook commands that point at the folder
 //! it lives in, so the folder path never changes between app versions; each
-//! Connect replaces its contents so an app update refreshes the hooks.
+//! Connect refreshes its files so an app update refreshes the hooks.
 //!
 //! Credentials never travel on a command line. The caller writes
 //! `~/.config/second-brain/config.json` first (`cli_config::write_config`), and
 //! the installer runs with no arguments, which makes it reuse that file.
 
-use crate::cli_config;
+use crate::cli_config::{self, Arg, Invocation, Platform};
 use include_dir::{include_dir, Dir};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,77 +65,276 @@ pub fn folder_for(tool: crate::mcp_config::Tool) -> &'static str {
     }
 }
 
-fn write_dir(dir: &Dir<'_>, dest: &Path) -> std::io::Result<()> {
+// ── Refreshing the hook folder ────────────────────────────────────────────
+//
+// Why files are replaced one by one instead of swapping the whole folder:
+//
+// Every installer registers absolute paths into this folder, and some of them
+// (devin-hooks, opencode-plugin) resolve their own location with `cd -P`, so
+// whatever physical path they run from is what ends up in the tool's config.
+// That rules out the two folder-level designs:
+//
+//   * rename `integrations` away and the new copy in: between the two renames
+//     the folder does not exist, a hook that fires then fails, and on Windows
+//     the first rename is refused outright while any hook has a file open;
+//   * versioned folders behind a symlink or junction: the `cd -P` installers
+//     would register the versioned path, so an older version could never be
+//     deleted without breaking a tool connected before the update, and
+//     Windows symlinks need privileges besides.
+//
+// So the folder and its subfolders stay put. Every new file is first written
+// beside its target under a temp name (a failure here removes the temp files
+// and changes nothing), then each one is renamed over its target, which is
+// atomic per file, so every registered path always exists. The shared core
+// goes first, since every hook loads it. Files the bundle no longer has are
+// removed last. The cost is that a hook starting in the few milliseconds of
+// the commit can load a new hook file with the previous core; hooks are
+// best-effort and the next session uses the matching pair.
+//
+// If Windows refuses a rename because the file is open, the contents are
+// written in place instead. Temp files and the sibling folders the earlier
+// rename-based layout used (`integrations.new-*`, `integrations.old-*`) are
+// swept at the start of every refresh, so a crash leaves nothing that lasts.
+
+/// Marks a staged file: `.<name>.sb-new-<pid>-<n>`, next to its target.
+const TMP_MARK: &str = ".sb-new-";
+
+/// One refresh or install at a time in this process. Connect runs on a worker
+/// thread, so two clicks would otherwise interleave their writes, and one
+/// refresh's sweep would delete the other's staged files.
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    // A panic mid-refresh leaves nothing the next refresh cannot redo.
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Unique per call within this process, and across processes by the pid.
+fn unique_tag() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+/// The bundle with the shared core first: hooks load it, so it is committed
+/// before any hook that might need its newer version.
+fn bundle_in_commit_order() -> Vec<(&'static str, &'static Dir<'static>)> {
+    let mut all: Vec<_> = BUNDLED.iter().map(|(n, d)| (*n, *d)).collect();
+    all.sort_by_key(|(name, _)| *name != "agent-hooks-core");
+    all
+}
+
+/// Writes each file of `dir` beside its target under `dest`, recording
+/// `(temp, target)` pairs. Creates missing folders.
+fn stage_dir(
+    dir: &Dir<'_>,
+    dest: &Path,
+    tag: &str,
+    staged: &mut Vec<(PathBuf, PathBuf)>,
+) -> std::io::Result<()> {
     fs::create_dir_all(dest)?;
     for file in dir.files() {
         let name = file.path().file_name().expect("embedded file has a name");
-        fs::write(dest.join(name), file.contents())?;
+        let target = dest.join(name);
+        let tmp = dest.join(format!(".{}{TMP_MARK}{tag}", name.to_string_lossy()));
+        // Pushed first so a failed write is cleaned up with the rest.
+        staged.push((tmp.clone(), target));
+        fs::write(&tmp, file.contents())?;
     }
     for sub in dir.dirs() {
         let name = sub.path().file_name().expect("embedded dir has a name");
-        write_dir(sub, &dest.join(name))?;
+        stage_dir(sub, &dest.join(name), tag, staged)?;
     }
     Ok(())
 }
 
-/// Writes every bundled folder under `root`, replacing whatever was there.
-///
-/// The new tree is written beside the old one and swapped in by rename, so a
-/// hook that fires mid-refresh sees either the old files or the new ones, and a
-/// failed write leaves the previous install working.
-pub fn extract(root: &Path) -> std::io::Result<()> {
-    let parent = root.parent().unwrap_or(root);
-    fs::create_dir_all(parent)?;
-    let stem = root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("integrations");
-    let staging = parent.join(format!("{stem}.new-{}", std::process::id()));
-    let retired = parent.join(format!("{stem}.old-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&staging);
-    let _ = fs::remove_dir_all(&retired);
+/// Moves one staged file over its target. When the rename is refused (Windows,
+/// target open in another process), the contents are written in place.
+fn commit_file(
+    tmp: &Path,
+    dest: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match rename(tmp, dest) {
+        Ok(()) => Ok(()),
+        Err(refused) => {
+            let written = fs::read(tmp).and_then(|bytes| fs::write(dest, bytes));
+            let _ = fs::remove_file(tmp);
+            written.map_err(|_| refused)
+        }
+    }
+}
 
-    let written = BUNDLED
-        .iter()
-        .try_for_each(|(name, dir)| write_dir(dir, &staging.join(name)));
+/// Every relative path the bundle contains, folders included.
+fn bundle_paths() -> std::collections::HashSet<PathBuf> {
+    fn walk(dir: &Dir<'_>, base: &Path, out: &mut std::collections::HashSet<PathBuf>) {
+        out.insert(base.to_path_buf());
+        for file in dir.files() {
+            out.insert(base.join(file.path().file_name().expect("named")));
+        }
+        for sub in dir.dirs() {
+            walk(sub, &base.join(sub.path().file_name().expect("named")), out);
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    for (name, dir) in BUNDLED {
+        walk(dir, Path::new(name), &mut out);
+    }
+    out
+}
+
+/// Removes everything under `root` the bundle does not have. Best effort: a
+/// file Windows will not let go of is retried on the next refresh.
+fn prune(root: &Path, rel: &Path, keep: &std::collections::HashSet<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root.join(rel)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let rel_path = rel.join(entry.file_name());
+        let path = entry.path();
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if keep.contains(&rel_path) {
+            if is_dir {
+                prune(root, &rel_path, keep);
+            }
+        } else if is_dir {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Staged files a crashed refresh left behind.
+fn sweep_temp_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            sweep_temp_files(&path);
+        } else if entry.file_name().to_string_lossy().contains(TMP_MARK) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// `integrations.new-*` / `integrations.old-*` from the earlier rename-based
+/// refresh, which a crash could leave beside the root.
+fn sweep_legacy_siblings(root: &Path) {
+    let (Some(parent), Some(stem)) = (root.parent(), root.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let prefixes = [format!("{stem}.new-"), format!("{stem}.old-")];
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if prefixes.iter().any(|p| name.starts_with(p)) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn extract_locked(root: &Path) -> std::io::Result<()> {
+    if let Some(parent) = root.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    sweep_legacy_siblings(root);
+    fs::create_dir_all(root)?;
+    sweep_temp_files(root);
+
+    let tag = unique_tag();
+    let mut staged = Vec::new();
+    let written = bundle_in_commit_order()
+        .into_iter()
+        .try_for_each(|(name, dir)| stage_dir(dir, &root.join(name), &tag, &mut staged));
     if let Err(e) = written {
-        let _ = fs::remove_dir_all(&staging);
+        for (tmp, _) in &staged {
+            let _ = fs::remove_file(tmp);
+        }
         return Err(e);
     }
-
-    if root.exists() {
-        fs::rename(root, &retired)?;
+    for (i, (tmp, dest)) in staged.iter().enumerate() {
+        if let Err(e) = commit_file(tmp, dest, |a, b| fs::rename(a, b)) {
+            for (rest, _) in &staged[i..] {
+                let _ = fs::remove_file(rest);
+            }
+            return Err(e);
+        }
     }
-    if let Err(e) = fs::rename(&staging, root) {
-        // Put the previous install back rather than leave nothing behind.
-        let _ = fs::rename(&retired, root);
-        let _ = fs::remove_dir_all(&staging);
-        return Err(e);
-    }
-    let _ = fs::remove_dir_all(&retired);
+    prune(root, Path::new(""), &bundle_paths());
     Ok(())
 }
 
-/// The shell script that runs one folder's installer with no arguments. Goes
-/// through `cli_config::login_shell_output`, so `node` resolves the way it does
-/// in the user's terminal. No credential is ever part of it.
+/// Writes every bundled folder under `root`, replacing what was there and
+/// removing anything the bundle no longer has. See the comment above for why
+/// this replaces files rather than the folder. [`install`] does the same under
+/// one lock with the installer run.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn extract(root: &Path) -> std::io::Result<()> {
+    let _guard = lock();
+    extract_locked(root)
+}
+
+/// The POSIX line that runs one folder's installer with no arguments, through
+/// the login shell so `node` resolves the way it does in the user's terminal.
+/// No credential is ever part of it.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn installer_script(root: &Path, folder: &str) -> String {
-    let dir = root.join(folder);
-    #[cfg(windows)]
-    {
-        format!(
-            "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {}",
-            cli_config::shell_quote(&dir.join("install.ps1").display().to_string())
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        format!(
-            "bash {}",
-            cli_config::shell_quote(&dir.join("install.sh").display().to_string())
-        )
+    let path = root.join(folder).join("install.sh");
+    format!(
+        "bash {}",
+        cli_config::shell_quote_for(Platform::Unix, &path.display().to_string())
+    )
+}
+
+/// How the installer is started on `platform`. Windows runs PowerShell
+/// directly, one argument per word: GUI apps there already have the user's
+/// PATH, and going through cmd would mangle the quoted script path.
+fn installer_invocation_for(
+    platform: Platform,
+    root: &Path,
+    folder: &str,
+    shell: Option<String>,
+) -> Invocation {
+    match platform {
+        Platform::Windows => Invocation {
+            program: "powershell.exe".into(),
+            args: [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ]
+            .iter()
+            .map(|a| Arg::Plain(a.to_string()))
+            .chain([Arg::Plain(
+                root.join(folder).join("install.ps1").display().to_string(),
+            )])
+            .collect(),
+        },
+        Platform::Unix => {
+            cli_config::login_shell_for(Platform::Unix, &installer_script(root, folder), shell)
+        }
     }
 }
+
+/// The installer for `folder` under `root`, for this computer.
+pub fn installer_invocation(root: &Path, folder: &str) -> Invocation {
+    installer_invocation_for(Platform::current(), root, folder, std::env::var("SHELL").ok())
+}
+
+/// Long enough for a slow disk and a cold `node`; the installers make no
+/// network calls.
+const INSTALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 #[derive(Debug, thiserror::Error)]
 pub enum HookInstallError {
@@ -145,6 +344,8 @@ pub enum HookInstallError {
     Extract(std::io::Error),
     #[error("could not start the installer: {0}")]
     Spawn(std::io::Error),
+    #[error("the installer did not finish in time and was stopped")]
+    TimedOut,
     #[error("the installer exited with {status}: {stderr}")]
     Failed { status: String, stderr: String },
 }
@@ -164,9 +365,14 @@ pub fn scrub(text: &str, secret: &str) -> String {
 /// call it off the UI thread.
 pub fn install(tool: crate::mcp_config::Tool, auth_token: &str) -> Result<(), HookInstallError> {
     let root = integrations_root().ok_or(HookInstallError::NoDataDir)?;
-    extract(&root).map_err(HookInstallError::Extract)?;
-    let output = cli_config::login_shell_output(&installer_script(&root, folder_for(tool)))
-        .map_err(HookInstallError::Spawn)?;
+    // Held through the installer run too, so a second Connect cannot refresh
+    // the files under an installer that is reading them.
+    let _guard = lock();
+    extract_locked(&root).map_err(HookInstallError::Extract)?;
+    let output = installer_invocation(&root, folder_for(tool))
+        .run(INSTALL_TIMEOUT)
+        .map_err(HookInstallError::Spawn)?
+        .ok_or(HookInstallError::TimedOut)?;
     if output.status.success() {
         Ok(())
     } else {
@@ -181,6 +387,7 @@ pub fn install(tool: crate::mcp_config::Tool, auth_token: &str) -> Result<(), Ho
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli_config::{Arg, Platform};
     use crate::mcp_config::Tool;
 
     fn temp_root() -> PathBuf {
@@ -239,23 +446,169 @@ mod tests {
         );
     }
 
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn temp_files_under(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(temp_files_under(&path));
+            } else if path.to_string_lossy().contains(TMP_MARK) {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    fn assert_complete(root: &Path) {
+        for (name, dir) in BUNDLED {
+            for file in dir.files() {
+                let path = root.join(name).join(file.path().file_name().unwrap());
+                assert_eq!(fs::read(&path).unwrap(), file.contents(), "{path:?}");
+            }
+        }
+    }
+
     #[test]
     fn re_extracting_replaces_the_whole_folder() {
         let root = temp_root();
         extract(&root).unwrap();
         let stale = root.join("claude-code-hooks").join("left-over.js");
         fs::write(&stale, "old").unwrap();
+        let stale_dir = root.join("retired-hooks");
+        fs::create_dir_all(&stale_dir).unwrap();
+        fs::write(stale_dir.join("x.js"), "old").unwrap();
         let edited = root.join("agent-hooks-core").join("core.js");
         fs::write(&edited, "tampered").unwrap();
         extract(&root).unwrap();
         assert!(!stale.exists(), "files from an older version are removed");
+        assert!(!stale_dir.exists(), "folders from an older version are removed");
         assert_ne!(fs::read_to_string(&edited).unwrap(), "tampered");
-        // No staging or retired copies are left beside it.
-        let leftovers: Vec<_> = fs::read_dir(root.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        assert_complete(&root);
+        // Nothing is left beside it, and no temp files inside it.
+        assert_eq!(names_in(root.parent().unwrap()), vec!["integrations".to_string()]);
+        assert!(temp_files_under(&root).is_empty());
+    }
+
+    /// The folder a registered hook lives in is never missing, not even for a
+    /// moment: a refresh replaces files, never the folder.
+    #[test]
+    fn a_refresh_never_removes_the_hook_folders() {
+        let root = temp_root();
+        extract(&root).unwrap();
+        let hook = root.join("claude-code-hooks").join("session-start.js");
+        let core = root.join("agent-hooks-core").join("core.js");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watcher = {
+            let stop = stop.clone();
+            let (hook, core) = (hook.clone(), core.clone());
+            std::thread::spawn(move || {
+                let mut misses = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    if !hook.is_file() || !core.is_file() {
+                        misses += 1;
+                    }
+                }
+                misses
+            })
+        };
+        for _ in 0..20 {
+            extract(&root).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(watcher.join().unwrap(), 0, "a hook file went missing mid-refresh");
+    }
+
+    #[test]
+    fn leftovers_from_a_crashed_run_are_swept() {
+        let root = temp_root();
+        extract(&root).unwrap();
+        let parent = root.parent().unwrap();
+        // The earlier swap-by-rename layout left these behind on a crash.
+        for name in ["integrations.new-123", "integrations.old-456"] {
+            fs::create_dir_all(parent.join(name).join("claude-code-hooks")).unwrap();
+        }
+        let orphan = root
+            .join("cursor-hooks")
+            .join(format!(".session-start.js{TMP_MARK}999-0"));
+        fs::write(&orphan, "half written").unwrap();
+        // A sibling that is not ours is left alone.
+        fs::write(parent.join("integrations-notes.txt"), "mine").unwrap();
+        extract(&root).unwrap();
+        assert_eq!(
+            names_in(parent),
+            vec!["integrations".to_string(), "integrations-notes.txt".to_string()]
+        );
+        assert!(temp_files_under(&root).is_empty());
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_previous_install_and_leaves_no_temp_files() {
+        let root = temp_root();
+        extract(&root).unwrap();
+        let hook = root.join("claude-code-hooks").join("session-start.js");
+        fs::write(&hook, "previous version").unwrap();
+        // A file where a folder belongs makes staging fail part way.
+        let blocker = root.join("opencode-plugin");
+        fs::remove_dir_all(&blocker).unwrap();
+        fs::write(&blocker, "not a folder").unwrap();
+        assert!(extract(&root).is_err());
+        assert_eq!(fs::read_to_string(&hook).unwrap(), "previous version");
+        assert!(temp_files_under(&root).is_empty());
+    }
+
+    #[test]
+    fn a_refused_rename_falls_back_to_overwriting_in_place() {
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        let dest = root.join("core.js");
+        fs::write(&dest, "old").unwrap();
+        let tmp = root.join(format!(".core.js{TMP_MARK}1-1"));
+        fs::write(&tmp, "new").unwrap();
+        // What Windows does when another process has the file open.
+        let refuse = |_: &Path, _: &Path| -> std::io::Result<()> {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "in use"))
+        };
+        commit_file(&tmp, &dest, refuse).unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "new");
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn concurrent_refreshes_are_serialized() {
+        let root = temp_root();
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        extract(&root).unwrap();
+                    }
+                })
+            })
             .collect();
-        assert_eq!(leftovers, vec!["integrations".to_string()]);
+        for w in workers {
+            w.join().unwrap();
+        }
+        assert_complete(&root);
+        assert!(temp_files_under(&root).is_empty());
+        assert_eq!(names_in(root.parent().unwrap()), vec!["integrations".to_string()]);
+    }
+
+    #[test]
+    fn temp_names_are_unique_within_a_process() {
+        let a = unique_tag();
+        let b = unique_tag();
+        assert_ne!(a, b);
+        assert!(a.starts_with(&std::process::id().to_string()));
     }
 
     #[test]
@@ -269,19 +622,45 @@ mod tests {
     fn installer_script_runs_the_platform_installer_without_credentials() {
         let root = PathBuf::from("/data/My Apps/integrations");
         let script = installer_script(&root, "cursor-hooks");
-        #[cfg(not(windows))]
         assert_eq!(
             script,
             "bash '/data/My Apps/integrations/cursor-hooks/install.sh'"
         );
-        #[cfg(windows)]
-        {
-            assert!(script.starts_with("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \""));
-            assert!(script.ends_with("install.ps1\""));
-        }
         // No arguments after the script: the installer reuses config.json.
         assert!(!script.contains("http"));
         assert!(!script.to_lowercase().contains("token"));
+    }
+
+    #[test]
+    fn unix_installer_goes_through_the_login_shell() {
+        let root = PathBuf::from("/data/My Apps/integrations");
+        let inv = installer_invocation_for(Platform::Unix, &root, "cursor-hooks", Some("/bin/zsh".into()));
+        assert_eq!(inv.program, "/bin/zsh");
+        assert_eq!(
+            inv.args,
+            vec![
+                Arg::Plain("-lc".into()),
+                Arg::Plain("bash '/data/My Apps/integrations/cursor-hooks/install.sh'".into()),
+            ]
+        );
+    }
+
+    /// PowerShell is started directly with one argument per word, never
+    /// through cmd, whose quoting the script path would not survive.
+    #[test]
+    fn windows_installer_runs_powershell_directly() {
+        let root = PathBuf::from(r"C:\Users\Ada Q\AppData\Roaming\com.secondbrain.desktop\integrations");
+        let inv = installer_invocation_for(Platform::Windows, &root, "cursor-hooks", None);
+        assert_eq!(inv.program, "powershell.exe");
+        let script = root.join("cursor-hooks").join("install.ps1").display().to_string();
+        assert_eq!(
+            inv.args,
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.as_str()]
+                .iter()
+                .map(|a| Arg::Plain(a.to_string()))
+                .collect::<Vec<_>>()
+        );
+        assert!(!inv.program.contains("cmd"));
     }
 
     #[test]

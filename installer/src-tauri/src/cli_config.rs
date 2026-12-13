@@ -419,6 +419,7 @@ pub(crate) fn shell_quote_for(platform: Platform, arg: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn shell_quote(arg: &str) -> String {
     shell_quote_for(Platform::current(), arg)
 }
