@@ -38,6 +38,10 @@ The desktop app is the easiest way to start. It builds your Second Brain and con
 
 ### See it in action
 
+**New in 4.2: Memory Explorer.** Ask "show me my memories" in Claude or ChatGPT and a panel opens right in the chat. Search your memories, switch between yours and your team's, filter by project, and attach one to your next message. It's read-only, so it can't change or delete anything.
+
+https://github.com/user-attachments/assets/16ffb302-79e4-4075-8dbc-beabd3cc8031
+
 [![Second Brain demo](https://img.youtube.com/vi/h0JqRM0UxHE/hqdefault.jpg)](https://youtu.be/h0JqRM0UxHE)
 
 ## Team Edition
