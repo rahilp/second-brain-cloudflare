@@ -321,16 +321,6 @@ Not yet supported, revisit later: **Windsurf** (the Cascade editor — no docume
 
 See [Capture from Anywhere](https://github.com/rahilp/second-brain-cloudflare/wiki/Capture-from-Anywhere) for setup and usage instructions.
 
-## What's new in v3
-
-v3.4 adds Projects: named, workspace-bound containers for what a memory is about. Group memories by codebase, client, or goal; adopt years of existing tags retroactively through aliases with no migration; manage everything from a new dashboard tab; and let agents discover and use projects through `list_projects` and the `project` parameter. Nightly digests, prompt capsules, exports, and Claude Code hooks are all project-aware.
-
-Team Edition adds Personal and Shared memory layers, per-person authentication, sharing and attribution, author locks, team administration, capture policies, team-aware recall and graphs, and a private-by-default upgrade from v2.
-
-It also hardens tenant isolation across REST, MCP, integrations, imports, insights, graph traversal, and vector search, backed by expanded unit, integration, and UI coverage.
-
-See [GitHub Releases](releases) for release notes and previous versions.
-
 ## Documentation
 
 - [Wiki home](wiki): Documentation index and quick links
