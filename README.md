@@ -6,13 +6,6 @@
 
 Now with **Team Edition** — private personal layers plus a shared team layer, in one Worker.
 
-> [!IMPORTANT]
-> **Update to 4.0.4 before December 5, 2026.** On older versions, AI tool connections stop working 90 days after you set them up. Updating keeps the connections you already have.
->
-> - **Desktop app:** update the app, then accept its offer to update your Second Brain.
-> - **Command line:** `git pull && npm run deploy`
-> - **Deploy to Cloudflare:** pull the latest changes into the GitHub repo Cloudflare made for you. Cloudflare redeploys it.
-
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Built with Cloudflare Workers](https://img.shields.io/badge/Built%20with-Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-8B5CF6)](https://modelcontextprotocol.io/)
@@ -327,16 +320,6 @@ A successful response looks like `{"ok":true,"id":"..."}`.
 Not yet supported, revisit later: **Windsurf** (the Cascade editor — no documented session-start context injection event, only a post-response hook; this assessment predates and does not apply to the current Devin CLI/Desktop, which is supported above); **Oh My Pi** (a plugin/event-callback API, not stdin/stdout scripts, so it needs its own integration model rather than an adapter like the ones above).
 
 See [Capture from Anywhere](https://github.com/rahilp/second-brain-cloudflare/wiki/Capture-from-Anywhere) for setup and usage instructions.
-
-## What's new in v3
-
-v3.4 adds Projects: named, workspace-bound containers for what a memory is about. Group memories by codebase, client, or goal; adopt years of existing tags retroactively through aliases with no migration; manage everything from a new dashboard tab; and let agents discover and use projects through `list_projects` and the `project` parameter. Nightly digests, prompt capsules, exports, and Claude Code hooks are all project-aware.
-
-Team Edition adds Personal and Shared memory layers, per-person authentication, sharing and attribution, author locks, team administration, capture policies, team-aware recall and graphs, and a private-by-default upgrade from v2.
-
-It also hardens tenant isolation across REST, MCP, integrations, imports, insights, graph traversal, and vector search, backed by expanded unit, integration, and UI coverage.
-
-See [GitHub Releases](releases) for release notes and previous versions.
 
 ## Documentation
 
