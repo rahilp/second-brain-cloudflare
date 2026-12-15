@@ -2,6 +2,12 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.2.2] - 2026-12-14
+
+**New**
+
+- A "Star on GitHub" link on the desktop app's ready screen and in the memory dashboard's sidebar, for people who want to support the project.
+
 ## [4.2.1] - 2026-12-13
 
 **Fixes**
