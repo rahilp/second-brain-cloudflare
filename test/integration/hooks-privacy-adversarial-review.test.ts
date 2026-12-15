@@ -48,7 +48,7 @@ describe('privacy filter adversarial review', () => {
 
   it('does not upload one kept capture twice when two session starts retry together', async () => {
     const cache = mkdtempSync(join(tmpdir(), 'sb-spool-concurrent-'));
-    core.spoolCapture('cursor', { content: 'one capture', source: 'cursor-session', workspace: 'personal' }, cache);
+    core.spoolCapture('cursor', { content: 'one capture', source: 'cursor-session', workspace: 'personal' }, cache, 'http://127.0.0.1:9');
     let release!: () => void;
     let started!: () => void;
     const entered = new Promise<void>((resolve) => { started = resolve; });
