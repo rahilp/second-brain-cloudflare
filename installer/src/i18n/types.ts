@@ -554,6 +554,7 @@ export type Messages = {
     /** A member can do neither, and needs to know who to ask. */
     teamCardBodyMember: string;
     openDashboard: string;
+    starOnGitHub: string;
   };
   integrations: {
     extensionTitle: string;

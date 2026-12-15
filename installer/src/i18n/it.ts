@@ -810,6 +810,7 @@ export const it: Messages = {
     teamCardBodyMember:
       "Sei collegato come membro del team. I tuoi ricordi personali restano privati. I ricordi che scegli di condividere possono essere trovati da tutte le persone del team. Se questo token smette di funzionare, chiedi a un amministratore del team di emetterne uno nuovo.",
     openDashboard: "Apri la dashboard del mio Second Brain",
+    starOnGitHub: "Metti una stella su GitHub",
   },
   integrations: {
     extensionTitle: "Estensione browser",

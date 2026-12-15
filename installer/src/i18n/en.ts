@@ -844,6 +844,7 @@ export const en: Messages = {
     teamCardBodyMember:
       "You are connected as a team member. Your personal memories stay private. Memories you choose to share can be found by everyone on the team. Ask a team administrator for a new sign-in token if this one stops working.",
     openDashboard: "Open my Second Brain dashboard",
+    starOnGitHub: "Star on GitHub",
   },
   integrations: {
     extensionTitle: "Browser extension",

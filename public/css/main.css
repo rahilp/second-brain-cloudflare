@@ -3234,6 +3234,7 @@
         font-family: var(--font-sans);
         width: 100%;
         text-align: left;
+        text-decoration: none;
         transition:
           color var(--dur-feedback) var(--ease-standard),
           background-color var(--dur-feedback) var(--ease-standard);
