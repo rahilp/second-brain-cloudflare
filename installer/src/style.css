@@ -1119,6 +1119,31 @@ li.error .check-icon {
   margin-top: var(--s-3);
 }
 
+/* Quiet text under a primary action. A button, not an anchor: this webview
+   must not navigate, and the click opens the system browser. */
+.text-link {
+  display: block;
+  width: 100%;
+  margin-top: var(--s-2);
+  padding: var(--s-1) var(--s-3);
+  min-height: 32px;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-align: center;
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 3px;
+}
+
+.text-link:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: none;
+}
+
 /* Category rows in the integrations browser drill into a provider list. */
 .row-tappable {
   cursor: pointer;
