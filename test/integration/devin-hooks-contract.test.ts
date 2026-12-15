@@ -279,7 +279,10 @@ describe("UserPromptSubmit then SessionEnd", () => {
 
   it("keeps the capture when the Worker is down, and a later SessionStart resends it after recall", async () => {
     await seedPrompts("s-down");
-    const endResult = await runEnd("s-down", { SECOND_BRAIN_URL: "http://127.0.0.1:1" });
+    behaviour.captureStatus = 503; // the same brain, briefly down: the retry must go back to it
+    const endResult = await runEnd("s-down");
+    behaviour.captureStatus = undefined;
+    captured = [];
     expect(endResult.code).toBe(0);
     expect(endResult.stderr).toContain("Capture kept on this computer to retry.");
     expect(spooled()).toHaveLength(1);
