@@ -2,6 +2,12 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [Unreleased]
+
+**Other**
+
+- An `installer-vX.Y.Z` release also publishes that version to the MCP Registry (`io.github.rahilp/second-brain`). The registry publish does not block the desktop installer.
+
 ## [4.2.3] - 2026-12-14
 
 **Security**

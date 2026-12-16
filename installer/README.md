@@ -207,6 +207,8 @@ First: make your change on a feature branch, commit, and push it. Then:
 
 The scripts require a clean working tree (commit first), tag `origin/main`'s exact commit after fetching (never local `main`), and verify the merged version matches before tagging. Version args accept an explicit `x.y.z` or a `patch`/`minor`/`major` keyword. Prefix any command with `DRY_RUN=1` to preview without touching git or GitHub.
 
+Pushing an `installer-vX.Y.Z` tag also publishes that version to the official MCP Registry (`io.github.rahilp/second-brain`). The publish workflow writes `server.json`'s `version` from the tag, then validates and publishes; a release does not edit `server.json`. It signs in with GitHub OIDC (`mcp-publisher login github-oidc`), so there is no registry token to store. The registry run is separate from the desktop build: if the registry rejects the publish, the installer release still completes. A tag that is not `installer-v` plus `x.y.z` (an `installer-v0.0.x-test` pipeline check) is not sent to the registry.
+
 For a Worker change meant for everyone, `deploy:all` is the one-shot; the [Worker versioning](#worker-versioning) section below explains why app users need the app release to receive it.
 
 ## Worker versioning
