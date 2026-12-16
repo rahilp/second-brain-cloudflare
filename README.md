@@ -19,11 +19,11 @@ Second Brain gives those tools one persistent memory system. It runs in your own
 
 The desktop app is the easiest way to start. It builds your Second Brain and connects your AI tools in about two minutes—no terminal or Cloudflare setup required.
 
-### [Download for Mac or Windows](releases/latest)
+### [Download for Mac or Windows](https://github.com/rahilp/second-brain-cloudflare/releases/latest)
 
 ---
 
-[Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/rahilp/second-brain-cloudflare) · [Read the documentation](wiki)
+[Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/rahilp/second-brain-cloudflare) · [Read the documentation](https://github.com/rahilp/second-brain-cloudflare/wiki)
 
 
 ## What it does
@@ -225,7 +225,7 @@ All three setup methods deploy the same Second Brain into your Cloudflare accoun
 
 ### 1. Desktop app—recommended
 
-[Download the latest release](releases/latest), open it, choose a password, and sign in to Cloudflare. The app provisions the Worker and its resources, then helps connect your AI clients, CLI, browser extension, Obsidian, and Notion.
+[Download the latest release](https://github.com/rahilp/second-brain-cloudflare/releases/latest), open it, choose a password, and sign in to Cloudflare. The app provisions the Worker and its resources, then helps connect your AI clients, CLI, browser extension, Obsidian, and Notion.
 
 The macOS build is signed and notarized by Apple. Windows release builds are code-signed; see the [code signing policy](#code-signing-policy).
 
@@ -323,7 +323,7 @@ See [Capture from Anywhere](https://github.com/rahilp/second-brain-cloudflare/wi
 
 ## Documentation
 
-- [Wiki home](wiki): Documentation index and quick links
+- [Wiki home](https://github.com/rahilp/second-brain-cloudflare/wiki): Documentation index and quick links
 - [Setup Guide](https://github.com/rahilp/second-brain-cloudflare/wiki/Setup-Guide): Desktop, one-click, and manual deployment
 - [Team Setup](https://github.com/rahilp/second-brain-cloudflare/wiki/Team-Setup): Team mode, member access, sharing rules, capture defaults, and offboarding
 - [Connect to AI Clients](https://github.com/rahilp/second-brain-cloudflare/wiki/Connect-to-AI-Clients): ChatGPT, Claude, Claude Code, Codex, Cursor, and other MCP clients
