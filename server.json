@@ -1,0 +1,42 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.rahilp/second-brain",
+  "title": "Second Brain",
+  "description": "One memory for Claude, ChatGPT, Cursor and other MCP tools, running on your own Cloudflare account.",
+  "repository": {
+    "url": "https://github.com/rahilp/second-brain-cloudflare",
+    "source": "github",
+    "id": "1234232707"
+  },
+  "websiteUrl": "https://www.thesecondbrain.dev",
+  "version": "4.2.1",
+  "icons": [
+    {
+      "src": "https://www.thesecondbrain.dev/logos/sb-mark-square.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://{worker_host}/mcp",
+      "variables": {
+        "worker_host": {
+          "description": "Hostname only of the Second Brain Worker in your own Cloudflare account, with no https:// and no /mcp. Example: second-brain.<your-subdomain>.workers.dev, or a custom domain at origin.",
+          "isRequired": true
+        }
+      },
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Optional static Bearer token for clients that do not use OAuth: 'Bearer <AUTH_TOKEN or member token>'. OAuth-capable clients sign in through the Worker instead.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}
