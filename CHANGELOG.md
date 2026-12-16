@@ -2,6 +2,12 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [4.2.3] - 2026-12-14
+
+**Security**
+
+- A session capture that failed to upload and was kept on the computer to retry is now sent only to the brain it was meant for. Before, it went to whichever brain was set up when the retry ran, so after switching brains it could land in the new one. Each kept capture now records its brain's address, and a retry skips any capture kept for a different brain. A capture kept by an earlier release has no recorded address, so it stays on the computer, unsent, until the 20-capture or 5 MB limit removes it.
+
 ## [4.2.2] - 2026-12-14
 
 **New**
