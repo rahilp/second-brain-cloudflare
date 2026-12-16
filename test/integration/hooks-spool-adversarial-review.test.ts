@@ -32,7 +32,7 @@ describe('spool, session identity, and transcript validation', () => {
     const victim = join(scratch, 'unrelated.json');
     writeFileSync(victim, 'keep this file');
     symlinkSync(victim, join(cache, 'capture-spool-cursor.json'));
-    core.spoolCapture('cursor', body('queued'), cache);
+    core.spoolCapture('cursor', body('queued'), cache, 'http://127.0.0.1:9');
     expect(readFileSync(victim, 'utf8')).toBe('keep this file');
     expect(statSync(join(cache, 'capture-spool-cursor.json')).isFile()).toBe(true);
   });
@@ -54,7 +54,7 @@ describe('spool, session identity, and transcript validation', () => {
 
   it('keeps a capture appended while an earlier spool flush is in flight', async () => {
     const scratch = mkdtempSync(join(tmpdir(), 'sb-spool-race-'));
-    core.spoolCapture('cursor', body('earlier'), scratch);
+    core.spoolCapture('cursor', body('earlier'), scratch, 'http://127.0.0.1:9');
     let release!: () => void;
     let started!: () => void;
     const entered = new Promise<void>((resolve) => { started = resolve; });
@@ -66,7 +66,7 @@ describe('spool, session identity, and transcript validation', () => {
     }));
     const flushing = core.flushCaptureSpool({ env: creds, namespace: 'cursor', cacheDir: scratch });
     await entered;
-    core.spoolCapture('cursor', body('new capture'), scratch);
+    core.spoolCapture('cursor', body('new capture'), scratch, 'http://127.0.0.1:9');
     release();
     await flushing;
     expect(core.readCaptureSpool('cursor', scratch).map((entry: any) => entry.body.content)).toContain('new capture');
@@ -74,8 +74,8 @@ describe('spool, session identity, and transcript validation', () => {
 
   it('commits each successful retry before trying the next entry', async () => {
     const scratch = mkdtempSync(join(tmpdir(), 'sb-spool-progress-'));
-    core.spoolCapture('cursor', body('first'), scratch);
-    core.spoolCapture('cursor', body('second'), scratch);
+    core.spoolCapture('cursor', body('first'), scratch, 'http://127.0.0.1:9');
+    core.spoolCapture('cursor', body('second'), scratch, 'http://127.0.0.1:9');
     let persistedAtSecondRequest: string[] = [];
     let calls = 0;
     vi.stubGlobal('fetch', vi.fn(async () => {
@@ -94,7 +94,7 @@ describe('spool, session identity, and transcript validation', () => {
 
   it('backs off after one server outage instead of retrying all twenty entries', async () => {
     const scratch = mkdtempSync(join(tmpdir(), 'sb-spool-storm-'));
-    for (let i = 0; i < 20; i++) core.spoolCapture('cursor', body(`queued-${i}`), scratch);
+    for (let i = 0; i < 20; i++) core.spoolCapture('cursor', body(`queued-${i}`), scratch, 'http://127.0.0.1:9');
     let calls = 0;
     vi.stubGlobal('fetch', vi.fn(async () => { calls++; return new Response('{}', { status: 500 }); }));
     await core.flushCaptureSpool({ env: creds, namespace: 'cursor', cacheDir: scratch });
@@ -105,7 +105,7 @@ describe('spool, session identity, and transcript validation', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'sb-spool-deadline-'));
     const project = join(scratch, 'app');
     mkdirSync(project);
-    core.spoolCapture('cursor', body('queued'), scratch);
+    core.spoolCapture('cursor', body('queued'), scratch, 'http://127.0.0.1:9');
     vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => {
       if (String(url).endsWith('/capture')) return new Promise((resolve) => setTimeout(() => resolve(new Response('{}', { status: 200 })), 150));
       if (String(url).includes('/brief')) return Promise.resolve(new Response('{}', { status: 200 }));
