@@ -12,7 +12,7 @@ function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const path = join(dir, e.name);
     if (e.isDirectory()) return walk(path);
-    return e.name.endsWith(".ts") ? [path] : [];
+    return e.name.endsWith(".ts") ? [path.replace(/\\/g, "/")] : [];
   });
 }
 

@@ -18,6 +18,10 @@ HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SETTINGS_FILE="${CLAUDE_SETTINGS_FILE:-$HOME/.claude/settings.json}"
 CONFIG_DIR="$HOME/.config/second-brain"
 CONFIG_FILE="$CONFIG_DIR/config.json"
+# SECOND_BRAIN_NODE: absolute path to a node binary, for a computer where node
+# is not on PATH (the desktop app's private runtime). It runs this installer's
+# own steps and is written into the registered hook command. Unset = `node`.
+NODE_BIN="${SECOND_BRAIN_NODE:-node}"
 
 MODE="install"
 case "${1:-}" in
@@ -26,13 +30,13 @@ case "${1:-}" in
   -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
 esac
 
-if ! command -v node >/dev/null 2>&1; then
+if ! command -v "$NODE_BIN" >/dev/null 2>&1; then
   echo "Error: Node.js is required to run the hook scripts." >&2
   exit 1
 fi
 
 if [[ "$MODE" == "check" ]]; then
-  exec node "$HOOKS_DIR/check.js"
+  exec "$NODE_BIN" "$HOOKS_DIR/check.js"
 fi
 
 if [[ "$MODE" == "install" ]]; then
@@ -55,7 +59,7 @@ if [[ "$MODE" == "install" ]]; then
       exit 1
     fi
     mkdir -p "$CONFIG_DIR"
-    WORKER_URL="$WORKER_URL" TOKEN="$TOKEN" CONFIG_FILE="$CONFIG_FILE" node - <<'NODEEOF'
+    WORKER_URL="$WORKER_URL" TOKEN="$TOKEN" CONFIG_FILE="$CONFIG_FILE" "$NODE_BIN" - <<'NODEEOF'
 const fs = require('fs');
 const { WORKER_URL, TOKEN, CONFIG_FILE } = process.env;
 let existing = {};
@@ -72,7 +76,7 @@ fi
 
 mkdir -p "$(dirname "$SETTINGS_FILE")"
 
-SETTINGS_FILE="$SETTINGS_FILE" HOOKS_DIR="$HOOKS_DIR" MODE="$MODE" node - <<'NODEEOF'
+SETTINGS_FILE="$SETTINGS_FILE" HOOKS_DIR="$HOOKS_DIR" MODE="$MODE" "$NODE_BIN" - <<'NODEEOF'
 const fs = require('fs');
 const { SETTINGS_FILE, HOOKS_DIR, MODE } = process.env;
 
@@ -80,7 +84,7 @@ let settings = {};
 if (fs.existsSync(SETTINGS_FILE)) {
   const raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
   if (raw.trim()) {
-    try { settings = JSON.parse(raw); } catch (e) {
+    try { settings = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch (e) {
       console.error(`Refusing to touch ${SETTINGS_FILE}: it is not valid JSON (${e.message}).`);
       console.error('Claude Code settings must be plain JSON — no comments or trailing commas. Fix the file and re-run.');
       process.exit(1);
@@ -105,14 +109,25 @@ delete settings['second-brain-hooks']; // the old idempotency marker
 
 if (MODE !== 'uninstall') {
   const q = (p) => `"${p.replace(/"/g, '\\"')}"`;
+  // The program word of the command. On Windows a plain absolute path, which is
+  // what the desktop app registers (its sb-node.exe launcher, in a folder with no
+  // spaces), is written bare: a quoted word first is a parse error in PowerShell,
+  // which some hosts run hooks in, while a bare path runs the same in Git Bash,
+  // PowerShell and cmd. Any other path stays quoted, as before.
+  const word = (p) => {
+    if (process.platform !== 'win32') return q(p);
+    const n = p.replace(/\\/g, '/');
+    return /^[A-Za-z]:\/[A-Za-z0-9_.\/~-]+$/.test(n) ? n : q(n);
+  };
+  const nodeCmd = process.env.SECOND_BRAIN_NODE ? word(process.env.SECOND_BRAIN_NODE) : 'node';
   settings.hooks.SessionStart.push({
     matcher: 'startup|clear|compact',
-    hooks: [{ type: 'command', command: `node ${q(`${HOOKS_DIR}/session-start.js`)}` }],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-start.js`)}` }],
   });
   settings.hooks.SessionEnd.push({
     // SessionEnd hooks share a 1.5 s budget unless an entry asks for more; the
     // capture waits on an embedding and often a model call before the reply.
-    hooks: [{ type: 'command', command: `node ${q(`${HOOKS_DIR}/session-end.js`)}`, timeout: 30 }],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-end.js`)}`, timeout: 30 }],
   });
 }
 for (const ev of ['SessionStart', 'SessionEnd']) if (!settings.hooks[ev].length) delete settings.hooks[ev];

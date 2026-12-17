@@ -9,7 +9,6 @@ export const it: Messages = {
     copyBoth: "Copia entrambi",
     copyLink: "Copia link",
     copyAddress: "Copia indirizzo",
-    copyCommand: "Copia comando",
     connect: "Collega",
     connecting: "Collegamento…",
     connected: "Collegato ✓",
@@ -666,19 +665,62 @@ export const it: Messages = {
     autoSetup: "Aggiunge automaticamente all'app i dettagli di connessione di questo computer.",
     notOnComputer: "Non installato su questo computer. Puoi collegarlo più tardi da Connessioni.",
     doneRestart: "Fatto. Riavvia lo strumento per usare il Second Brain.",
-    cliSub: "Facoltativo: usa Second Brain dal terminale (per chi usa strumenti a riga di comando).",
+    cliSub: "Facoltativo: permette a script e strumenti per sviluppatori su questo computer di usare il tuo Second Brain.",
     setupCli: "Configura CLI",
     settingUp: "Configurazione…",
-    cliDone: "Fatto. Il comando brain è pronto nel terminale.",
+    cliDone: "Fatto. È installata e pronta da usare.",
+    cliOtherBrain:
+      "La CLI di Second Brain su questo computer è configurata per un altro Second Brain ({host}). Vuoi passare a questo?",
+    cliOtherBrainHooks: "Anche il salvataggio automatico delle sessioni su questo computer userà questo Second Brain.",
+    cliSwitch: "Passa a questo",
+    cliKeep: "Mantieni quello attuale",
+    cliKept: "Lasciato com'era. La CLI usa ancora l'altro Second Brain.",
     installing: "Installazione…",
     installed: "Installato ✓",
-    reopenTerminal: "Il comando brain è pronto. Riapri il terminale se non lo trovi.",
-    configSaved: "Config salvata ✓",
-    configSavedInstallFailed: "I dettagli di connessione sono stati salvati, ma il comando opzionale per il terminale non è stato installato. Il tuo Second Brain funziona comunque nell'app.",
-    configSavedNoNpm: "Config salvata. Installa Node.js, poi esegui: ",
+    cliDoneHere:
+      "Fatto. È installata nella cartella dell'app Second Brain: {location}. Nient'altro su questo computer è stato modificato.",
+    cliInstalling: "Installazione in corso… può volerci un minuto.",
+    cliOffline:
+      "I dettagli di connessione sono stati salvati, ma il download non è terminato. Controlla la connessione a internet e riprova.",
+    cliNeedsMac:
+      "I dettagli di connessione sono stati salvati. Per installarla serve macOS 13.5 o successivo, quindi non è stata installata su questo Mac. Il tuo Second Brain funziona comunque nell'app.",
+    cliNeedsLinux:
+      "I dettagli di connessione sono stati salvati. Per installarla serve una versione di Linux più recente di quella di questo computer, quindi non è stata installata. Il tuo Second Brain funziona comunque nell'app.",
+    cliCantRun:
+      "I dettagli di connessione sono stati salvati. Non può funzionare su questo computer, quindi non è stata installata. Il tuo Second Brain funziona comunque nell'app.",
+    cliFailed:
+      "I dettagli di connessione sono stati salvati, ma questa volta non è stato possibile installarla. Il tuo Second Brain funziona comunque nell'app. Riprova.",
+    notAvailable: "Non disponibile",
     pasteInSettings: "Copia il link e incollalo nei connettori nelle impostazioni.",
     claudeCode: "Claude Code",
     cursor: "Cursor",
+    devin: "Devin",
+    codex: "Codex CLI",
+    opencode: "OpenCode",
+    saveSessions: "Salva automaticamente le mie sessioni",
+    saveSessionsHint:
+      "Quando colleghi un'app qui sotto, all'inizio di ogni sessione recupera dal tuo Second Brain quello che le serve e alla fine salva un breve riepilogo. In questo modo il testo delle tue conversazioni viene inviato al tuo Second Brain.",
+    saveSessionsDownload: "La prima volta, Collega scarica un componente necessario, una volta sola (circa {mb} MB).",
+    saveSessionsNeedsMac: "Il salvataggio automatico delle sessioni richiede macOS 13.5 o successivo, quindi su questo Mac è disattivato. Tutto il resto funziona.",
+    saveSessionsNeedsLinux: "Il salvataggio automatico delle sessioni richiede una versione di Linux più recente di quella di questo computer, quindi è disattivato. Tutto il resto funziona.",
+    saveSessionsCantRun: "Il salvataggio automatico delle sessioni non può funzionare su questo computer, quindi è disattivato. Tutto il resto funziona.",
+    runtimeSettingUp: "Configurazione in corso… (una volta sola, circa {mb} MB)",
+    runtimeProgress: "Configurazione in corso… {percent}% (una volta sola, circa {mb} MB)",
+    doneWithHooks: "Fatto. Riavvia lo strumento. Recupererà il tuo contesto all'inizio di ogni sessione e salverà la sessione alla fine.",
+    hooksOffline:
+      "Collegato. Il salvataggio automatico richiede un download una tantum che non è stato completato. Controlla la connessione a Internet e fai clic su Collega di nuovo.",
+    hooksNeedsNewerMac:
+      "Collegato. Il salvataggio automatico delle sessioni richiede macOS 13.5 o successivo, quindi non è stato attivato. Tutto il resto funziona.",
+    hooksNeedsNewerLinux:
+      "Collegato. Il salvataggio automatico delle sessioni richiede una versione di Linux più recente di quella di questo computer, quindi non è stato attivato. Tutto il resto funziona.",
+    hooksCantRun:
+      "Collegato. Il salvataggio automatico delle sessioni non può funzionare su questo computer, quindi non è stato attivato. Tutto il resto funziona.",
+    hooksFailed: "Collegato, ma questa volta non è stato possibile configurare il salvataggio automatico. Fai clic su Collega di nuovo per riprovare.",
+    hooksNeedsAttention:
+      "Collegato. Il salvataggio automatico non è stato attivato: uno dei file di impostazioni di questo strumento contiene qualcosa che l'app non può modificare in sicurezza, quindi è rimasto esattamente com'era. Tutto il resto funziona.",
+    hooksOtherBrain:
+      "Collegato. Il salvataggio automatico non è stato attivato: questo computer salva già le sessioni in un altro Second Brain, e quell'impostazione è rimasta com'era. Per usare invece questo Second Brain, fai clic su Configura CLI nella riga Second Brain CLI, scegli Passa a questo, poi fai di nuovo clic su Collega qui.",
+    connectAgain: "Collega di nuovo",
     cliTitle: "Second Brain CLI",
     chatgpt: "ChatGPT",
     claudeWeb: "Claude (web e desktop)",
@@ -768,6 +810,7 @@ export const it: Messages = {
     teamCardBodyMember:
       "Sei collegato come membro del team. I tuoi ricordi personali restano privati. I ricordi che scegli di condividere possono essere trovati da tutte le persone del team. Se questo token smette di funzionare, chiedi a un amministratore del team di emetterne uno nuovo.",
     openDashboard: "Apri la dashboard del mio Second Brain",
+    starOnGitHub: "Metti una stella su GitHub",
   },
   integrations: {
     extensionTitle: "Estensione browser",

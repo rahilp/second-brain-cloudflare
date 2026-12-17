@@ -227,6 +227,30 @@ describe("write races: re-embed ordering (T-0089.10)", () => {
     expect(described.some(t => t.includes("SECRET-PLAN"))).toBe(false);
   });
 
+  it("a long append whose batch throws after an earlier short attempt embedded a chunk leaves that chunk retired", async () => {
+    await seed("e5", "short body", ["a"]);
+    const raw = env.DB as any;
+    let batches = 0;
+    // After the first read, a concurrent write makes the text long and changes the tags: the
+    // short attempt (chunk already inserted) loses its compare-and-set, the retry goes long,
+    // and that long attempt's batch throws.
+    const racing = racingEnv(async () => {
+      await d1.db.prepare(`UPDATE entries SET content = ?, tags = '["a","b"]' WHERE id = 'e5'`).bind("LONG BODY ".repeat(200)).run();
+    });
+    const failing = { ...racing, DB: { ...(racing.DB as any), batch: async (stmts: unknown[]) => {
+      if (++batches === 2) throw new Error("D1 batch failed");
+      return raw.batch(stmts);
+    } } } as unknown as Env;
+    await expect(appendToEntry(failing, "e5", "", "an addition", [], "api", DEFAULTS, undefined,
+      { workspaceId: wsId, actorId: ownerId }, { actorId: ownerId, channel: "rest" }, undefined, wsId)).rejects.toThrow("D1 batch failed");
+    expect(batches).toBe(2);
+    const row = await live("e5");
+    expect(row.content).not.toContain("an addition");
+    // Neither the short attempt's chunk nor the long attempt's re-embed is left live.
+    expect([...store.values()].filter(v => String(v.metadata?.content ?? "").includes("an addition"))).toEqual([]);
+    expect(deleted.length).toBeGreaterThan(0);
+  });
+
   it("ADV-7: a forget during a long append's embed leaves no vector of the forgotten text behind", async () => {
     await seed("g1", "PRIVATE MEDICAL NOTE ".repeat(80));
     const raw = env.DB as any;
@@ -286,6 +310,252 @@ describe("write races: re-embed ordering (T-0089.10)", () => {
     const failingAI = { run: vi.fn(async () => { throw new Error("AI down"); }) } as unknown as Ai;
     const r = await updateEntryContent({ ...racing, AI: failingAI } as unknown as Env, "e1", "final edit", DEFAULTS, undefined, undefined, { workspaceId: wsId, actorId: ownerId }, change, wsId);
     expect(r.status).toBe("reembed_failed");
+  });
+});
+
+describe("write races: hashtag extraction across compare-and-set retries", () => {
+  const person = (n: number) => Array.from({ length: n }, (_, i) => `t${i}`);
+  const writeCtx = () => ({ workspaceId: wsId, actorId: ownerId });
+  /** Runs mutations[k] right after the update's (k+1)th read of its own row. */
+  const racingSequence = (mutations: (() => Promise<void>)[]) => {
+    let n = 0;
+    return racingEnv(async () => { await mutations[n++]?.(); }, "every");
+  };
+  const setTags = (id: string, tags: string[]) => d1.db.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(JSON.stringify(tags), id).run();
+  /** Every vector the row lists is live in the index and was made from the row's own content. */
+  const expectVectorsMatchContent = async (id: string) => {
+    const row = await live(id);
+    const ids: string[] = JSON.parse(row.vector_ids);
+    expect(ids.length).toBeGreaterThan(0);
+    for (const vid of ids) {
+      const v = store.get(vid);
+      expect(v, `vector ${vid} listed by the row is live`).toBeDefined();
+      expect(row.content).toContain(v.metadata.content);
+    }
+    // No upload of this entry survives beyond the ones the row lists.
+    expect([...store.keys()].filter(k => k.startsWith(`${id}`)).sort()).toEqual([...ids].sort());
+  };
+
+  it("an upload discarded by a newly-held retry is never reused: a later unheld attempt embeds again (review blocker 1)", async () => {
+    await seed("e1", "old text", person(63));
+    // The burst signal alone (weight 1.0) reaches the default threshold. Each mutation runs after an
+    // attempt's read and before its burst count, so it sets that attempt's burst: on for attempt 2
+    // only, which alone is held and discards attempt 1's upload. Attempts 1 and 2 lose to a tag change.
+    let burst = 0;
+    const racing = racingSequence([
+      async () => { await setTags("e1", [...person(63), "t63"]); },
+      async () => { await setTags("e1", person(63)); burst = DEFAULTS.QUARANTINE_WRITE_BURST; },
+      async () => { burst = 0; },
+    ]);
+    const raw = racing.DB as any;
+    const DB = { ...raw, prepare(sql: string) {
+      if (!sql.includes("FROM entry_events INDEXED BY idx_entry_events_created")) return raw.prepare(sql);
+      return { bind: () => ({ first: async () => ({ n: burst }) }) };
+    } };
+    const mcp = { actorId: "u1", channel: "mcp" as const };
+    const r = await updateEntryContent({ ...racing, DB } as unknown as Env, "e1", "fresh text #new", DEFAULTS, undefined, undefined, writeCtx(), mcp, wsId);
+    expect(r.status).toBe("updated");
+    expect((r as any).held).toBeUndefined();
+    const row = await live("e1");
+    expect(row.content).toBe("fresh text");
+    expect(JSON.parse(row.tags)).not.toContain("quarantine:burst");
+    await expectVectorsMatchContent("e1");
+    expect(await versions("e1")).toHaveLength(1);
+  });
+
+  it("a row held and released between attempts ends with vectors of the committed text", async () => {
+    await seed("e1", "old text", person(63));
+    const r = await updateEntryContent(racingSequence([
+      // After attempt 1's read: another writer holds the row, so attempt 1 (which embedded) loses.
+      async () => { await setTags("e1", [...person(63), "quarantine:instruction"]); },
+      // After attempt 2's read (it sees the row held, discards attempt 1's upload): released again.
+      async () => { await setTags("e1", person(63)); },
+    ]), "e1", "fresh text #new", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+    expect(r.status).toBe("updated");
+    const row = await live("e1");
+    expect(row.content).toBe("fresh text");
+    expect(JSON.parse(row.tags)).toContain("new");
+    await expectVectorsMatchContent("e1");
+    expect(await versions("e1")).toHaveLength(1);
+  });
+
+  it("the reviewed probe: 63 tags, a long body and #new, racing a 64th tag on and off, ends with live vectors", async () => {
+    await seed("e1", "old text", person(63));
+    const r = await updateEntryContent(racingSequence([
+      async () => { await setTags("e1", [...person(63), "t63"]); },
+      async () => { await setTags("e1", person(63)); },
+    ]), "e1", "abc ".repeat(8192) + " #new", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+    expect(r.status).toBe("updated");
+    const row = await live("e1");
+    // Each attempt extracts against the tags it read; the committing attempt read 63, so #new is lifted.
+    expect(row.content).not.toContain("#new");
+    expect(JSON.parse(row.tags)).toContain("new");
+    await expectVectorsMatchContent("e1");
+    expect(await versions("e1")).toHaveLength(1);
+  });
+
+  it("a retry that finds the row held by a concurrent writer deletes the earlier attempt's upload (review blocker 2)", async () => {
+    await seed("e1", "old text", person(63));
+    const r = await updateEntryContent(racingSequence([
+      async () => { await setTags("e1", [...person(64), "quarantine:instruction"]); },
+    ]), "e1", "Hello #new", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+    expect(r.status).toBe("updated");
+    const row = await live("e1");
+    const tags: string[] = JSON.parse(row.tags);
+    expect(tags).toContain("quarantine:instruction");
+    // The 64 tags now there leave no room for #new, so it is extracted again and stays in the text.
+    expect(row.content).toBe("Hello #new");
+    expect(tags).not.toContain("new");
+    // Attempt 1's upload of "Hello" was deleted, and the held row lists no vector of it.
+    expect(row.vector_ids).toBe("[]");
+    expect([...store.keys()].filter(k => k.startsWith("e1"))).toEqual([]);
+    expect(deleted.length).toBeGreaterThan(0);
+    expect(await versions("e1")).toHaveLength(1);
+  });
+
+  it("a concurrent writer that fills the tag limit before a retry loses nothing: the hashtag that no longer fits stays in the text", async () => {
+    await seed("e1", "old text", person(63));
+    const r = await updateEntryContent(racingSequence([
+      async () => { await setTags("e1", [...person(63), "x"]); },
+    ]), "e1", "Note #a #b", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+    expect(r.status).toBe("updated");
+    const row = await live("e1");
+    // Attempt 1 lifted #a (63 + #a = 64) and kept #b. Its retry found x had taken the last slot, so it
+    // extracted again from the original input: neither hashtag fits, and both stay in the text.
+    expect(row.content).toBe("Note #a #b");
+    const tags: string[] = JSON.parse(row.tags);
+    expect(tags).toContain("x");
+    expect(tags).not.toContain("a");
+    expect(tags.filter(t => /^t\d+$|^x$/.test(t))).toHaveLength(64);
+    // Attempt 1's upload (of "Note #b") is gone; the row lists a fresh embedding of "Note #a #b".
+    await expectVectorsMatchContent("e1");
+    expect([...store.values()].map(v => v.metadata.content)).not.toContain("Note #b");
+    expect(await versions("e1")).toHaveLength(1);
+  });
+
+  it("a retry whose re-extraction changes the text embeds it again even when the row's own content is unchanged", async () => {
+    await seed("e1", "old text", person(63));
+    // Only tags move between attempts, so the row's content is the same on both reads: the upload
+    // must still be redone, because the text this write stores changed.
+    const r = await updateEntryContent(racingSequence([
+      async () => { await setTags("e1", [...person(63), "x"]); },
+    ]), "e1", "Note #a", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+    expect(r.status).toBe("updated");
+    expect((await live("e1")).content).toBe("Note #a");
+    await expectVectorsMatchContent("e1");
+    expect(await versions("e1")).toHaveLength(1);
+  });
+});
+
+describe("write races: a hold lands only with its own write (review should-fix 2 and 3)", () => {
+  const person = (n: number) => Array.from({ length: n }, (_, i) => `t${i}`);
+  const writeCtx = () => ({ workspaceId: wsId, actorId: ownerId });
+  const mcp = { actorId: "u1", channel: "mcp" as const };
+  /** Runs mutations[k] right after the racing writer's (k+1)th read of its own row. */
+  const racingSequence = (mutations: (() => Promise<void>)[]) => {
+    let n = 0;
+    return racingEnv(async () => { await mutations[n++]?.(); }, "every");
+  };
+  /** `racing` with the MCP burst count forced to `burst()`: the burst signal alone reaches the hold threshold. */
+  const withBurst = (racing: Env, burst: () => number) => {
+    const raw = racing.DB as any;
+    const DB = { ...raw, prepare(sql: string) {
+      if (!sql.includes("FROM entry_events INDEXED BY idx_entry_events_created")) return raw.prepare(sql);
+      return { bind: () => ({ first: async () => ({ n: burst() }) }) };
+    } };
+    return { ...racing, DB } as unknown as Env;
+  };
+  const vectorsOf = (id: string) => [...store.keys()].filter(k => k.startsWith(id));
+  /** Held, listing no vectors, and no upload of the entry left live in the index. */
+  const expectHeldWithNoLiveUpload = async (id: string) => {
+    const row = await live(id);
+    expect(JSON.parse(row.tags).some((t: string) => t.startsWith("quarantine:"))).toBe(true);
+    expect(row.vector_ids).toBe("[]");
+    expect(vectorsOf(id)).toEqual([]);
+  };
+  const reasons = async (id: string) => (await versions(id)).map((v: any) => v.reason);
+
+  it("2 writers: an update whose CAS loses to identical content and tags does not hold the winner's row", async () => {
+    await seed("e1", "old text", person(63));
+    const racing = withBurst(racingSequence([
+      // Writer C saves exactly what A is about to write, with its own upload, after A's first read.
+      async () => {
+        const c = await updateEntryContent(env, "e1", "Note", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+        expect(c.status).toBe("updated");
+      },
+    ]), () => DEFAULTS.QUARANTINE_WRITE_BURST);
+    const r = await updateEntryContent(racing, "e1", "Note", DEFAULTS, undefined, undefined, writeCtx(), mcp, wsId);
+    expect(r.status).toBe("updated");
+    expect((await live("e1")).content).toBe("Note");
+    await expectHeldWithNoLiveUpload("e1");
+    // A's own retry committed and held the row, and says so.
+    expect((r as any).held).toBeDefined();
+    // C's edit, then A's hold. A's own edit equals what C left, so (as any no-op edit) it adds no version.
+    expect(await reasons("e1")).toEqual(["update", "status"]);
+  });
+
+  it("3 writers: A edits #a on 63 tags, B adds the 64th, A's retry holds while C saves \"Note\"", async () => {
+    await seed("e1", "old text", person(63));
+    let burst = 0;
+    const racing = withBurst(racingSequence([
+      async () => { await d1.db.prepare(`UPDATE entries SET tags = ? WHERE id = 'e1'`).bind(JSON.stringify([...person(63), "x"])).run(); },
+      async () => {
+        burst = DEFAULTS.QUARANTINE_WRITE_BURST;
+        const c = await updateEntryContent(env, "e1", "Note", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+        expect(c.status).toBe("updated");
+      },
+    ]), () => burst);
+    const r = await updateEntryContent(racing, "e1", "Note #a", DEFAULTS, undefined, undefined, writeCtx(), mcp, wsId);
+    expect(r.status).toBe("updated");
+    await expectHeldWithNoLiveUpload("e1");
+    expect((r as any).held).toBeDefined();
+    const row = await live("e1");
+    // Nothing A wrote is lost: #a no longer fits as a tag, so it stays in the text.
+    expect(row.content).toBe("Note #a");
+    const tags: string[] = JSON.parse(row.tags);
+    expect(tags).toContain("x");
+    expect(tags.filter(t => /^t\d+$|^x$/.test(t))).toHaveLength(64);
+    // C's edit, A's edit, A's hold.
+    expect(await reasons("e1")).toEqual(["update", "update", "status"]);
+  });
+
+  it("a held short append that loses to an identical-tags append does not hold the winner's row or orphan its chunk", async () => {
+    await d1.db.prepare(
+      `INSERT INTO entries (id, content, tags, source, created_at, updated_at, vector_ids, workspace_id, actor_id) VALUES ('e1', 'base', ?, 'claude', 1000, NULL, '[]', ?, ?)`,
+    ).bind(JSON.stringify(["work", "stale:as-of"]), wsId, ownerId).run();
+    const racing = withBurst(racingSequence([
+      // Writer B appends after A's read: its tags become exactly A's (stale:as-of cleared), plus its own chunk.
+      async () => { await appendToEntry(env, "e1", "", "from B", [], "api", DEFAULTS, undefined, writeCtx(), change, undefined, wsId); },
+    ]), () => DEFAULTS.QUARANTINE_WRITE_BURST);
+    const r = await appendToEntry(racing, "e1", "", "from A", [], "api", DEFAULTS, undefined, writeCtx(), mcp, undefined, wsId);
+    await expectHeldWithNoLiveUpload("e1");
+    expect(r.held).toBeDefined();
+    const row = await live("e1");
+    expect(row.content).toContain("from B");
+    expect(row.content).toContain("from A");
+    expect(await reasons("e1")).toEqual(["append", "append", "status"]);
+  });
+
+  it("a held short append whose vectors an update replaced (tags unchanged) deletes the update's upload, not just the ids it read", async () => {
+    await d1.db.prepare(
+      `INSERT INTO entries (id, content, tags, source, created_at, updated_at, vector_ids, workspace_id, actor_id) VALUES ('e1', 'base', '["work"]', 'claude', 1000, NULL, '["e1-seed"]', ?, ?)`,
+    ).bind(wsId, ownerId).run();
+    store.set("e1-seed", { id: "e1-seed", values: [0.1], metadata: { content: "base", parentId: "e1" } });
+    const racing = withBurst(racingSequence([
+      // After A's read: an update re-embeds the row under new ids and leaves the tags as they were.
+      async () => {
+        const u = await updateEntryContent(env, "e1", "replaced text", DEFAULTS, undefined, undefined, writeCtx(), change, wsId);
+        expect(u.status).toBe("updated");
+        expect((await live("e1")).tags).toBe('["work"]');
+      },
+    ]), () => DEFAULTS.QUARANTINE_WRITE_BURST);
+    const r = await appendToEntry(racing, "e1", "", "an addition", [], "api", DEFAULTS, undefined, writeCtx(), mcp, undefined, wsId);
+    expect(r.held).toBeDefined();
+    const row = await live("e1");
+    expect(row.content).toContain("replaced text");
+    expect(row.content).toContain("an addition");
+    await expectHeldWithNoLiveUpload("e1");
+    expect(await reasons("e1")).toEqual(["update", "append", "status"]);
   });
 });
 

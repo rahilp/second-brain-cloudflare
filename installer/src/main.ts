@@ -1690,6 +1690,10 @@ function detailsScreen() {
   setRail("details");
   const done = h("button", { class: "btn-primary" }, [t("details.openDashboard")]);
   done.addEventListener("click", () => void invoke("open_dashboard"));
+  const star = h("button", { class: "text-link", type: "button" }, [t("details.starOnGitHub")]);
+  star.addEventListener("click", () =>
+    void invoke("open_external", { url: "https://github.com/rahilp/second-brain-cloudflare" }),
+  );
   const cards = h("div", {}, detailCards(details!));
   const team = teamMode ? teamCard(connectionRole) : null;
   show(
@@ -1703,6 +1707,7 @@ function detailsScreen() {
     h("div", { class: "actions-spread" }, [copyBothButton(details!), emailButton(details!)]),
     h("div", { class: "spacer" }),
     done,
+    star,
   );
   // Rows 7 / 7b / 7c (plan §4.4). 7c (member) is talking, deliberately NOT
   // celebrating - the clearest opposite-behaviour case: an owner built

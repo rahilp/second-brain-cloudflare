@@ -76,9 +76,21 @@ const EVENT_TYPES = [
  * opencode binary itself. Spawning that with a script path re-enters the CLI
  * and fails, so resolve the person's Node from PATH. Windows uses `;` as the
  * PATH separator and names the executable `node.exe`.
+ *
+ * `preferred` is the "node" setting (or SECOND_BRAIN_NODE): an absolute path
+ * for a computer where node is not on PATH, such as the desktop app's private
+ * runtime. It wins while it is executable; a stale one falls back to PATH.
  */
 let cachedNode;
-function nodeBin() {
+export function nodeBin(preferred) {
+  if (preferred) {
+    try {
+      accessSync(preferred, fsConstants.X_OK);
+      return preferred;
+    } catch {
+      /* fall back to PATH */
+    }
+  }
   if (cachedNode) return cachedNode;
   const names = process.platform === "win32" ? ["node.exe", "node"] : ["node"];
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
@@ -99,7 +111,7 @@ function nodeBin() {
 }
 
 /** One short-lived Node child per bridge call. Resolves, never rejects. */
-function runNode(script, payload, { timeoutMs, cwd, env }) {
+function runNode(script, payload, { timeoutMs, cwd, env, node }) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -119,7 +131,7 @@ function runNode(script, payload, { timeoutMs, cwd, env }) {
     if (childEnv.NODE_USE_ENV_PROXY === undefined)
       childEnv.NODE_USE_ENV_PROXY = "1";
     try {
-      child = spawn(nodeBin(), [script], {
+      child = spawn(nodeBin(node), [script], {
         cwd: cwd || process.cwd(),
         env: childEnv,
         stdio: ["pipe", "pipe", "pipe"],
@@ -190,6 +202,7 @@ const DEFAULTS = {
   recallSubagents: false,
   workspace: undefined,
   debug: false,
+  node: undefined,
 };
 
 /**
@@ -311,6 +324,10 @@ function boolValue(value, fallback) {
   return fallback;
 }
 
+function stringValue(value) {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
 function intValue(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n) || !Number.isInteger(n) || n < min || n > max)
@@ -378,6 +395,7 @@ export function readConfig(
       env.SECOND_BRAIN_OPENCODE_DEBUG,
       boolValue(merged.debug, false),
     ),
+    node: stringValue(env.SECOND_BRAIN_NODE) ?? stringValue(merged.node),
   };
 }
 
@@ -642,6 +660,7 @@ class Runtime {
       timeoutMs: this.config.recallTimeoutMs + CHILD_GRACE_MS,
       cwd: payload.cwd,
       env: this.workspaceEnv(),
+      node: this.config.node,
     });
     return {
       ok: result.code === 0,
@@ -657,6 +676,7 @@ class Runtime {
       timeoutMs: this.config.captureTimeoutMs + CHILD_GRACE_MS,
       cwd: payload.cwd,
       env: this.workspaceEnv(),
+      node: this.config.node,
     });
     this.log(
       `capture child done code=${result.code} timedOut=${result.timedOut} stderr=${firstLine(result.stderr)}`,

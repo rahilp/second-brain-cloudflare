@@ -10,5 +10,16 @@ fn main() {
         );
     }
     println!("cargo:rerun-if-changed=worker-dist");
+    // Embedded by src/hook_install.rs; include_dir! does not track them itself.
+    for folder in [
+        "claude-code-hooks",
+        "cursor-hooks",
+        "codex-cli-hooks",
+        "opencode-plugin",
+        "devin-hooks",
+        "agent-hooks-core",
+    ] {
+        println!("cargo:rerun-if-changed=../../integrations/{folder}");
+    }
     tauri_build::build()
 }

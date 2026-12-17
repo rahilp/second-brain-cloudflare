@@ -2,6 +2,7 @@
 // window (details.ts). The webview only ever handles URLs and booleans -
 // tokens stay in the Rust core.
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
 import { teamCardKeys, type ConnectionRole } from "./connection-role";
 
@@ -15,12 +16,153 @@ export interface ConnectionDetails {
 export interface ToolStatus {
   claudeCode: boolean;
   cursor: boolean;
+  devin: boolean;
+  codex: boolean;
+  opencode: boolean;
+  /** A new enough `node` resolves on this computer; the session hooks need it. */
+  nodeAvailable: boolean;
+  /** MB the first Connect with saving on will download, or null when none. */
+  nodeDownloadMb: number | null;
+  /** Why automatic saving cannot be set up here at all (nothing would be
+   *  downloaded): an old macOS or Linux, or a runtime that did not work. */
+  nodeBlocked: NodeBlocked | null;
+}
+
+export type NodeBlocked = "macTooOld" | "linuxTooOld" | "other";
+
+/** What `connect_tool` did with the session hooks once MCP was connected. */
+export type HooksOutcome =
+  | "notRequested"
+  | "installed"
+  /** The one-time download did not get through; clicking Connect again retries it. */
+  | "runtimeOffline"
+  /** This computer cannot run it, so nothing was downloaded and retrying changes nothing. */
+  | "runtimeNeedsNewerMac"
+  | "runtimeNeedsNewerLinux"
+  | "runtimeCantRun"
+  /** Worth another click. */
+  | "failed"
+  /** A settings file the app will not touch; retrying changes nothing. */
+  | "needsAttention"
+  | "otherBrain";
+
+/** `hooks-runtime-progress`: the one-time download behind automatic saving. */
+interface RuntimeProgress {
+  tool: string;
+  received: number;
+  total: number;
+}
+
+/** The row's line while that download runs. */
+export function settingUpMessage(received: number, total: number): string {
+  const mb = String(Math.max(1, Math.ceil(total / 1_000_000)));
+  if (total <= 0 || received <= 0) return t("tools.runtimeSettingUp", { mb });
+  const percent = String(Math.min(100, Math.floor((received * 100) / total)));
+  return t("tools.runtimeProgress", { percent, mb });
+}
+
+/** Sentence shown under a tool row after a successful Connect. */
+export function connectedMessage(hooks: HooksOutcome): string {
+  switch (hooks) {
+    case "installed":
+      return t("tools.doneWithHooks");
+    case "runtimeOffline":
+      return t("tools.hooksOffline");
+    case "runtimeNeedsNewerMac":
+      return t("tools.hooksNeedsNewerMac");
+    case "runtimeNeedsNewerLinux":
+      return t("tools.hooksNeedsNewerLinux");
+    case "runtimeCantRun":
+      return t("tools.hooksCantRun");
+    case "failed":
+      return t("tools.hooksFailed");
+    case "needsAttention":
+      return t("tools.hooksNeedsAttention");
+    case "otherBrain":
+      return t("tools.hooksOtherBrain");
+    default:
+      return t("tools.doneRestart");
+  }
+}
+
+/** Hooks outcomes where this computer cannot do automatic saving at all. */
+export function blockedBy(hooks: HooksOutcome): NodeBlocked | null {
+  switch (hooks) {
+    case "runtimeNeedsNewerMac":
+      return "macTooOld";
+    case "runtimeNeedsNewerLinux":
+      return "linuxTooOld";
+    case "runtimeCantRun":
+      return "other";
+    default:
+      return null;
+  }
+}
+
+/** The line under the checkbox once automatic saving cannot be set up here. */
+export function blockedNote(why: NodeBlocked): string {
+  switch (why) {
+    case "macTooOld":
+      return t("tools.saveSessionsNeedsMac");
+    case "linuxTooOld":
+      return t("tools.saveSessionsNeedsLinux");
+    default:
+      return t("tools.saveSessionsCantRun");
+  }
 }
 
 export interface CliStatus {
+  /** The `brain` command is already set up: found in the person's shell, or
+   *  installed by this app earlier. */
   installed: boolean;
-  npmAvailable: boolean;
+  /** Where the app's own copy is, when that is the only one. */
+  appLocation: string | null;
 }
+
+/** `install_cli`: how installing the `brain` command ended. */
+export type CliInstall =
+  | {
+      status: "installed";
+      location: string;
+      /** The person's own shell finds it without being told where it is. */
+      reachable: boolean;
+    }
+  /** The download did not get through; trying again can work. */
+  | { status: "offline" }
+  /** This computer cannot run it, so nothing was downloaded; retrying changes nothing. */
+  | { status: "needsNewerMac" }
+  | { status: "needsNewerLinux" }
+  | { status: "cantRun" }
+  /** Worth another click. */
+  | { status: "failed" };
+
+/** The sentence under the CLI row once its install has ended. */
+export function cliInstallMessage(result: CliInstall): string {
+  switch (result.status) {
+    case "installed":
+      return result.reachable
+        ? t("tools.cliDone")
+        : t("tools.cliDoneHere", { location: result.location });
+    case "offline":
+      return t("tools.cliOffline");
+    case "needsNewerMac":
+      return t("tools.cliNeedsMac");
+    case "needsNewerLinux":
+      return t("tools.cliNeedsLinux");
+    case "cantRun":
+      return t("tools.cliCantRun");
+    default:
+      return t("tools.cliFailed");
+  }
+}
+
+/** Whether another click on the CLI row can end differently. */
+export function cliCanRetry(result: CliInstall): boolean {
+  return result.status === "offline" || result.status === "failed";
+}
+
+/** `connect_cli`: written, or paused because the file names another brain. */
+type CliConnect = { status: "written"; path: string } | { status: "otherBrain"; host: string };
 
 export function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -37,10 +179,6 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 
 import { ICON_PATHS, type IconName } from "./icons";
 
-/** Installs the `brain` CLI. Must match CLI_PACKAGE in src-tauri/src/cli_config.rs
- *  (pinned by test/unit/cli-package-name.test.ts). `second-brain-cli` on npm is an
- *  unrelated package from another author. */
-const CLI_INSTALL_COMMAND = "npm i -g second-brain-cf-cli";
 // Re-exported: `shared.ts` stays the import site for everything icon-related.
 export type { IconName };
 
@@ -178,6 +316,40 @@ export function emailButton(details: ConnectionDetails): HTMLButtonElement {
 export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLElement {
   const container = h("div", { class: "card" });
 
+  // Checked by default; the hint beneath says plainly that conversation text
+  // goes to the person's own brain, and unticking it before Connect opts out.
+  const saveSessions = h("input", { type: "checkbox", id: "save-sessions", checked: "" });
+  const optIn = h("div", { class: "opt-in" }, [
+    h("label", { class: "opt-in-label", for: "save-sessions" }, [
+      saveSessions,
+      h("span", {}, [t("tools.saveSessions")]),
+    ]),
+    h("div", { class: "row-sub" }, [t("tools.saveSessionsHint")]),
+  ]);
+  // Removed once a Connect has set automatic saving up (the download is done),
+  // and hidden while the box is unticked (nothing will be downloaded).
+  const downloadNote = tools.nodeDownloadMb
+    ? h("div", { class: "row-sub" }, [t("tools.saveSessionsDownload", { mb: String(tools.nodeDownloadMb) })])
+    : null;
+  if (downloadNote) {
+    optIn.append(downloadNote);
+    saveSessions.addEventListener("change", () => {
+      downloadNote.hidden = !saveSessions.checked;
+    });
+  }
+  // When this computer cannot do automatic saving at all (an old macOS, a
+  // runtime that does not work here) the box is off and says why, instead of
+  // promising a download that would fail. Applied up front when known, and
+  // after a Connect finds out.
+  const blockSaving = (why: NodeBlocked) => {
+    saveSessions.checked = false;
+    saveSessions.disabled = true;
+    downloadNote?.remove();
+    optIn.querySelector(".opt-in-blocked")?.remove();
+    optIn.append(h("div", { class: "row-sub row-note opt-in-blocked" }, [blockedNote(why)]));
+  };
+  if (tools.nodeBlocked) blockSaving(tools.nodeBlocked);
+
   const localTool = (title: string, id: string, installed: boolean) => {
     const sub = h("div", { class: "row-sub" }, [
       installed ? t("tools.autoSetup") : t("tools.notOnComputer"),
@@ -189,17 +361,57 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
         { class: "btn-secondary", "aria-label": `${t("common.connect")} ${title}` },
         [t("common.connect")],
       );
+      // When the app could not update the tool's settings, the link can still
+      // be pasted by hand: this button appears beside Connect then.
+      let copyFallback: HTMLButtonElement | null = null;
       btn.addEventListener("click", async () => {
         btn.disabled = true;
         btn.textContent = t("common.connecting");
+        sub.classList.remove("row-note");
+        copyFallback?.remove();
+        copyFallback = null;
+        // Only the first Connect with saving on, on a computer without Node.js,
+        // downloads anything; this row shows it while it runs. There is one
+        // download at a time, so a Connect that waits for another tool's shows
+        // that one's progress too, whichever row started it.
+        const wantsHooks = saveSessions.checked;
+        let unlisten: (() => void) | undefined;
         try {
-          await invoke("connect_tool", { tool: id });
-          btn.textContent = t("common.connected");
-          sub.textContent = t("tools.doneRestart");
+          unlisten = await listen<RuntimeProgress>("hooks-runtime-progress", (e) => {
+            if (!wantsHooks) return;
+            sub.textContent = settingUpMessage(e.payload.received, e.payload.total);
+          });
+          const result = await invoke<{ hooks: HooksOutcome }>("connect_tool", {
+            tool: id,
+            installHooks: wantsHooks,
+          });
+          sub.textContent = connectedMessage(result.hooks);
+          // MCP is connected either way. The button stays live so the person
+          // can tick "Save my sessions automatically" afterwards, or retry the
+          // automatic saving part (a failed download included), and click again.
+          const warn = result.hooks !== "notRequested" && result.hooks !== "installed";
+          sub.classList.toggle("row-note", warn);
+          btn.textContent = t("tools.connectAgain");
+          btn.setAttribute("aria-label", `${t("tools.connectAgain")} ${title}`);
+          btn.disabled = false;
+          if (result.hooks === "installed") downloadNote?.remove();
+          const blocked = blockedBy(result.hooks);
+          if (blocked) blockSaving(blocked);
         } catch (e) {
           btn.textContent = t("common.connect");
           btn.disabled = false;
           sub.textContent = String(e);
+          sub.classList.add("row-note");
+          copyFallback = h(
+            "button",
+            { class: "btn-ghost", "aria-label": `${t("common.copyLink")} ${title}` },
+            [t("common.copyLink")],
+          );
+          const fallback = copyFallback;
+          fallback.addEventListener("click", () => void copyText(details.mcpUrl, fallback));
+          actions.append(fallback);
+        } finally {
+          unlisten?.();
         }
       });
       actions.append(btn);
@@ -234,20 +446,77 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
       [t("tools.setupCli")],
     );
     actions.append(setupBtn);
+    const row = h("div", { class: "row" }, [
+      h("div", {}, [h("div", { class: "row-title" }, [cliTitle]), sub]),
+      actions,
+    ]);
 
     void (async () => {
       let status: CliStatus;
       try {
         status = await invoke<CliStatus>("detect_cli");
       } catch {
-        status = { installed: false, npmAvailable: false };
+        status = { installed: false, appLocation: null };
       }
 
-      setupBtn.addEventListener("click", async () => {
+      // After the config file is written: set the command up if it is not yet.
+      const finishSetup = async () => {
+        if (status.installed) {
+          setupBtn.textContent = t("common.connected");
+          sub.textContent = status.appLocation
+            ? t("tools.cliDoneHere", { location: status.appLocation })
+            : t("tools.cliDone");
+          return;
+        }
+
+        setupBtn.textContent = t("tools.installing");
+        sub.textContent = t("tools.cliInstalling");
+        // The one-time download, when this computer needs one, is the same
+        // one the session hooks use; "cli" marks it as this row's.
+        let unlisten: (() => void) | undefined;
+        try {
+          unlisten = await listen<RuntimeProgress>("hooks-runtime-progress", (e) => {
+            if (e.payload.tool === "cli") {
+              sub.textContent = settingUpMessage(e.payload.received, e.payload.total);
+            }
+          });
+        } catch {
+          // Without progress the row still says it is installing.
+        }
+        let result: CliInstall = { status: "failed" };
+        try {
+          result = await invoke<CliInstall>("install_cli");
+        } catch {
+          // Stays "failed": worth another click.
+        } finally {
+          unlisten?.();
+        }
+
+        sub.textContent = cliInstallMessage(result);
+        if (result.status === "installed") {
+          setupBtn.textContent = t("tools.installed");
+          return;
+        }
+        // The connection details are saved either way. When trying again can
+        // work the button says so; when it cannot, it says that instead.
+        sub.classList.add("row-note");
+        if (cliCanRetry(result)) {
+          setupBtn.textContent = t("common.tryAgain");
+          setupBtn.disabled = false;
+        } else {
+          setupBtn.textContent = t("tools.notAvailable");
+        }
+      };
+
+      const runSetup = async (force: boolean) => {
         setupBtn.disabled = true;
         setupBtn.textContent = t("tools.settingUp");
+        actions.replaceChildren(setupBtn);
+        row.classList.remove("row--ask");
+        sub.classList.remove("row-note");
+        let result: CliConnect;
         try {
-          await invoke("connect_cli");
+          result = await invoke<CliConnect>("connect_cli", { force });
         } catch (e) {
           setupBtn.disabled = false;
           setupBtn.textContent = t("tools.setupCli");
@@ -255,43 +524,39 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
           return;
         }
 
-        if (status.installed) {
-          setupBtn.textContent = t("common.connected");
-          sub.textContent = t("tools.cliDone");
+        if (result.status === "otherBrain") {
+          // The shared settings file names another Second Brain: nothing was
+          // written. Ask, in plain words, before moving it.
+          const switchBtn = h("button", { class: "btn-secondary" }, [t("tools.cliSwitch")]);
+          const keepBtn = h("button", { class: "btn-ghost" }, [t("tools.cliKeep")]);
+          switchBtn.addEventListener("click", () => {
+            switchBtn.disabled = true;
+            keepBtn.disabled = true;
+            void runSetup(true);
+          });
+          keepBtn.addEventListener("click", () => {
+            row.classList.remove("row--ask");
+            setupBtn.disabled = false;
+            setupBtn.textContent = t("tools.setupCli");
+            actions.replaceChildren(setupBtn);
+            sub.textContent = t("tools.cliKept");
+          });
+          sub.replaceChildren(
+            t("tools.cliOtherBrain", { host: result.host }),
+            h("div", { class: "row-sub-note" }, [t("tools.cliOtherBrainHooks")]),
+          );
+          actions.replaceChildren(switchBtn, keepBtn);
+          row.classList.add("row--ask");
           return;
         }
 
-        if (status.npmAvailable) {
-          setupBtn.textContent = t("tools.installing");
-          try {
-            await invoke("install_cli");
-            setupBtn.textContent = t("tools.installed");
-            sub.textContent = t("tools.reopenTerminal");
-          } catch {
-            setupBtn.textContent = t("tools.configSaved");
-            sub.replaceChildren(
-              t("tools.configSavedInstallFailed"),
-              h("code", {}, [CLI_INSTALL_COMMAND]),
-            );
-          }
-          return;
-        }
+        await finishSetup();
+      };
 
-        setupBtn.textContent = t("tools.configSaved");
-        sub.replaceChildren(
-          t("tools.configSavedNoNpm"),
-          h("code", {}, [CLI_INSTALL_COMMAND]),
-        );
-        const copy = h("button", { class: "btn-ghost" }, [t("common.copyCommand")]);
-        copy.addEventListener("click", () => void copyText(CLI_INSTALL_COMMAND, copy));
-        actions.replaceChildren(copy);
-      });
+      setupBtn.addEventListener("click", () => void runSetup(false));
     })();
 
-    return h("div", { class: "row" }, [
-      h("div", {}, [h("div", { class: "row-title" }, [cliTitle]), sub]),
-      actions,
-    ]);
+    return row;
   };
 
   const webTool = (title: string, settingsUrl: string) => {
@@ -317,8 +582,12 @@ export function toolRows(details: ConnectionDetails, tools: ToolStatus): HTMLEle
   };
 
   container.append(
+    optIn,
     localTool(t("tools.claudeCode"), "claude-code", tools.claudeCode),
     localTool(t("tools.cursor"), "cursor", tools.cursor),
+    localTool(t("tools.devin"), "devin", tools.devin),
+    localTool(t("tools.codex"), "codex", tools.codex),
+    localTool(t("tools.opencode"), "opencode", tools.opencode),
     cliRow(),
     webTool(t("tools.chatgpt"), "https://chatgpt.com/#settings/Connectors"),
     webTool(t("tools.claudeWeb"), "https://claude.ai/settings/connectors"),

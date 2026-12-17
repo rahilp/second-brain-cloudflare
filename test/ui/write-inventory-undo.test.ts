@@ -26,7 +26,7 @@ function listJs(dir: string): string[] {
   return out;
 }
 
-const FILES = listJs(PUBLIC_JS).map((f) => relative(ROOT, f)).sort();
+const FILES = listJs(PUBLIC_JS).map((f) => relative(ROOT, f).replace(/\\/g, "/")).sort();
 
 function stripComments(src: string): string {
   return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");

@@ -196,3 +196,81 @@ jobs:
       # release tags before this.
       - name: Test desktop app
         run: cargo test --manifest-path installer/src-tauri/Cargo.toml
+
+  # The hook installers and the desktop app's Windows path had never run on a
+  # Windows machine. The desktop job above compiles and tests the Rust side; this
+  # one covers what the app hands the user's computer. PowerShell scripts are
+  # parsed by BOTH shells that may run them: Windows PowerShell 5.1 (powershell.exe,
+  # what the desktop app starts) and PowerShell 7. The smoke test installs every
+  # hook installer that takes SECOND_BRAIN_NODE (Claude Code, Cursor, Codex, Devin,
+  # OpenCode) into a throwaway profile, with the plain `node` form and with the
+  # desktop app's private-node launcher (sb-node.exe, from a runtime in a folder
+  # with a space), re-installs over the entries earlier releases wrote, and runs
+  # the registered commands in each shell a host may use (Git Bash, Windows
+  # PowerShell 5.1, PowerShell 7, cmd), piping JSON on stdin and checking the exit
+  # code comes back. No secrets: it uses a dummy credential for a port nothing
+  # listens on.
+  hooks-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      # Each step is explicit about its shell so a log line says which PowerShell
+      # parsed the script. The 5.1 steps go through powershell.exe on purpose.
+      - name: Parse every .ps1 (Windows PowerShell 5.1)
+        shell: pwsh
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ci/check-powershell-syntax.ps1
+      - name: Parse every .ps1 (PowerShell 7)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/ci/check-powershell-syntax.ps1
+      - name: Hook installer smoke (Windows PowerShell 5.1)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ci/hook-install-smoke.ps1
+      - name: Install dependencies
+        if: ${{ !cancelled() }}
+        run: npm ci --legacy-peer-deps
+      - name: Hook integration tests
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem test/unit -Filter "*hooks*.test.ts" | ForEach-Object { "test/unit/$($_.Name)" })
+          $files += "test/unit/powershell-scripts-ascii.test.ts", "test/unit/connect-ai-clients.test.ts"
+          npx vitest run @files
+
+  # The same Rust tests on Linux. The desktop app ships on macOS and Windows only,
+  # so this is a portability check, not a release gate: it catches code that only
+  # compiles on the platforms the author uses. Unlike macOS and Windows it needs
+  # system packages (Tauri 2's WebKitGTK stack).
+  desktop-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install Tauri system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: installer/src-tauri -> target
+      - run: npm ci --legacy-peer-deps
+      - run: npm ci
+        working-directory: installer
+      - name: Bundle Worker (required by build.rs)
+        working-directory: installer
+        run: npm run bundle-worker
+      - name: Test desktop app
+        run: cargo test --manifest-path installer/src-tauri/Cargo.toml

@@ -7,15 +7,20 @@
 
 mod app_menus;
 mod app_update;
+mod atomic_file;
 mod cf;
 mod cli_config;
+mod cli_install;
 mod commands;
 mod credits;
 mod demo_brain;
+mod hook_install;
 mod i18n;
 mod logging;
 mod mcp_config;
 mod migration;
+mod node_launcher;
+mod node_runtime;
 mod password_check;
 mod rotate;
 mod secure_store;

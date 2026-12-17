@@ -62,8 +62,15 @@ then links this checkout into OpenCode's plugin directory
 (`~/.config/opencode/plugins/second-brain`, or `$XDG_CONFIG_HOME/opencode/plugins`
 when that variable is set), which OpenCode loads automatically. It does not edit
 `opencode.json(c)`, so unrelated settings and comments are untouched. `git pull`
-updates the plugin in place. Node.js 18 or newer must be on `PATH`; the bridge
-scripts run outside OpenCode's Bun host.
+updates the plugin in place. The bridge scripts run outside OpenCode's Bun host,
+so they need Node.js 18 or newer: on `PATH`, or named by `"node"` in the plugin's
+configuration. Running the installer with `SECOND_BRAIN_NODE=/absolute/path/to/node`
+uses that node for the install and records it as `"node"` in
+`second-brain.json` (a `second-brain.jsonc` is left as it is). The desktop app
+does this with its own private Node.js on a computer that has none.
+On Windows that is its `sb-node.exe` launcher in `%LOCALAPPDATA%\SecondBrain\bin`:
+the same path every other hook installer registers. OpenCode starts the bridge
+with that path directly, with no shell, so quoting does not matter here.
 
 Reload OpenCode with `/reload`, or restart it, after installing. Config changes
 inside OpenCode apply live; plugin setup does not rerun until a reload.
@@ -134,6 +141,7 @@ automatic link.
   "recallSubagents": false,
   "workspace": "personal", // "personal" (default) or "company" on a team brain
   "debug": false, // log recall/capture decisions to the OpenCode server log
+  "node": "/absolute/path/to/node", // optional; otherwise node from PATH
 }
 ```
 
@@ -148,6 +156,7 @@ Environment overrides, useful for a one-off session:
 | `SECOND_BRAIN_OPENCODE_CAPTURE_IDLE_SECONDS=300` | change the quiet period               |
 | `SECOND_BRAIN_OPENCODE_CAPTURE_EVERY_N_TURNS=6`  | periodic saves in long sessions       |
 | `SECOND_BRAIN_OPENCODE_DEBUG=1`                  | verbose logs                          |
+| `SECOND_BRAIN_NODE=/absolute/path/to/node`       | run the bridge scripts with that node |
 
 The existing `SECOND_BRAIN_URL`, `SECOND_BRAIN_TOKEN`, `SECOND_BRAIN_WORKSPACE`
 and `SECOND_BRAIN_HOOK_RECALL` / `SECOND_BRAIN_HOOK_CAPTURE` variables work the

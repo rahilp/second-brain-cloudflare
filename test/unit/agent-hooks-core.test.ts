@@ -555,6 +555,34 @@ describe("core.performCapture", () => {
     expect(out).toEqual({ sent: false, reason: "worker-too-old" });
   });
 
+  it("gates on every turn the caller passes, so a long session with a thin tail is still captured", async () => {
+    const dir = tmp();
+    // The whole-transcript contract Cursor relies on: four older substantial
+    // turns pass the gate even though the tail is two short messages and the
+    // rendered body only ever shows the last few turns. Cutting these sessions
+    // was the regression this pin guards.
+    const substantial = "x".repeat(120);
+    const turns = [substantial, substantial, substantial, substantial, "ok", "ok"];
+    let posted: any = null;
+    const out = await withStub(
+      (u, init) => {
+        if (u.pathname === "/health") return { status: 200, body: { ok: true, version: "3.1.0" } };
+        if (u.pathname === "/capture") { posted = JSON.parse(String(init?.body)); return { status: 200, body: { ok: true } }; }
+        return null;
+      },
+      () => core.performCapture({
+        env: { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t" },
+        userTurns: turns, meta, namespace: "cursor", sessionId: "s-window", cacheDir: dir,
+      }),
+    );
+    expect(out).toMatchObject({ sent: true });
+    // The body still renders only the last few turns — exactly one of the four
+    // substantial ones is inside that window — because the gate measures the
+    // session while the upload shows its tail.
+    expect(posted.content).toContain("ok");
+    expect((posted.content.match(/x{120}/g) ?? []).length).toBe(1);
+  });
+
   it("skips capture below the gate", async () => {
     const dir = tmp();
     const out = await withStub(
@@ -749,7 +777,7 @@ describe("capture spool: never lose a failed upload silently", () => {
 
   it("caps the spool at 20 entries, dropping the oldest first", () => {
     const dir = tmp();
-    for (let i = 0; i < 25; i++) core.spoolCapture("codex", { content: `capture ${i}` }, dir);
+    for (let i = 0; i < 25; i++) core.spoolCapture("codex", { content: `capture ${i}` }, dir, "https://w.example");
     const spool = core.readCaptureSpool("codex", dir);
     expect(spool).toHaveLength(20);
     expect(spool[0].body.content).toBe("capture 5"); // the oldest 5 were dropped
@@ -798,17 +826,52 @@ describe("capture spool: never lose a failed upload silently", () => {
     expect(core.readCaptureSpool("codex", dir)).toHaveLength(0);
   });
 
+  it("the capture opt-out holds back spooled captures instead of uploading them next session", async () => {
+    const dir = tmp();
+    expect(core.spoolCapture("codex", { content: "queued" }, dir, "https://w.example")).toBe(true);
+    for (const env of [
+      { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t", SECOND_BRAIN_HOOK_CAPTURE: "0" },
+      { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t", SECOND_BRAIN_HOOK_CAPTURE_CODEX: "0" },
+    ]) {
+      let posts = 0;
+      const out = await withStub(
+        (u) => {
+          if (u.pathname === "/capture") { posts++; return { status: 200, body: { ok: true } }; }
+          if (u.pathname === "/health") return { status: 200, body: { ok: true, version: "3.1.0" } };
+          return null;
+        },
+        () => core.flushCaptureSpool({ env, namespace: "codex", cacheDir: dir }),
+      );
+      expect(posts).toBe(0);
+      expect(out).toEqual({ flushed: 0, remaining: 1 });
+    }
+    // Held back, not deleted: opting back in flushes them again.
+    let posts = 0;
+    await withStub(
+      (u) => {
+        if (u.pathname === "/capture") { posts++; return { status: 200, body: { ok: true } }; }
+        if (u.pathname === "/health") return { status: 200, body: { ok: true, version: "3.1.0" } };
+        return null;
+      },
+      () => core.flushCaptureSpool({ env: { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t" }, namespace: "codex", cacheDir: dir }),
+    );
+    expect(posts).toBe(1);
+  });
+
   const env = { SECOND_BRAIN_URL: "https://w.example", SECOND_BRAIN_TOKEN: "t" };
 
   it("writes one private file per capture, and nothing else is left behind", () => {
     const dir = tmp();
-    expect(core.spoolCapture("codex", { content: "a" }, dir)).toBe(true);
-    expect(core.spoolCapture("codex", { content: "b" }, dir)).toBe(true);
+    expect(core.spoolCapture("codex", { content: "a" }, dir, "https://w.example")).toBe(true);
+    expect(core.spoolCapture("codex", { content: "b" }, dir, "https://w.example")).toBe(true);
     const target = core.spoolDir("codex", dir);
     const names = readdirSync(target);
     expect(names).toHaveLength(2);
     expect(names.every((n: string) => n.endsWith(".json"))).toBe(true);
-    for (const n of names) expect(require("node:fs").statSync(join(target, n)).mode & 0o077).toBe(0);
+    // POSIX permission bits do not exist on NTFS (stat reports 0o666 there); the profile folder's ACL is what keeps others out.
+    if (process.platform !== "win32") {
+      for (const n of names) expect(require("node:fs").statSync(join(target, n)).mode & 0o077).toBe(0);
+    }
   });
 
   it("refuses to follow a symlinked spool directory, and reports the capture lost instead of kept", async () => {
@@ -816,7 +879,7 @@ describe("capture spool: never lose a failed upload silently", () => {
     const elsewhere = tmp();
     mkdirSync(join(dir, "capture-spool"), { recursive: true, mode: 0o700 });
     symlinkSync(elsewhere, join(dir, "capture-spool", "codex"));
-    expect(core.spoolCapture("codex", { content: "x" }, dir)).toBe(false);
+    expect(core.spoolCapture("codex", { content: "x" }, dir, "https://w.example")).toBe(false);
     expect(readdirSync(elsewhere)).toHaveLength(0);
 
     const { result: out, stderr } = await captureStderr(() => withStub(
@@ -835,12 +898,12 @@ describe("capture spool: never lose a failed upload silently", () => {
     const dir = tmp();
     mkdirSync(join(dir, "capture-spool"), { recursive: true, mode: 0o700 });
     writeFileSync(join(dir, "capture-spool", "codex"), "not a dir");
-    expect(core.spoolCapture("codex", { content: "x" }, dir)).toBe(false);
+    expect(core.spoolCapture("codex", { content: "x" }, dir, "https://w.example")).toBe(false);
   });
 
   it("sends at most 2 per flush, deleting each file only after its own upload succeeds", async () => {
     const dir = tmp();
-    for (let i = 0; i < 5; i++) core.spoolCapture("codex", { content: `capture ${i}` }, dir);
+    for (let i = 0; i < 5; i++) core.spoolCapture("codex", { content: `capture ${i}` }, dir, "https://w.example");
     const sent: string[] = [];
     const out = await withStub(
       (u, init) => { if (u.pathname !== "/capture") return null; sent.push(JSON.parse(String(init?.body)).content); return { status: 200, body: { ok: true } }; },
@@ -853,7 +916,7 @@ describe("capture spool: never lose a failed upload silently", () => {
 
   it("stops at the first failure: one 5xx is one request, and the unsent files stay", async () => {
     const dir = tmp();
-    for (let i = 0; i < 3; i++) core.spoolCapture("codex", { content: `capture ${i}` }, dir);
+    for (let i = 0; i < 3; i++) core.spoolCapture("codex", { content: `capture ${i}` }, dir, "https://w.example");
     let calls = 0;
     await withStub(
       () => { calls++; return { status: 502, body: { ok: false } }; },
@@ -865,8 +928,8 @@ describe("capture spool: never lose a failed upload silently", () => {
 
   it("a success followed by a failure removes only the file that was sent", async () => {
     const dir = tmp();
-    core.spoolCapture("codex", { content: "first" }, dir);
-    core.spoolCapture("codex", { content: "second" }, dir);
+    core.spoolCapture("codex", { content: "first" }, dir, "https://w.example");
+    core.spoolCapture("codex", { content: "second" }, dir, "https://w.example");
     let n = 0;
     await withStub(
       () => (++n === 1 ? { status: 200, body: { ok: true } } : { status: 500, body: { ok: false } }),
@@ -877,7 +940,7 @@ describe("capture spool: never lose a failed upload silently", () => {
 
   it("makes no request once the deadline has passed", async () => {
     const dir = tmp();
-    core.spoolCapture("codex", { content: "queued" }, dir);
+    core.spoolCapture("codex", { content: "queued" }, dir, "https://w.example");
     let calls = 0;
     await withStub(() => { calls++; return { status: 200, body: { ok: true } }; },
       () => core.flushCaptureSpool({ env, namespace: "codex", cacheDir: dir, deadline: Date.now() - 1 }));
@@ -887,9 +950,9 @@ describe("capture spool: never lose a failed upload silently", () => {
 
   it("a capture queued while a flush runs is not erased by it", async () => {
     const dir = tmp();
-    core.spoolCapture("codex", { content: "old" }, dir);
+    core.spoolCapture("codex", { content: "old" }, dir, "https://w.example");
     await withStub(
-      () => { core.spoolCapture("codex", { content: "queued mid-flush" }, dir); return { status: 200, body: { ok: true } }; },
+      () => { core.spoolCapture("codex", { content: "queued mid-flush" }, dir, "https://w.example"); return { status: 200, body: { ok: true } }; },
       () => core.flushCaptureSpool({ env, namespace: "codex", cacheDir: dir, max: 1 }),
     );
     expect(core.readCaptureSpool("codex", dir).map((e: any) => e.body.content)).toEqual(["queued mid-flush"]);
@@ -897,7 +960,7 @@ describe("capture spool: never lose a failed upload silently", () => {
 
   it("a file claimed by another live flush is skipped, and an abandoned claim is recovered after the timeout", async () => {
     const dir = tmp();
-    core.spoolCapture("codex", { content: "claimed elsewhere" }, dir);
+    core.spoolCapture("codex", { content: "claimed elsewhere" }, dir, "https://w.example");
     const [entry] = core.readCaptureSpool("codex", dir);
     const fresh = `${entry.file}.inflight-99999-${Date.now()}-abcd`;
     require("node:fs").renameSync(entry.file, fresh);
@@ -915,9 +978,33 @@ describe("capture spool: never lose a failed upload silently", () => {
     expect(readdirSync(core.spoolDir("codex", dir))).toEqual([]);
   });
 
+  it("never sends a capture kept for one brain to another brain, and keeps it on the device", async () => {
+    const dir = tmp();
+    core.spoolCapture("codex", { content: "for the old brain" }, dir, "https://old.example/");
+    core.spoolCapture("codex", { content: "kept by an earlier release" }, dir);
+    const hosts: string[] = [];
+    const result = await withStub(() => { hosts.push("sent"); return { status: 200, body: { ok: true } }; },
+      () => core.flushCaptureSpool({ env, namespace: "codex", cacheDir: dir }));
+    expect(hosts).toEqual([]);
+    expect(result).toEqual({ flushed: 0, remaining: 2 });
+    expect(core.readCaptureSpool("codex", dir)).toHaveLength(2);
+  });
+
+  it("still retries a capture kept for the brain that is configured now, passing over the others", async () => {
+    const dir = tmp();
+    core.spoolCapture("codex", { content: "for the old brain" }, dir, "https://old.example");
+    core.spoolCapture("codex", { content: "for this brain" }, dir, "HTTPS://W.example/");
+    let calls = 0;
+    const result = await withStub(() => { calls++; return { status: 200, body: { ok: true } }; },
+      () => core.flushCaptureSpool({ env, namespace: "codex", cacheDir: dir })) as { flushed: number; remaining: number };
+    expect(calls).toBe(1);
+    expect(result).toEqual({ flushed: 1, remaining: 1 });
+    expect(core.readCaptureSpool("codex", dir).map((e: { body: { content: string } }) => e.body.content)).toEqual(["for the old brain"]);
+  });
+
   it("a failed upload puts the claimed file back under its spool name", async () => {
     const dir = tmp();
-    core.spoolCapture("codex", { content: "retry me" }, dir);
+    core.spoolCapture("codex", { content: "retry me" }, dir, "https://w.example");
     await withStub(() => ({ status: 503, body: { ok: false } }),
       () => core.flushCaptureSpool({ env, namespace: "codex", cacheDir: dir }));
     const names = readdirSync(core.spoolDir("codex", dir));
@@ -927,7 +1014,7 @@ describe("capture spool: never lose a failed upload silently", () => {
 
   it("a still-spent daily cap during the retry keeps the entry queued, does not drop it", async () => {
     const dir = tmp();
-    core.spoolCapture("codex", { content: "queued capture" }, dir);
+    core.spoolCapture("codex", { content: "queued capture" }, dir, "https://w.example");
     await withStub(
       () => ({ status: 429, body: { ok: false, error: "daily_limit" } }),
       () => core.flushCaptureSpool({

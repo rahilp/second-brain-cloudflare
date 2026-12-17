@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { cleanTemp } from "../helpers/tmp";
+import { privateNode, PATH_WITHOUT_TEST_NODE } from "../helpers/private-node";
 
 afterEach(cleanTemp);
 
@@ -28,6 +29,18 @@ describe.skipIf(!hasBash)("integrations/codex-cli-hooks/install.sh", () => {
       stdio: ["ignore", "pipe", "pipe"], encoding: "utf8",
     });
   const read = () => JSON.parse(readFileSync(hooksFile, "utf8"));
+
+  it("with SECOND_BRAIN_NODE, runs and registers that node, so it works with no node on PATH", () => {
+    const node = privateNode(home);
+    const r = run(["https://w.example", "tok"], { SECOND_BRAIN_NODE: node, PATH: PATH_WITHOUT_TEST_NODE });
+    expect(r.status, r.stderr).toBe(0);
+    const c = read();
+    expect(c.hooks.SessionStart[0].hooks[0].command).toBe(`"${node}" "${HOOKS}/session-start.js"`);
+    expect(c.hooks.SessionEnd[0].hooks[0].command).toBe(`"${node}" "${HOOKS}/session-end.js"`);
+    expect(run(["https://w.example", "tok"]).status).toBe(0);
+    expect(read().hooks.SessionStart).toHaveLength(1);
+    expect(read().hooks.SessionStart[0].hooks[0].command).toBe(`node "${HOOKS}/session-start.js"`);
+  });
 
   it("writes both hooks with a SessionEnd timeout, and no token anywhere in hooks.json", () => {
     const r = run(["https://w.example/", "tok"]);

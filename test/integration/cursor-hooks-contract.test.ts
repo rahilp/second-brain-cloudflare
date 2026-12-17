@@ -91,7 +91,7 @@ function runHook(script: string, payload: object, extraEnv: Record<string, strin
       cwd: hooksHome,
       env: {
         PATH: process.env.PATH,
-        HOME: scratch, XDG_CACHE_HOME: cacheDir,
+        HOME: scratch, USERPROFILE: scratch, XDG_CACHE_HOME: cacheDir,
         SECOND_BRAIN_URL: origin, SECOND_BRAIN_TOKEN: "test-token",
         ...extraEnv,
       } as unknown as NodeJS.ProcessEnv, // wrangler's types make AUTH_TOKEN required; the hook must not inherit it
@@ -264,7 +264,10 @@ describe("stop then sessionEnd: one capture per conversation", () => {
 
   it("keeps the capture when the Worker is down, and the next session start resends it after recall", async () => {
     await runStop("conv-8");
-    const r = await runEnd("conv-8", { SECOND_BRAIN_URL: "http://127.0.0.1:1" });
+    behaviour.captureStatus = 503; // the same brain, briefly down: the retry must go back to it
+    const r = await runEnd("conv-8");
+    behaviour.captureStatus = undefined;
+    captured = [];
     expect(r.code).toBe(0);
     expect(r.stderr).toContain("Second Brain: could not save this session right now. Capture kept on this computer to retry.");
     expect(spooled()).toHaveLength(1);

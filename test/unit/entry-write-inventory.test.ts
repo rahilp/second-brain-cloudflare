@@ -37,7 +37,7 @@ interface Site { file: string; line: number; sql: string; markerKind: string | n
 function scanInventory(): Site[] {
   const sites: Site[] = [];
   for (const path of walk(join(ROOT, "src"))) {
-    const file = relative(ROOT, path);
+    const file = relative(ROOT, path).replace(/\\/g, "/");
     const text = readFileSync(path, "utf8");
     const lines = text.split("\n");
     const spans = writerSpans(text) as { start: number; end: number }[];
@@ -128,9 +128,9 @@ const REVIEWED_TABLE: { file: string; line: number; kind: string; standing: stri
   { file: 'src/capture/lifecycle.ts', line: 264, kind: 'snapshot', standing: 'touch' },
   { file: 'src/capture/share.ts', line: 82, kind: 'exempt', standing: 'exempt: workspace_id only, no tags column; moveEntry\'s own touch call (both workspaces) reads tags separately after this statement' },
   { file: 'src/capture/store.ts', line: 109, kind: 'exempt', standing: 'exempt: vector_ids only, no tags column' },
-  { file: 'src/capture/store.ts', line: 498, kind: 'snapshot', standing: 'touch' },
-  { file: 'src/capture/store.ts', line: 758, kind: 'snapshot', standing: 'touch' },
-  { file: 'src/capture/store.ts', line: 868, kind: 'snapshot', standing: 'touch' },
+  { file: 'src/capture/store.ts', line: 530, kind: 'snapshot', standing: 'touch' },
+  { file: 'src/capture/store.ts', line: 827, kind: 'snapshot', standing: 'touch' },
+  { file: 'src/capture/store.ts', line: 948, kind: 'snapshot', standing: 'touch' },
   { file: 'src/compression/digest.ts', line: 103, kind: 'snapshot', standing: 'exempt: rollup marker on the source row, unaffected by compressionEligibilitySql\'s own standing:active exclusion' },
   { file: 'src/entries/import.ts', line: 50, kind: 'exempt', standing: 'touch' },
   { file: 'src/integrations/mirror.ts', line: 125, kind: 'exempt', standing: 'exempt: mirrors cannot carry standing:active — 1.3 strips it via stripT7CallerTags before mirror tags are built' },

@@ -129,8 +129,10 @@ pub enum Key {
     ErrorUnknownTool,
     ErrorNoHomeFolder,
     ErrorMcpConfigFailed,
+    ErrorDevinConfigNotPlainJson,
+    ErrorOpenCodeConfigNotPlainJson,
+    ErrorCodexConfigNotToml,
     ErrorCliConfigFailed,
-    ErrorInstallInterrupted,
     ErrorClipboardFailed,
     ErrorOpenWindowFailed,
     ErrorCfNoAccount,
@@ -278,10 +280,18 @@ pub fn t(locale: Locale, key: Key) -> &'static str {
         (Locale::En, Key::ErrorMcpConfigFailed) => {
             "We couldn't update that tool's settings. You can paste the link manually instead."
         }
-        (Locale::En, Key::ErrorCliConfigFailed) => {
-            "We couldn't finish setting up the optional terminal command. Your Second Brain still works in the app."
+        (Locale::En, Key::ErrorDevinConfigNotPlainJson) => {
+            "We couldn't safely update Devin's settings, so we left them exactly as they were. Use Copy link, then paste the link into Devin's connector settings."
         }
-        (Locale::En, Key::ErrorInstallInterrupted) => "The installation stopped before it finished. Open the installer again and choose Try again.",
+        (Locale::En, Key::ErrorOpenCodeConfigNotPlainJson) => {
+            "We couldn't safely update OpenCode's settings, so we left them exactly as they were. Use Copy link, then paste the link into OpenCode's connector settings."
+        }
+        (Locale::En, Key::ErrorCodexConfigNotToml) => {
+            "We couldn't safely update Codex's settings, so we left them exactly as they were. Use Copy link, then paste the link into Codex's connector settings."
+        }
+        (Locale::En, Key::ErrorCliConfigFailed) => {
+            "We couldn't save this computer's connection details for the optional Second Brain CLI. Your Second Brain still works in the app."
+        }
         (Locale::En, Key::ErrorClipboardFailed) => "We couldn't copy that automatically. Select the link and copy it yourself.",
         (Locale::En, Key::ErrorOpenWindowFailed) => "We couldn't open the update window. Try again from Connections.",
         (Locale::En, Key::ErrorCfNoAccount) => {
@@ -482,10 +492,18 @@ would send your new password unprotected."
         (Locale::It, Key::ErrorMcpConfigFailed) => {
             "Impossibile aggiornare le impostazioni dello strumento. Puoi incollare il link manualmente."
         }
-        (Locale::It, Key::ErrorCliConfigFailed) => {
-            "Non è stato possibile completare la configurazione del comando opzionale per il terminale. Il tuo Second Brain funziona comunque nell'app."
+        (Locale::It, Key::ErrorDevinConfigNotPlainJson) => {
+            "Non è stato possibile aggiornare in sicurezza le impostazioni di Devin, quindi le abbiamo lasciate esattamente com'erano. Usa Copia link, poi incolla il link nelle impostazioni dei connettori di Devin."
         }
-        (Locale::It, Key::ErrorInstallInterrupted) => "L'installazione si è fermata prima di terminare. Apri di nuovo l'installer e scegli Riprova.",
+        (Locale::It, Key::ErrorOpenCodeConfigNotPlainJson) => {
+            "Non è stato possibile aggiornare in sicurezza le impostazioni di OpenCode, quindi le abbiamo lasciate esattamente com'erano. Usa Copia link, poi incolla il link nelle impostazioni dei connettori di OpenCode."
+        }
+        (Locale::It, Key::ErrorCodexConfigNotToml) => {
+            "Non è stato possibile aggiornare in sicurezza le impostazioni di Codex, quindi le abbiamo lasciate esattamente com'erano. Usa Copia link, poi incolla il link nelle impostazioni dei connettori di Codex."
+        }
+        (Locale::It, Key::ErrorCliConfigFailed) => {
+            "Non è stato possibile salvare i dettagli di connessione di questo computer per la CLI opzionale di Second Brain. Il tuo Second Brain funziona comunque nell'app."
+        }
         (Locale::It, Key::ErrorClipboardFailed) => "Non è stato possibile copiare automaticamente. Seleziona il link e copialo tu.",
         (Locale::It, Key::ErrorOpenWindowFailed) => {
             "Non è stato possibile aprire la finestra di aggiornamento. Riprova da Connessioni."
@@ -702,9 +720,11 @@ mod tests {
             ErrorUnknownTool,
             ErrorNoHomeFolder,
             ErrorMcpConfigFailed,
+            ErrorDevinConfigNotPlainJson,
+            ErrorOpenCodeConfigNotPlainJson,
+            ErrorCodexConfigNotToml,
             ErrorCliConfigFailed,
-            ErrorInstallInterrupted,
-            ErrorClipboardFailed,
+                    ErrorClipboardFailed,
             ErrorOpenWindowFailed,
             ErrorCfNoAccount,
             ErrorCfSignInFirst,

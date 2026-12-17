@@ -13,7 +13,7 @@ const files = (dir: string): string[] => readdirSync(dir).flatMap(f => {
   const p = join(dir, f);
   return statSync(p).isDirectory() ? files(p) : p.endsWith(".ts") ? [p] : [];
 });
-const rel = (p: string) => relative(SRC, p);
+const rel = (p: string) => relative(SRC, p).replace(/\\/g, "/");
 
 describe("eval-only recall switches are unreachable from routes and MCP", () => {
   it("every recallEntries caller outside src/recall passes only identity, workspaceFilter, teamId and asOf as internal options", () => {
