@@ -25,11 +25,27 @@ vi.mock("agents/mcp", async () => {
   if (!file) throw new Error("agents/dist/handler-stateless-*.js not found (agents package layout changed?)");
   const real = await import(/* @vite-ignore */ resolve(dir, file));
   const createStatelessMcpHandler = real.createStatelessMcpHandler ?? real.t;
+  // The stateless handler 405s every GET before a stream opens, but production's legacy path
+  // (agents/mcp's WorkerTransport, a thin subclass of the SDK's
+  // WebStandardStreamableHTTPServerTransport) answers GET /mcp with a standalone SSE stream
+  // that stays open indefinitely. Route GET through that same SDK transport so the hang a
+  // buffered read of that stream causes is reproducible here.
+  const { WebStandardStreamableHTTPServerTransport } = await import(
+    "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
+  );
   // buildMcpServer hands us an already-constructed server instance (the legacy v1-SDK
   // shape handler.ts's real createMcpHandler call also receives); the stateless handler
   // wants a factory, so wrap it the same way agents/mcp's own compat layer would.
   return {
-    createMcpHandler: (server: unknown, opts?: unknown) => createStatelessMcpHandler(() => server, opts),
+    createMcpHandler: (server: any, opts?: unknown) => {
+      const stateless = createStatelessMcpHandler(() => server, opts);
+      return async (request: Request, env: unknown, ctx: unknown) => {
+        if (request.method !== "GET") return stateless(request, env, ctx);
+        const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        await server.connect(transport);
+        return transport.handleRequest(request);
+      };
+    },
   };
 });
 
@@ -97,5 +113,24 @@ describe("MCP HTTP handler with the real agents/mcp handler (FX3 finding 1)", ()
     const payload = await parseJsonRpcBody(res);
     expect(payload.error).toBeUndefined();
     expect(payload.result?.content).toBeDefined();
+  });
+
+  it("GET /mcp: an open-ended SSE stream is returned without buffering, so the handler does not hang", async () => {
+    const req = new Request("http://localhost/mcp", {
+      method: "GET",
+      headers: {
+        Accept: "text/event-stream",
+        Authorization: "Bearer test-token",
+        Host: "localhost",
+      },
+    });
+    const timeout = new Promise<"timeout">(resolve => setTimeout(() => resolve("timeout"), 2000));
+    const result = await Promise.race([handler.fetch(req, env, ctx), timeout]);
+    expect(result).not.toBe("timeout");
+    const res = result as Response;
+    // Exactly 200: a 405 has a finite body and would pass without the fix.
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    await res.body?.cancel();
   });
 });

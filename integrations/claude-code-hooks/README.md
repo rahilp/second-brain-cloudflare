@@ -175,6 +175,39 @@ Node does the JSON editing in both installers so the two cannot drift. The hook
 scripts themselves are plain Node and work either way once they are in
 `settings.json`.
 
+### `SECOND_BRAIN_NODE` on Windows
+
+`SECOND_BRAIN_NODE=<path to node>` (the desktop app sets it when there is no
+Node.js on the computer) makes the installer run, and register, that node
+instead of `node` from PATH. Claude Code runs a hook in Git Bash when it is
+installed and in PowerShell when not, and other hosts use `cmd`, so the
+registered command has to parse in all of them. A path in quotes at the start of
+a command (`"C:/Program Files/node.exe" "..."`) is a syntax error in PowerShell,
+which reads a leading string as an expression; a path with no quotes is not, and
+runs the same in Git Bash, `cmd`, Windows PowerShell 5.1 and PowerShell 7. A
+quoted argument *after* the first word is fine everywhere, so the hook script's
+own path may contain spaces.
+
+So on Windows the installer writes a plain absolute `SECOND_BRAIN_NODE` bare
+(forward slashes, letters, digits and `_ . - ~` only), and quotes any other path
+as it always did:
+
+```
+C:/Users/jo/AppData/Local/SecondBrain/bin/sb-node.exe "C:/Users/jo/AppData/Roaming/com.secondbrain.desktop/integrations/claude-code-hooks/session-start.js"
+```
+
+The desktop app makes that possible: it keeps `sb-node.exe`, a hard link to (or
+copy of) its private node.exe, in `%LOCALAPPDATA%\SecondBrain\bin`, a folder with
+no spaces, and passes that as `SECOND_BRAIN_NODE`. It is a real executable, not a
+`.cmd` wrapper, so stdin, stdout and the exit code reach node unchanged and a
+host that starts hooks without a shell works too. With your own `node` on PATH
+the entry stays `node "..."`. By hand, point `SECOND_BRAIN_NODE` at a node.exe
+whose path has no spaces if your host runs hooks in PowerShell.
+
+Re-running the installer replaces its entries whatever form an earlier version
+wrote, including the quoted form and the `& "..."` plus `"shell": "powershell"`
+form of an earlier release; there is no `shell` field in an entry any more.
+
 The credentials file is written with mode 600, which NTFS ignores; on Windows it
 is protected by the permissions of your user profile directory like any other
 file under `%USERPROFILE%`.

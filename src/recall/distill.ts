@@ -15,31 +15,218 @@ import { CONTENT_LIKE_ESCAPE, contentLikePattern } from "../text/like";
 import { extractHashtags } from "../text/hashtags";
 import { isTopicTag } from "../compression/eligibility";
 import { getTagVocabulary } from "../tags/vocabulary";
+import { isWorkerOwnedTag } from "../tags/system";
 import { deterministicVariants } from "./query-profile";
 import { FTS_LIVENESS_SQL, ftsCountSafeToken, ftsEligibleToken, ftsMatchQuery, ftsReady, ftsShortToken, isFtsLiveRows } from "./fts";
 
 /**
+ * How much of the query the vocabulary fallback reads: the first 4,096 characters
+ * (cut back to a token boundary). A query names its topic long before that, and the
+ * fallback is per known tag, so an uncapped 128 KB query against a large vocabulary
+ * cost ~155 ms of a Worker's CPU. Explicit `#hashtags` are still read from the whole
+ * query (extractHashtags is one linear pass).
+ */
+export const VOCABULARY_SCAN_CHARS = 4096;
+
+/** Characters that put a glued `#` inside a URL: `/page/#top`, `?tab=#x`, `&#39`, `/a;#setup`. */
+const URLISH_BEFORE_HASH = /^[/?=&.:%+~@;]$/;
+
+/** [A-Za-z0-9_], plus `-` when hyphen is set: the UTF-16 units `[\w-]` matches without the u flag. */
+const isAsciiWordOrHyphen = (c: number, hyphen = true) =>
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || (hyphen && c === 45);
+
+/**
+ * Hides from the vocabulary fallback what follows a glued `#` when that is a URL
+ * fragment or an identifier, not language. Only a `#` glued to the character before it
+ * counts (`#東京`, `[intro](#anchor)` and a `#` opening a run are left alone), and per
+ * `#` (whitespace-delimited runs; `,` `'` `/` and CJK text do not end a run):
+ *
+ * - Inside a URL: the `#` follows a URL-ish character (`/page/#top`, `?tab=#x`, `&#39`,
+ *   `/a;#setup`, `https://host/#/team/plan`), or a `://` earlier in its run
+ *   (`https://a/guide#intro,hello`). Everything after it in the run is fragment, so the
+ *   `#` and the rest of the run are blanked, with a space so the words either side are
+ *   not joined; but only when an ASCII word character follows somewhere in the run.
+ * - Glued to an ASCII word character or `-` (`foo#bar`, `C#`): only the ASCII
+ *   word/hyphen run right after it is the identifier's tail, so only that is blanked,
+ *   with hyphens, so whatever precedes the `#` still has a word after it, exactly as
+ *   it did in the unblanked text (`c#bar` still does not name `c#`). The `#` itself
+ *   stays: `C#/.NET`, `C#'s`, `c#,f#` and `C#.` still name `c#`, `f#` and `.net`, as they
+ *   did before 4.2.1, and so does a CJK run (`東京のc#とf#`).
+ *
+ * Deliberately narrower than hashtag extraction's boundary rule (hashtagAt): that one
+ * decides what becomes a tag, and refusing there leaves text in place; here refusing
+ * hides text from the fallback, so it hides only what is surely not language.
+ */
+function blankFragments(text: string): string {
+  return text.replace(/\S+/g, run => {
+    if (!run.includes("#", 1)) return run;
+    const scheme = run.indexOf("://");
+    let lastWord = run.length - 1;
+    while (lastWord > 0 && !isAsciiWordOrHyphen(run.charCodeAt(lastWord), false)) lastWord--;
+    let out = "";
+    let from = 0;
+    for (let j = 1; j < run.length; j++) {
+      if (run.charCodeAt(j) !== 35 /* # */) continue;
+      const before = run.charCodeAt(j - 1);
+      if (URLISH_BEFORE_HASH.test(run[j - 1]) || (scheme >= 0 && scheme < j)) {
+        if (j < lastWord) return `${out}${run.slice(from, j)} `;
+      } else if (isAsciiWordOrHyphen(before)) {
+        let end = j + 1;
+        while (end < run.length && isAsciiWordOrHyphen(run.charCodeAt(end))) end++;
+        if (end > j + 1) {
+          out += run.slice(from, j + 1) + "-".repeat(end - j - 1);
+          from = end;
+          j = end - 1;
+        }
+      }
+    }
+    return out + run.slice(from);
+  });
+}
+
+/** The query text the vocabulary fallback reads: capped, fragments blanked, lowercased. */
+function vocabularyScanText(query: string): string {
+  let text = query;
+  if (text.length > VOCABULARY_SCAN_CHARS) {
+    let cut = VOCABULARY_SCAN_CHARS;
+    // Never end on part of a token: `networking` cut to `net` must not match `net`.
+    while (cut > 0 && /[\w-]/.test(text[cut]) && /[\w-]/.test(text[cut - 1])) cut--;
+    text = text.slice(0, cut);
+  }
+  return blankFragments(text).toLowerCase();
+}
+
+/** A tag made only of `\w` and `-`: named by the query exactly when it is one of the query's [\w-] runs. */
+const WORD_TAG = /^[\w-]+$/;
+
+/** Printable ASCII: for these tags a case-insensitive regex match is a lowercase string match. */
+const PRINTABLE_ASCII = /^[\x20-\x7e]+$/;
+
+/**
+ * Which of knownTags the (lowercased) query names: those that occur with no word
+ * character or hyphen on either side, `(?<![\w-])tag(?![\w-])` case-insensitively.
+ * Exported for tests, which hold it to exactly that regex.
+ *
+ * One pass over the query serves all but the rarest tags:
+ *
+ * - A tag made only of [\w-] is named exactly when it is one of the query's maximal
+ *   [\w-] runs: a Set lookup.
+ * - Another printable-ASCII tag (`c#`, `status:x`, `a.b`) is indexed by its first token
+ *   (its leading [\w-] run, or its first character). An occurrence must start where the
+ *   query has that same token at a boundary, so the query's run starts and other
+ *   characters are looked up once each and only the tags indexed there are compared.
+ *   For an ASCII tag, the case-insensitive regex (no u flag) matches no non-ASCII query
+ *   character and ASCII letters only by case, so startsWith on the lowercased tag
+ *   against the lowercased query is the same test.
+ * - Anything else (`東京`, `café`) keeps the per-tag regex; those are few.
+ */
+export function namedVocabularyTags(lowerQuery: string, knownTags: readonly string[]): string[] {
+  let runs: Set<string> | null = null;
+  let punctuated: Set<string> | null = null;
+  return knownTags.filter(t => {
+    if (WORD_TAG.test(t)) {
+      runs ??= new Set(lowerQuery.match(/[\w-]+/g));
+      return runs.has(t.toLowerCase());
+    }
+    if (PRINTABLE_ASCII.test(t)) {
+      punctuated ??= namedPunctuatedTags(lowerQuery, knownTags);
+      return punctuated.has(t.toLowerCase());
+    }
+    return new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lowerQuery);
+  });
+}
+
+/** The token starting at p: its maximal [\w-] run from p, or the one character there. */
+function tokenFrom(s: string, p: number): string {
+  if (!isAsciiWordOrHyphen(s.charCodeAt(p))) return s[p];
+  let q = p + 1;
+  while (q < s.length && isAsciiWordOrHyphen(s.charCodeAt(q))) q++;
+  return s.slice(p, q);
+}
+
+/** The lowercased printable-ASCII, non-[\w-] tags of knownTags that lowerQuery names. */
+function namedPunctuatedTags(lowerQuery: string, knownTags: readonly string[]): Set<string> {
+  const byFirstToken = new Map<string, Set<string>>();
+  for (const t of knownTags) {
+    if (WORD_TAG.test(t) || !PRINTABLE_ASCII.test(t)) continue;
+    const lower = t.toLowerCase();
+    const first = tokenFrom(lower, 0);
+    let set = byFirstToken.get(first);
+    if (!set) byFirstToken.set(first, (set = new Set()));
+    set.add(lower);
+  }
+  const named = new Set<string>();
+  const n = lowerQuery.length;
+  for (let p = 0; p < n; ) {
+    const word = isAsciiWordOrHyphen(lowerQuery.charCodeAt(p));
+    const token = tokenFrom(lowerQuery, p);
+    const candidates = byFirstToken.get(token);
+    if (candidates) {
+      // A run starts at p, so nothing [\w-] is before it; a lone character needs the check.
+      const before = word || p === 0 || !isAsciiWordOrHyphen(lowerQuery.charCodeAt(p - 1));
+      if (before) {
+        for (const t of candidates) {
+          if (!named.has(t) && lowerQuery.startsWith(t, p) && !(p + t.length < n && isAsciiWordOrHyphen(lowerQuery.charCodeAt(p + t.length)))) named.add(t);
+        }
+      }
+    }
+    p += token.length;
+  }
+  return named;
+}
+
+/**
+ * Tags the query names, for the ranking boost (math.ts queryTagOverlap) and the graph
+ * root alignment in search.ts. Never a filter.
+ *
+ * Hyphenated query tags are returned as written (`motion-idea`); the pre-4.2.1
+ * spelling those rows were captured with (`motion`) is matched at comparison time by
+ * queryTagOverlap, not added here, so this list stays one entry per intent. See that
+ * function for why. That alias applies only to typed hashtags, so recall calls
+ * inferQueryTagSignals, which also says which tags those are.
+ *
+ * Never returns one of the Worker's own markers (isWorkerOwnedTag): hashtag
+ * extraction already refuses them, and the vocabulary fallback filters them here.
+ *
  * `ctx` is optional only so this stays callable from tests and any future internal
  * caller; pass it wherever there is one, or an aged-out vocabulary is rebuilt on the
  * request's own critical path instead of behind it.
  */
 export async function inferQueryTags(query: string, env: Env, ctx?: ExecutionContext, identity?: Identity): Promise<string[]> {
+  return (await inferQueryTagSignals(query, env, ctx, identity)).tags;
+}
+
+/** inferQueryTags' result plus where each tag came from. */
+export interface QueryTagSignals {
+  /** Every tag the query names: exactly what inferQueryTags returns. */
+  tags: string[];
+  /**
+   * The subset of tags the person typed as `#hashtags`. Only these may match a row
+   * through their pre-4.2.1 spelling (math.ts queryTagOverlap, RerankOptions.typedHashtags):
+   * a typed `#motion-idea` was captured as `motion` before 4.2.1, but a tag the
+   * vocabulary fallback found in plain words (`notes about ai-agents`) was never
+   * typed, so it has no legacy spelling and must boost only rows carrying it exactly.
+   */
+  typed: string[];
+}
+
+/** inferQueryTags, also saying which tags were typed hashtags. Recall's ranking uses this one. */
+export async function inferQueryTagSignals(query: string, env: Env, ctx?: ExecutionContext, identity?: Identity): Promise<QueryTagSignals> {
   const { hashtags } = extractHashtags(query);
-  if (hashtags.length) return hashtags;
+  if (hashtags.length) return { tags: hashtags, typed: hashtags };
 
   // Cached (#288): this used to be a full table scan expanded per tag per row, on
   // every recall, and it was 82% of a recall's read cost.
   //
   // System tags describe processing state, not the entry's subject. Keep only
   // topic tags for the ranking boost.
-  const knownTags = (await getTagVocabulary(env, ctx, identity)).filter(isTopicTag);
+  const knownTags = (await getTagVocabulary(env, ctx, identity)).filter(t => isTopicTag(t) && !isWorkerOwnedTag(t));
 
-  const lowerQuery = query.toLowerCase();
-  const keywordMatches = knownTags.filter(t =>
-    new RegExp(`(?<![\\w-])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(lowerQuery)
-  );
+  // `bar` in `foo#bar` and `intro` in `https://a/guide#intro` are not named by the
+  // query (vocabularyScanText).
+  const lowerQuery = vocabularyScanText(query);
 
-  return keywordMatches;
+  return { tags: namedVocabularyTags(lowerQuery, knownTags), typed: [] };
 }
 
 /**

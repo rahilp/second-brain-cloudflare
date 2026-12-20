@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { cleanTemp } from "../helpers/tmp";
+import { privateNode, PATH_WITHOUT_TEST_NODE } from "../helpers/private-node";
 
 afterEach(cleanTemp);
 
@@ -60,6 +61,20 @@ describe.skipIf(!hasBash)("integrations/devin-hooks/install.sh", () => {
       stdio: ["ignore", "pipe", "pipe"], encoding: "utf8",
     });
   const read = () => JSON.parse(readFileSync(devinConfig, "utf8"));
+
+  it("with SECOND_BRAIN_NODE, runs and registers that node, single-quoted, with no node on PATH", () => {
+    const node = privateNode(home);
+    const r = run(["https://w.example", "tok"], { SECOND_BRAIN_NODE: node, PATH: PATH_WITHOUT_TEST_NODE });
+    expect(r.status, r.stderr).toBe(0);
+    const c = read();
+    for (const [event, script] of [["SessionStart", "session-start.js"], ["UserPromptSubmit", "user-prompt.js"], ["SessionEnd", "session-end.js"]]) {
+      expect(c.hooks[event]).toHaveLength(1);
+      expect(c.hooks[event][0].hooks[0].command).toBe(`'${node}' '${HOOKS}/${script}'`);
+    }
+    expect(run(["https://w.example", "tok"]).status).toBe(0);
+    expect(read().hooks.SessionStart).toHaveLength(1);
+    expect(read().hooks.SessionStart[0].hooks[0].command).toBe(`node '${HOOKS}/session-start.js'`);
+  });
 
   it("writes the three nested hook entries and no token in Devin config", () => {
     const result = run(["https://w.example/", "tok"]);

@@ -15,6 +15,7 @@ import { cleanTemp } from "../helpers/tmp";
 import {
   createPlugin,
   readConfig,
+  nodeBin,
   extractUserTurns,
   digestTurns,
   parseJsonc,
@@ -167,6 +168,13 @@ describe("readConfig", () => {
     expect(cfg.captureSubagents).toBe(false);
   });
 
+  it("takes an absolute node from the file, with SECOND_BRAIN_NODE winning", () => {
+    expect(readConfig({}, {}, {} as any).node).toBeUndefined();
+    expect(readConfig({}, { node: "/rt/bin/node" }, {} as any).node).toBe("/rt/bin/node");
+    expect(readConfig({}, { node: "/rt/bin/node" }, { SECOND_BRAIN_NODE: "/env/node" } as any).node).toBe("/env/node");
+    expect(readConfig({}, { node: 42 }, {} as any).node).toBeUndefined();
+  });
+
   it("falls back to safe defaults for malformed values", () => {
     const cfg = readConfig(
       { captureIdleSeconds: -1, recallTimeoutMs: "soon", workspace: "team" },
@@ -233,6 +241,16 @@ describe("readConfig", () => {
       if (previous === undefined) delete process.env.OPENCODE_CONFIG_DIR;
       else process.env.OPENCODE_CONFIG_DIR = previous;
     }
+  });
+});
+
+describe("nodeBin", () => {
+  it("uses a configured node while it is executable, and PATH otherwise", () => {
+    expect(nodeBin(process.execPath)).toBe(process.execPath);
+    const missing = join(tmpdir(), "no-such-node-here");
+    const fromPath = nodeBin(missing);
+    expect(fromPath).not.toBe(missing);
+    expect(nodeBin()).toBe(fromPath);
   });
 });
 

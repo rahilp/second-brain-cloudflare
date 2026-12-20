@@ -59,16 +59,20 @@ $HomeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 $HooksFile = if ($env:CODEX_HOOKS_FILE) { $env:CODEX_HOOKS_FILE } else { Join-Path $HomeDir ".codex/hooks.json" }
 $ConfigDir = Join-Path $HomeDir ".config/second-brain"
 $ConfigFile = Join-Path $ConfigDir "config.json"
+# SECOND_BRAIN_NODE: absolute path to node.exe, for a computer where node is
+# not on PATH (the desktop app's private runtime). It runs this installer's own
+# steps and is written into the registered hook command. Unset = `node`.
+$Node = if ($env:SECOND_BRAIN_NODE) { $env:SECOND_BRAIN_NODE } else { "node" }
 $Mode = if ($Uninstall) { "uninstall" } else { "install" }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command $Node -ErrorAction SilentlyContinue)) {
   Stop-WithError "Error: Node.js is required to run the hook scripts."
 }
 
 if ($Check) {
   $PSNativeCommandUseErrorActionPreference = $false
   $ErrorActionPreference = "Continue"
-  & node (Join-Path $HooksDir "check.js")
+  & $Node (Join-Path $HooksDir "check.js")
   exit $LASTEXITCODE
 }
 
@@ -79,7 +83,7 @@ function Invoke-NodeScript {
     Set-Content -Path $tmp -Value $Script -Encoding utf8
     $PSNativeCommandUseErrorActionPreference = $false
     $ErrorActionPreference = "Continue"
-    & node $tmp 2>&1 | Out-Host
+    & $Node $tmp 2>&1 | Out-Host
     return $LASTEXITCODE
   } finally {
     Remove-Item -Force -ErrorAction SilentlyContinue $tmp
@@ -105,7 +109,7 @@ let config = {};
 if (fs.existsSync(HOOKS_FILE)) {
   const raw = fs.readFileSync(HOOKS_FILE, 'utf8');
   if (raw.trim()) {
-    try { config = JSON.parse(raw); } catch (e) {
+    try { config = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch (e) {
       console.error(`Refusing to touch ${HOOKS_FILE}: it is not valid JSON (${e.message}).`);
       console.error('Codex CLI hooks.json must be plain JSON - no comments or trailing commas. Fix the file and re-run.');
       process.exit(1);
@@ -127,12 +131,23 @@ for (const ev of ['SessionStart', 'SessionEnd']) {
 
 if (MODE !== 'uninstall') {
   const q = (p) => `"${p.replace(/"/g, '\\"')}"`;
+  // The program word of the command. On Windows a plain absolute path, which is
+  // what the desktop app registers (its sb-node.exe launcher, in a folder with no
+  // spaces), is written bare: a quoted word first is a parse error in PowerShell,
+  // which some hosts run hooks in, while a bare path runs the same in Git Bash,
+  // PowerShell and cmd. Any other path stays quoted, as before.
+  const word = (p) => {
+    if (process.platform !== 'win32') return q(p);
+    const n = p.replace(/\\/g, '/');
+    return /^[A-Za-z]:\/[A-Za-z0-9_.\/~-]+$/.test(n) ? n : q(n);
+  };
+  const nodeCmd = process.env.SECOND_BRAIN_NODE ? word(process.env.SECOND_BRAIN_NODE) : 'node';
   config.hooks.SessionStart.push({
-    hooks: [{ type: 'command', command: `node ${q(`${HOOKS_DIR}/session-start.js`)}` }],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-start.js`)}` }],
   });
   config.hooks.SessionEnd.push({
     // Codex's hooks.json documents this field in SECONDS, not milliseconds.
-    hooks: [{ type: 'command', command: `node ${q(`${HOOKS_DIR}/session-end.js`)}`, timeout: 3 }],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-end.js`)}`, timeout: 3 }],
   });
 }
 for (const ev of ['SessionStart', 'SessionEnd']) if (!config.hooks[ev].length) delete config.hooks[ev];

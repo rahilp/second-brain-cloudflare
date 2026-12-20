@@ -58,9 +58,13 @@ $HomeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 $SettingsFile = if ($env:CLAUDE_SETTINGS_FILE) { $env:CLAUDE_SETTINGS_FILE } else { Join-Path $HomeDir ".claude/settings.json" }
 $ConfigDir = Join-Path $HomeDir ".config/second-brain"
 $ConfigFile = Join-Path $ConfigDir "config.json"
+# SECOND_BRAIN_NODE: absolute path to node.exe, for a computer where node is
+# not on PATH (the desktop app's private runtime). It runs this installer's own
+# steps and is written into the registered hook command. Unset = `node`.
+$Node = if ($env:SECOND_BRAIN_NODE) { $env:SECOND_BRAIN_NODE } else { "node" }
 $Mode = if ($Uninstall) { "uninstall" } else { "install" }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command $Node -ErrorAction SilentlyContinue)) {
   Stop-WithError "Error: Node.js is required to run the hook scripts."
 }
 
@@ -69,7 +73,7 @@ if ($Check) {
   # a terminating error, so PowerShell 7.4 must not throw on it.
   $PSNativeCommandUseErrorActionPreference = $false
   $ErrorActionPreference = "Continue"
-  & node (Join-Path $HooksDir "check.js")
+  & $Node (Join-Path $HooksDir "check.js")
   exit $LASTEXITCODE
 }
 
@@ -86,7 +90,7 @@ function Invoke-NodeScript {
     # Both assignments are function-local.
     $PSNativeCommandUseErrorActionPreference = $false
     $ErrorActionPreference = "Continue"
-    & node $tmp 2>&1 | Out-Host
+    & $Node $tmp 2>&1 | Out-Host
     return $LASTEXITCODE
   } finally {
     Remove-Item -Force -ErrorAction SilentlyContinue $tmp
@@ -113,9 +117,9 @@ let settings = {};
 if (fs.existsSync(SETTINGS_FILE)) {
   const raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
   if (raw.trim()) {
-    try { settings = JSON.parse(raw); } catch (e) {
+    try { settings = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch (e) {
       console.error(`Refusing to touch ${SETTINGS_FILE}: it is not valid JSON (${e.message}).`);
-      console.error('Claude Code settings must be plain JSON — no comments or trailing commas. Fix the file and re-run.');
+      console.error('Claude Code settings must be plain JSON - no comments or trailing commas. Fix the file and re-run.');
       process.exit(1);
     }
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
@@ -126,7 +130,7 @@ if (fs.existsSync(SETTINGS_FILE)) {
 }
 
 // Ours = any entry whose command runs a script from this folder, regardless of
-// the checkout path or the pre-PR-A `VAR=x node …` form. Windows paths normalised.
+// the checkout path or the pre-PR-A `VAR=x node ...` form. Windows paths normalised.
 const isOurs = (entry) => Array.isArray(entry?.hooks) && entry.hooks.some((h) =>
   typeof h?.command === 'string' && h.command.replace(/\\/g, '/').includes('/claude-code-hooks/session-'));
 
@@ -138,14 +142,25 @@ delete settings['second-brain-hooks']; // the old idempotency marker
 
 if (MODE !== 'uninstall') {
   const q = (p) => `"${p.replace(/"/g, '\\"')}"`;
+  // The program word of the command. On Windows a plain absolute path, which is
+  // what the desktop app registers (its sb-node.exe launcher, in a folder with no
+  // spaces), is written bare: a quoted word first is a parse error in PowerShell,
+  // which some hosts run hooks in, while a bare path runs the same in Git Bash,
+  // PowerShell and cmd. Any other path stays quoted, as before.
+  const word = (p) => {
+    if (process.platform !== 'win32') return q(p);
+    const n = p.replace(/\\/g, '/');
+    return /^[A-Za-z]:\/[A-Za-z0-9_.\/~-]+$/.test(n) ? n : q(n);
+  };
+  const nodeCmd = process.env.SECOND_BRAIN_NODE ? word(process.env.SECOND_BRAIN_NODE) : 'node';
   settings.hooks.SessionStart.push({
     matcher: 'startup|clear|compact',
-    hooks: [{ type: 'command', command: `node ${q(`${HOOKS_DIR}/session-start.js`)}` }],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-start.js`)}` }],
   });
   settings.hooks.SessionEnd.push({
     // SessionEnd hooks share a 1.5 s budget unless an entry asks for more; the
     // capture waits on an embedding and often a model call before the reply.
-    hooks: [{ type: 'command', command: `node ${q(`${HOOKS_DIR}/session-end.js`)}`, timeout: 30 }],
+    hooks: [{ type: 'command', command: `${nodeCmd} ${q(`${HOOKS_DIR}/session-end.js`)}`, timeout: 30 }],
   });
 }
 for (const ev of ['SessionStart', 'SessionEnd']) if (!settings.hooks[ev].length) delete settings.hooks[ev];
@@ -212,5 +227,5 @@ Write-Host "Done. Second Brain hooks installed."
 Write-Host "  SessionStart (startup, /clear, compaction): recalls context for the current project"
 Write-Host "  SessionEnd:                                  saves the conversation (needs Worker 3.0+)"
 Write-Host ""
-Write-Host "Sessions already open keep the old hook config — restart them."
+Write-Host "Sessions already open keep the old hook config - restart them."
 Write-Host "Verify with: powershell -File `"$HooksDir\install.ps1`" -Check"

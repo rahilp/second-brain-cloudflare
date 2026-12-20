@@ -73,6 +73,14 @@ hooks file that is not valid JSON rather than overwriting it.
 **Restart any session that is already open.** Codex CLI reads its hook config
 at startup, so a running session keeps the old wiring.
 
+On Windows, `SECOND_BRAIN_NODE` is registered without quotes when it is a plain
+absolute path (the desktop app's `sb-node.exe` launcher in
+`%LOCALAPPDATA%\SecondBrain\bin`), because a quoted program path at the start
+of a command is a syntax error in PowerShell and a bare one runs the same in Git
+Bash, `cmd` and PowerShell. Any other path stays quoted. See
+[`claude-code-hooks`](../claude-code-hooks/README.md#second_brain_node-on-windows)
+for the reasoning.
+
 ### What gets written to `~/.codex/hooks.json`
 
 ```json

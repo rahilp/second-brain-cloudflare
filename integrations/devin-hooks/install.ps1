@@ -53,10 +53,14 @@ $HomeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 $DevinConfig = if ($env:DEVIN_CONFIG_FILE) { $env:DEVIN_CONFIG_FILE } else { "" }
 $ConfigDir = Join-Path $HomeDir ".config\second-brain"
 $ConfigFile = Join-Path $ConfigDir "config.json"
+# SECOND_BRAIN_NODE: absolute path to node.exe, for a computer where node is
+# not on PATH (the desktop app's private runtime). It runs this installer's own
+# steps and is written into the registered hook command. Unset = `node`.
+$Node = if ($env:SECOND_BRAIN_NODE) { $env:SECOND_BRAIN_NODE } else { "node" }
 $Mode = "install"
 if ($Uninstall) { $Mode = "uninstall" }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command $Node -ErrorAction SilentlyContinue)) {
   Stop-WithError "Error: Node.js is required to run the hook scripts."
 }
 
@@ -64,7 +68,7 @@ if ($Check) {
   $env:NODE_USE_ENV_PROXY = if ($env:NODE_USE_ENV_PROXY) { $env:NODE_USE_ENV_PROXY } else { "1" }
   $PSNativeCommandUseErrorActionPreference = $false
   $ErrorActionPreference = "Continue"
-  & node (Join-Path $HooksDir "check.js")
+  & $Node (Join-Path $HooksDir "check.js")
   exit $LASTEXITCODE
 }
 
@@ -73,7 +77,7 @@ if ($Mode -eq "install") {
   if (Test-Path $ConfigFile) {
     $PSNativeCommandUseErrorActionPreference = $false
     $ErrorActionPreference = "Continue"
-    & node (Join-Path $HooksDir "write-credentials.js") --validate $ConfigFile 2>$null | Out-Null
+    & $Node (Join-Path $HooksDir "write-credentials.js") --validate $ConfigFile 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { $CredentialsUsable = $true }
     $ErrorActionPreference = "Stop"
   }
@@ -105,7 +109,7 @@ if ($Mode -eq "install") {
     try {
       $PSNativeCommandUseErrorActionPreference = $false
       $ErrorActionPreference = "Continue"
-      & node (Join-Path $HooksDir "write-credentials.js")
+      & $Node (Join-Path $HooksDir "write-credentials.js")
       $code = $LASTEXITCODE
     } finally {
       $env:TOKEN = $null
@@ -120,7 +124,7 @@ $MergeArgs = @((Join-Path $HooksDir "merge-config.js"), "--hooks-dir", $HooksDir
 if ($DevinConfig) { $MergeArgs = @((Join-Path $HooksDir "merge-config.js"), "--file", $DevinConfig, "--hooks-dir", $HooksDir, "--mode", $Mode) }
 $PSNativeCommandUseErrorActionPreference = $false
 $ErrorActionPreference = "Continue"
-& node @MergeArgs
+& $Node @MergeArgs
 $mergeCode = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
 if ($mergeCode -ne 0) { exit $mergeCode }
@@ -128,9 +132,9 @@ if ($mergeCode -ne 0) { exit $mergeCode }
 if ($Mode -eq "uninstall") {
   # Plaintext prompts staged for capture must not outlive the integration.
   # The capture spool is left alone instead: those are sessions the user
-  # already chose to save, waiting for a retry — deleting them would lose data.
+  # already chose to save, waiting for a retry - deleting them would lose data.
   # A failure prints its own warning with the path; uninstall still succeeds.
-  & node (Join-Path $HooksDir "prompt-store.js") --remove-store
+  & $Node (Join-Path $HooksDir "prompt-store.js") --remove-store
   Write-Host "Done. Credentials in $ConfigFile were left in place."
   exit 0
 }

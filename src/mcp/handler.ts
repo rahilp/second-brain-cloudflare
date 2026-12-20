@@ -28,6 +28,11 @@ export function createApiHandler() {
       const server = buildMcpServer(env, ctx, auth, clientProps, extractToken(request));
       const isToolsList = await isMcpToolsListRequest(request);
       const response = await createMcpHandler(server)(request, env, ctx);
+      // Only a POST carries a JSON-RPC message whose response body ends. A GET opens the
+      // standalone server-to-client SSE stream, which stays open indefinitely, so buffering it
+      // below (rewriteDailyLimitToolErrors reads the whole SSE body) would hang this request
+      // forever. Neither rewrite applies to it anyway: no tool result or tools/list rides on it.
+      if (request.method !== "POST") return response;
       // R3 continued: a D1 cap hit INSIDE a tool call never reaches the block above — the SDK's
       // own dispatch already caught it and turned it into a normal-looking CallToolResult whose
       // text is the raw D1 error ("D1_ERROR: ... daily row read/write limit ..."), see

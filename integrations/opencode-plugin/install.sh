@@ -29,6 +29,11 @@ CONFIG_FILE="$CONFIG_DIR/config.json"
 OPENCODE_DIR="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
 PLUGINS_DIR="$OPENCODE_DIR/plugins"
 TARGET="$PLUGINS_DIR/second-brain"
+# SECOND_BRAIN_NODE: absolute path to a node binary, for a computer where node
+# is not on PATH (the desktop app's private runtime). It runs this installer's
+# own steps, and is saved as "node" in OpenCode's second-brain.json so the
+# plugin's bridge scripts use it too. Unset = `node` from PATH.
+NODE_BIN="${SECOND_BRAIN_NODE:-node}"
 
 MODE="install"
 case "${1:-}" in
@@ -37,13 +42,13 @@ case "${1:-}" in
   -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
 esac
 
-if ! command -v node >/dev/null 2>&1; then
+if ! command -v "$NODE_BIN" >/dev/null 2>&1; then
   echo "Error: Node.js is required to run the plugin's bridge scripts." >&2
   exit 1
 fi
 
 if [[ "$MODE" == "check" ]]; then
-  NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}" exec node "$HOOKS_DIR/check.cjs"
+  NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}" exec "$NODE_BIN" "$HOOKS_DIR/check.cjs"
 fi
 
 if [[ "$MODE" == "install" ]]; then
@@ -66,7 +71,7 @@ if [[ "$MODE" == "install" ]]; then
       exit 1
     fi
     mkdir -p "$CONFIG_DIR"
-    WORKER_URL="$WORKER_URL" TOKEN="$TOKEN" CONFIG_FILE="$CONFIG_FILE" node - <<'NODEEOF'
+    WORKER_URL="$WORKER_URL" TOKEN="$TOKEN" CONFIG_FILE="$CONFIG_FILE" "$NODE_BIN" - <<'NODEEOF'
 const fs = require('fs');
 const { WORKER_URL, TOKEN, CONFIG_FILE } = process.env;
 let existing = {};
@@ -119,6 +124,11 @@ elif [[ -e "$TARGET" || -L "$TARGET" ]]; then
 fi
 
 ln -s "$HOOKS_DIR" "$TARGET"
+
+if [[ -n "${SECOND_BRAIN_NODE:-}" ]]; then
+  # The plugin runs inside OpenCode, which may not see this node on PATH.
+  OPENCODE_DIR="$OPENCODE_DIR" "$NODE_BIN" "$HOOKS_DIR/set-node.cjs"
+fi
 
 if [[ ! -f "$TARGET/index.js" ]]; then
   echo "Error: $TARGET/index.js is missing after linking. Check permissions and re-run." >&2

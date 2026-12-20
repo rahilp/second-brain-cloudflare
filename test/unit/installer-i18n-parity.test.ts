@@ -191,3 +191,81 @@ describe("the three strings a member-token install depends on", () => {
     }
   });
 });
+
+describe("the Second Brain CLI row", () => {
+  // The desktop app is for people who never open a terminal. Installing the
+  // command is the app's job (it brings its own Node.js), so no message on the
+  // row may send anyone to install a developer tool or to type something.
+  const rowKeys = [
+    "tools.cliSub",
+    "tools.cliDone",
+    "tools.cliDoneHere",
+    "tools.cliInstalling",
+    "tools.cliOffline",
+    "tools.cliNeedsMac",
+    "tools.cliNeedsLinux",
+    "tools.cliCantRun",
+    "tools.cliFailed",
+    "tools.notAvailable",
+    "tools.cliOtherBrain",
+    "tools.cliKept",
+  ];
+  const developerWords =
+    /\bnpm\b|\bnode(\.js)?\b|terminal|riga di comando|command[- ]line|\bcomando\b|\bcommands?\b|\brun:|\besegui:|\bsudo\b/i;
+
+  it("has every outcome in both languages, translated, and none left blank", () => {
+    for (const key of rowKeys) {
+      const english = String(enFlat.get(key));
+      const italian = String(itFlat.get(key));
+      expect(english.trim().length, `en ${key}`).toBeGreaterThan(0);
+      expect(italian.trim().length, `it ${key}`).toBeGreaterThan(0);
+      expect(italian, `it ${key} left in English`).not.toBe(english);
+    }
+  });
+
+  it("never tells anyone to install Node.js, open a terminal or run a command", () => {
+    for (const [name, catalog] of [["en", enFlat], ["it", itFlat]] as const) {
+      for (const key of rowKeys) {
+        expect(String(catalog.get(key)), `${name} ${key}`).not.toMatch(developerWords);
+      }
+    }
+  });
+
+  it("keeps the placeholders the screen fills in, in both languages", () => {
+    for (const catalog of [enFlat, itFlat]) {
+      expect(String(catalog.get("tools.cliDoneHere"))).toContain("{location}");
+      expect(String(catalog.get("tools.cliOtherBrain"))).toContain("{host}");
+    }
+  });
+
+  it("no longer has the copy that sent people to a terminal", () => {
+    for (const gone of [
+      "tools.configSavedNoNpm",
+      "tools.configSavedInstallFailed",
+      "tools.configSaved",
+      "tools.reopenTerminal",
+      "common.copyCommand",
+    ]) {
+      expect(enFlat.has(gone), `en ${gone}`).toBe(false);
+      expect(itFlat.has(gone), `it ${gone}`).toBe(false);
+    }
+  });
+
+  it("separates the outcomes that can be retried from the ones that cannot", () => {
+    // Offline and failed say to try again; the three that cannot run here do
+    // not, because clicking again would change nothing.
+    for (const [catalog, retry] of [
+      [enFlat, /try again|internet connection/i],
+      [itFlat, /riprova/i],
+    ] as const) {
+      for (const key of ["tools.cliOffline", "tools.cliFailed"]) {
+        expect(String(catalog.get(key)), key).toMatch(retry);
+      }
+    }
+    for (const catalog of [enFlat, itFlat]) {
+      for (const key of ["tools.cliNeedsMac", "tools.cliNeedsLinux", "tools.cliCantRun"]) {
+        expect(String(catalog.get(key)), key).not.toMatch(/try again|riprova/i);
+      }
+    }
+  });
+});

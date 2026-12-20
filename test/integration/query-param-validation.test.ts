@@ -242,11 +242,13 @@ describe("integer query parameters (#277)", () => {
     });
 
     /**
-     * The constraint that sets GRAPH_VIEW_MAX_NODES. This codebase holds itself
+     * The call-count budget at GRAPH_VIEW_MAX_NODES. The cap's binding constraint
+     * is the free plan's 10 ms CPU (see the docblock in src/graph/traverse.ts);
+     * this test pins the second limit, the call count. This codebase holds itself
      * to a self-imposed budget of ~50 D1/KV calls per invocation (the
      * platform's real ceiling is 1,000 D1/KV/Vectorize calls per invocation),
      * and buildGraph spends 1 + ceil(N/100) + ceil(N/50) D1 queries for N nodes
-     * plus one KV read for the config. That is what makes the node cap a
+     * plus one KV read for the config. That keeps the node cap a
      * deliberate limit rather than a taste question: at N=1634 the request
      * exceeds this codebase's self-imposed budget — costing more D1 calls and
      * CPU than allowed for, not actually failing the platform — with

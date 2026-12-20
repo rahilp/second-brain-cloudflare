@@ -19,6 +19,10 @@ set -euo pipefail
 HOOKS_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="$HOME/.config/second-brain"
 CONFIG_FILE="$CONFIG_DIR/config.json"
+# SECOND_BRAIN_NODE: absolute path to a node binary, for a computer where node
+# is not on PATH (the desktop app's private runtime). It runs this installer's
+# own steps and is written into the registered hook command. Unset = `node`.
+NODE_BIN="${SECOND_BRAIN_NODE:-node}"
 # The platform default config path is merge-config.js's own job; only an
 # explicit override is passed down.
 DEVIN_CONFIG="${DEVIN_CONFIG_FILE:-}"
@@ -30,20 +34,20 @@ case "${1:-}" in
   -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
 esac
 
-if ! command -v node >/dev/null 2>&1; then
+if ! command -v "$NODE_BIN" >/dev/null 2>&1; then
   echo "Error: Node.js is required to run the hook scripts." >&2
   exit 1
 fi
 
 if [[ "$MODE" == "check" ]]; then
-  NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}" exec node "$HOOKS_DIR/check.js"
+  NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}" exec "$NODE_BIN" "$HOOKS_DIR/check.js"
 fi
 
 if [[ "$MODE" == "install" ]]; then
   WORKER_URL="${1:-}"
   TOKEN="${2:-}"
   CREDENTIALS_USABLE=""
-  if [[ -f "$CONFIG_FILE" ]] && node "$HOOKS_DIR/write-credentials.js" --validate "$CONFIG_FILE" 2>/dev/null; then
+  if [[ -f "$CONFIG_FILE" ]] && "$NODE_BIN" "$HOOKS_DIR/write-credentials.js" --validate "$CONFIG_FILE" 2>/dev/null; then
     CREDENTIALS_USABLE=1
   fi
   if [[ -z "$WORKER_URL" && -z "$TOKEN" && -n "$CREDENTIALS_USABLE" ]]; then
@@ -63,7 +67,7 @@ if [[ "$MODE" == "install" ]]; then
       exit 1
     fi
     mkdir -p "$CONFIG_DIR"
-    WORKER_URL="$WORKER_URL" TOKEN="$TOKEN" CONFIG_FILE="$CONFIG_FILE" node "$HOOKS_DIR/write-credentials.js"
+    WORKER_URL="$WORKER_URL" TOKEN="$TOKEN" CONFIG_FILE="$CONFIG_FILE" "$NODE_BIN" "$HOOKS_DIR/write-credentials.js"
     chmod 600 "$CONFIG_FILE" 2>/dev/null || true
     echo "Wrote $CONFIG_FILE (mode 600)"
   fi
@@ -75,14 +79,14 @@ MERGE_ARGS=(--hooks-dir "$HOOKS_DIR" --mode "$MODE")
 if [[ -n "${DEVIN_CONFIG_FILE:-}" ]]; then
   MERGE_ARGS=(--file "$DEVIN_CONFIG" "${MERGE_ARGS[@]}")
 fi
-node "$HOOKS_DIR/merge-config.js" "${MERGE_ARGS[@]}"
+"$NODE_BIN" "$HOOKS_DIR/merge-config.js" "${MERGE_ARGS[@]}"
 
 if [[ "$MODE" == "uninstall" ]]; then
   # Plaintext prompts staged for capture must not outlive the integration.
   # The capture spool is left alone instead: those are sessions the user
   # already chose to save, waiting for a retry — deleting them would lose data.
   # A failure prints its own warning with the path; uninstall still succeeds.
-  node "$HOOKS_DIR/prompt-store.js" --remove-store || true
+  "$NODE_BIN" "$HOOKS_DIR/prompt-store.js" --remove-store || true
   echo "Done. Credentials in $CONFIG_FILE were left in place."
   exit 0
 fi

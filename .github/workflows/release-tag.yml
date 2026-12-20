@@ -7,12 +7,15 @@
 #    can never point at a commit that would build a different version.
 # 2. Tags main's current commit installer-v<version> and pushes the tag.
 # 3. Starts installer-release.yml on that tag.
+# 4. Starts mcp-registry-publish.yml on that same tag.
 #
-# Step 3 is explicit because a tag pushed with GITHUB_TOKEN does not trigger
-# other workflows (GitHub's recursion guard), while workflow_dispatch is
-# exempt. installer-release.yml decides everything from `github.ref`, which is
-# refs/tags/installer-v<version> here, so the run is identical to a tag push:
-# signed build, draft release, published once both platforms pass.
+# Steps 3 and 4 are explicit because a tag pushed with GITHUB_TOKEN does not
+# trigger other workflows (GitHub's recursion guard), while workflow_dispatch
+# is exempt. installer-release.yml decides everything from `github.ref`, which
+# is refs/tags/installer-v<version> here, so the run is identical to a tag
+# push: signed build, draft release, published once both platforms pass.
+# The registry publish is separate. If starting it fails, this workflow still
+# succeeds and the installer release is unaffected.
 name: Release tag
 
 on:
@@ -24,7 +27,7 @@ on:
 
 permissions:
   contents: write # push the tag
-  actions: write # start installer-release.yml
+  actions: write # start the installer and registry workflows
 
 concurrency:
   group: release-tag
@@ -68,3 +71,8 @@ jobs:
           set -euo pipefail
           gh workflow run installer-release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
           echo "::notice::Started installer-release.yml on $TAG: https://github.com/$GITHUB_REPOSITORY/actions/workflows/installer-release.yml"
+          if gh workflow run mcp-registry-publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"; then
+            echo "::notice::Started mcp-registry-publish.yml on $TAG: https://github.com/$GITHUB_REPOSITORY/actions/workflows/mcp-registry-publish.yml"
+          else
+            echo "::warning::Could not start mcp-registry-publish.yml on $TAG. The installer release is unaffected."
+          fi

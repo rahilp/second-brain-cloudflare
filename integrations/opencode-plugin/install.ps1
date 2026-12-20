@@ -59,9 +59,14 @@ $ConfigFile = Join-Path $ConfigDir "config.json"
 $OpencodeDir = if ($env:OPENCODE_CONFIG_DIR) { $env:OPENCODE_CONFIG_DIR } elseif ($env:XDG_CONFIG_HOME) { Join-Path $env:XDG_CONFIG_HOME "opencode" } else { Join-Path $HomeDir ".config/opencode" }
 $PluginsDir = Join-Path $OpencodeDir "plugins"
 $Target = Join-Path $PluginsDir "second-brain"
+# SECOND_BRAIN_NODE: absolute path to node.exe, for a computer where node is
+# not on PATH (the desktop app's private runtime). It runs this installer's own
+# steps, and is saved as "node" in OpenCode's second-brain.json
+# so the plugin's bridge scripts use it too. Unset = `node`.
+$Node = if ($env:SECOND_BRAIN_NODE) { $env:SECOND_BRAIN_NODE } else { "node" }
 $Mode = if ($Uninstall) { "uninstall" } else { "install" }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command $Node -ErrorAction SilentlyContinue)) {
   Stop-WithError "Error: Node.js is required to run the plugin's bridge scripts."
 }
 
@@ -69,7 +74,7 @@ if ($Check) {
   $PSNativeCommandUseErrorActionPreference = $false
   $ErrorActionPreference = "Continue"
   if (-not $env:NODE_USE_ENV_PROXY) { $env:NODE_USE_ENV_PROXY = "1" }
-  & node (Join-Path $HooksDir "check.cjs")
+  & $Node (Join-Path $HooksDir "check.cjs")
   exit $LASTEXITCODE
 }
 
@@ -80,7 +85,7 @@ function Invoke-NodeScript {
     Set-Content -Path $tmp -Value $Script -Encoding utf8
     $PSNativeCommandUseErrorActionPreference = $false
     $ErrorActionPreference = "Continue"
-    & node $tmp 2>&1 | Out-Host
+    & $Node $tmp 2>&1 | Out-Host
     return $LASTEXITCODE
   } finally {
     Remove-Item -Force -ErrorAction SilentlyContinue $tmp
@@ -128,7 +133,7 @@ if ($Mode -eq "uninstall") {
   } elseif (Remove-OurInstall) {
     Write-Host "Removed $Target"
   } else {
-    Stop-WithError "Refusing to remove $Target: it is not a Second Brain plugin."
+    Stop-WithError "Refusing to remove ${Target}: it is not a Second Brain plugin."
   }
   Write-Host "Done. Credentials in $ConfigFile were left in place."
   exit 0
@@ -162,7 +167,7 @@ New-Item -ItemType Directory -Force -Path $PluginsDir | Out-Null
 
 if (Test-Path -LiteralPath $Target) {
   if (-not (Remove-OurInstall)) {
-    Stop-WithError "Refusing to replace $Target: it is not a Second Brain plugin."
+    Stop-WithError "Refusing to replace ${Target}: it is not a Second Brain plugin."
   }
 }
 
@@ -188,6 +193,12 @@ if (-not $linked) {
   Write-Host "Copied the plugin to $Target (junction unavailable)."
 } else {
   Write-Host "Linked $Target -> $HooksDir"
+}
+
+if ($env:SECOND_BRAIN_NODE) {
+  # The plugin runs inside OpenCode, which may not see this node on PATH.
+  $env:OPENCODE_DIR = $OpencodeDir
+  & $Node (Join-Path $HooksDir "set-node.cjs")
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $Target "index.js"))) {

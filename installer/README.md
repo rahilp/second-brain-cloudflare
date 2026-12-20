@@ -5,7 +5,7 @@ The no-terminal way to get a Second Brain. A small desktop app (Tauri v2: Rust c
 1. **First run — setup.** Walks through six plain-language screens and provisions a complete Second Brain into the **user's own Cloudflare account** using Cloudflare's REST API directly. No wrangler, no Node runtime, no git — the app bundles the exact Worker build it ships with and deploys it over HTTPS. Users who already have a Second Brain (set up on another computer, or deployed the git way) take the **"Already have a Second Brain?"** path instead, which offers two routes. **Sign in with Cloudflare** finds the brain for them: it reads the account's Worker list and identifies the brain from its *bindings* (a Vectorize index named `second-brain-vectors` plus a D1 database) rather than from anything the Worker says about itself over HTTP — a Worker can forge an HTTP response, but not its own bindings, and whatever is picked is what the user's password gets sent to. **Enter the address myself** is unchanged and still involves no Cloudflare sign-in: address + password, validated against the live Worker (`/health`, falling back to `/count` for deployments that predate the health endpoint). Either way nothing in the account is written, and the user types their own password — Cloudflare secrets are write-only, so an existing `AUTH_TOKEN` can never be read back.
 2. **Every run after — the app.** Boots straight into the user's own Worker-hosted dashboard in a native window, pre-authenticated from OS-secure storage, with a **Connection details** window (menu bar → Connections, or the tray icon) that always shows the two URLs they need: their dashboard address and their `/mcp` connector link.
 
-Non-technical users should download the signed installers from the [latest GitHub Release](../../../releases/latest) — everything below is for developers and maintainers.
+Non-technical users should download the signed installers from the [latest GitHub Release](https://github.com/rahilp/second-brain-cloudflare/releases/latest) — everything below is for developers and maintainers.
 
 ---
 
@@ -15,7 +15,7 @@ Non-technical users should download the signed installers from the [latest GitHu
 
 | What | Why | Install |
 | --- | --- | --- |
-| Rust (stable, 1.82+) | the app core | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
+| Rust (stable, 1.94+) | the app core | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
 | Node.js 20+ | UI build + Worker bundling | [nodejs.org](https://nodejs.org) |
 | Tauri system deps | webview toolchain | macOS: Xcode Command Line Tools (`xcode-select --install`). Windows: [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) + [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (preinstalled on Windows 10 1803+). |
 
@@ -45,6 +45,8 @@ $env:SECOND_BRAIN_DRY_RUN="1"; npm run tauri dev  # Windows PowerShell
 ```
 
 Dry-run mode fakes every Cloudflare call (short pauses, canned results), skips the browser sign-in, and never touches the keychain or real tool configs. A "Demo mode" badge shows in the corner.
+
+Extra switches show states that depend on the computer: `SECOND_BRAIN_DEMO_NO_NODE=1` plays the one-time Node.js download, `SECOND_BRAIN_DEMO_CLI_OTHER_BRAIN=1` makes "Set up CLI" ask whether to switch from a different Second Brain, `SECOND_BRAIN_DEMO_OLD_MAC=1` shows the note for a Mac too old for automatic session saving, `SECOND_BRAIN_DEMO_CLI=<outcome>` (`installed`, `installedHere`, `offline`, `needsNewerMac`, `needsNewerLinux`, `cantRun`, `failed`) makes "Set up CLI" end that way (with `SECOND_BRAIN_DEMO_NO_NODE=1` it plays the download first), and `SECOND_BRAIN_DEMO_HOOKS=<outcome>` (`runtimeOffline`, `runtimeNeedsNewerMac`, `runtimeCantRun`, `failed`, `needsAttention`, `otherBrain`, ...) makes Connect report that result. All write nothing.
 
 ### Test against a real Cloudflare account
 
@@ -204,6 +206,8 @@ First: make your change on a feature branch, commit, and push it. Then:
 | **Actions → Release tag → Run workflow** | The same finisher without a checkout (from the browser or phone): checks `main` is at that version, tags it, and starts the installer release. |
 
 The scripts require a clean working tree (commit first), tag `origin/main`'s exact commit after fetching (never local `main`), and verify the merged version matches before tagging. Version args accept an explicit `x.y.z` or a `patch`/`minor`/`major` keyword. Prefix any command with `DRY_RUN=1` to preview without touching git or GitHub.
+
+Pushing an `installer-vX.Y.Z` tag also publishes that version to the official MCP Registry (`io.github.rahilp/second-brain`). The publish workflow writes `server.json`'s `version` from the tag, then validates and publishes; a release does not edit `server.json`. It signs in with GitHub OIDC (`mcp-publisher login github-oidc`), so there is no registry token to store. The registry run is separate from the desktop build: if the registry rejects the publish, the installer release still completes. A tag that is not `installer-v` plus `x.y.z` (an `installer-v0.0.x-test` pipeline check) is not sent to the registry.
 
 For a Worker change meant for everyone, `deploy:all` is the one-shot; the [Worker versioning](#worker-versioning) section below explains why app users need the app release to receive it.
 
