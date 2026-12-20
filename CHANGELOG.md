@@ -7,6 +7,9 @@ All notable changes to Second Brain are documented here. Version numbers match `
 **New**
 
 - Settings has a Clickable links switch, off by default. Turning it on makes `http` and `https` addresses in memory cards and the detail sheet open in a new tab. Other schemes stay plain text.
+- The dashboard has a Kanban tab for `#task` memories. Columns follow To Do, In Progress, In Review, Blocked, and Done. Cards can be dragged on a desktop or moved with the control on each card on a phone. Project, tag, and text filters sit above the board. Moves rewrite workflow tags through the existing update API and leave every other tag in place. As in the open loops queue, tasks tagged as agent logs (`claude-response`, `codex-response`, `devin-response`, `build-log`, or `resume-playbook`) are left off the board.
+- Memories has a Task visibility control. It includes all tasks by default, so the current view does not change. It can also exclude done tasks or exclude every task, and the same choice applies to both the list and the graph. Choosing `task:done` or `task` in the tag filter switches the control so those rows still appear.
+- Settings has a Kanban board switch, on by default. Turning it off hides the Kanban tab, skips Kanban fetches, and returns Memories to the unfiltered list and graph.
 
 ## [4.2.4] - 2026-12-22
 

@@ -11,6 +11,7 @@ function init() {
   // projection this user last chose rather than snapping to it after paint.
   initMemoryView()
   if (typeof applyClickableLinksEnabled === 'function') applyClickableLinksEnabled()
+  if (typeof applyKanbanEnabled === 'function') applyKanbanEnabled()
   if (typeof renderAboutCredits === 'function') renderAboutCredits()
   if (typeof renderDownloadButton === 'function') renderDownloadButton()
   // Auto-populate URL from the current page origin (UI is hosted on the same Worker)

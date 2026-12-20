@@ -534,7 +534,9 @@ function renderRecent(entries) {
   renderedEntries = entries
   const list = document.getElementById('recent-list')
   if (!entries.length) {
-    list.innerHTML = `<div class="empty-state"><i class="ti ti-brain"></i><span>${escHtml(t('memories.empty'))}</span></div>`
+    const emptyKey = Array.isArray(allEntries) && allEntries.length > 0 ? 'memories.filterEmpty' : 'memories.empty'
+    const emptyText = emptyKey === 'memories.filterEmpty' ? t('memories.filterEmpty') : t('memories.empty')
+    list.innerHTML = `<div class="empty-state"><i class="ti ti-brain"></i><span>${escHtml(emptyText)}</span></div>`
     // In this branch too: a filter that empties the list must still leave the
     // bar and the Select button correct rather than showing the last count.
     renderBulkBar()

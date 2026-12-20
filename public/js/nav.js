@@ -29,13 +29,33 @@ async function loadTags() {
   } catch {}
 }
 
+function syncTaskVisibilityControl() {
+  const el = document.getElementById('task-visibility-recent')
+  if (el) el.value = selectedTaskVisibility
+}
+
+function onTaskVisibilityChange(value) {
+  selectedTaskVisibility = value === 'exclude-tasks' || value === 'exclude-done' ? value : 'all'
+  syncTaskVisibilityControl()
+  if (currentTab !== 'memories') return
+  if (memoryView === 'graph' && typeof loadGraph === 'function') loadGraph()
+  else applyRecentFilters()
+}
+
 function onTagChange(tag) {
   selectedTag = tag
+  if (typeof isKanbanEnabled !== 'function' || isKanbanEnabled()) {
+    selectedTaskVisibility = taskVisibilityForTag(selectedTaskVisibility, tag)
+    syncTaskVisibilityControl()
+  }
   ;['tag-filter-recent', 'tag-filter-recall'].forEach((id) => {
     const el = document.getElementById(id)
     if (el) el.value = tag
   })
-  if (currentTab === 'memories') applyRecentFilters()
+  if (currentTab === 'memories') {
+    if (memoryView === 'graph' && typeof loadGraph === 'function') loadGraph()
+    else applyRecentFilters()
+  }
 }
 
 function onTimeRangeChange(val) {
@@ -77,10 +97,14 @@ function applyRecentFilters() {
     }
     entries = entries.filter((e) => e.created_at >= cutoff)
   }
+  if (typeof isKanbanEnabled !== 'function' || isKanbanEnabled()) {
+    entries = entries.filter((e) => memoryPassesTaskVisibility(e, selectedTaskVisibility))
+  }
   renderRecent(entries)
 }
 
 function switchTab(tab) {
+  if (tab === 'kanban' && typeof isKanbanEnabled === 'function' && !isKanbanEnabled()) tab = 'home'
   const previousTab = currentTab
   currentTab = tab
   document.querySelectorAll('.screen').forEach((s) => s.classList.remove('active'))
@@ -95,6 +119,7 @@ function switchTab(tab) {
   // The registry is small and changes rarely, but a project created from an AI
   // tool while this window sat open is exactly what someone arriving here wants.
   // Pressing the tab you are already on is the way back out of a project.
+  if (tab === 'kanban' && typeof loadKanbanBoard === 'function' && (typeof isKanbanEnabled !== 'function' || isKanbanEnabled())) loadKanbanBoard()
   if (tab === 'projects' && typeof loadProjects === 'function') {
     if (previousTab === 'projects' && typeof backToProjects === 'function') backToProjects()
     else loadProjects()
@@ -146,9 +171,13 @@ function setMemoryView(mode) {
   document.getElementById('recent-list').hidden = graphing
   document.getElementById('mem-graph').hidden = !graphing
   // Time and tag narrow a list; the graph draws its own slice of the corpus and
-  // would silently ignore them, so they step aside for the legend.
+  // would silently ignore them, so they step aside for the legend. Task
+  // visibility still applies to the graph, so that control stays on screen,
+  // unless the board is off, which takes the control away with it.
   document.getElementById('mem-filters').hidden = graphing
   document.getElementById('mem-legend').hidden = !graphing
+  const taskVis = document.getElementById('task-visibility-recent')
+  if (taskVis) taskVis.hidden = typeof isKanbanEnabled === 'function' && !isKanbanEnabled()
   // Selection is over what is ON SCREEN, and the graph has no cards on it. The
   // mode and its set leave with the list rather than staying live over rows
   // nobody can see: #mem-select-btn is a sibling of #mem-filters and
