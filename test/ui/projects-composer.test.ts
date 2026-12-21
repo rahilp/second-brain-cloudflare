@@ -161,6 +161,22 @@ describe("capturing into a project", () => {
     expect(post(h).body.content).toBe("Decided to ship on Friday");
   });
 
+  it("leaves links, non-ASCII words and hashtags intact for the Worker to parse", async () => {
+    const h = boot({ "POST /capture": { body: { ok: true, id: "e1", tags: ["launch"] } } });
+    const text = "See https://example.org/guide#setup and [intro](#start), #café #launch";
+    await capture(h, text);
+    expect(post(h).body.content).toBe(text);
+    expect(post(h).body.tags).toEqual([]);
+    expect(h.els.get("home-more").children[0].innerHTML).toContain("launch");
+  });
+
+  it("lets the Worker keep hashtags past the tag limit in the note", async () => {
+    const h = boot();
+    const text = "Plan " + Array.from({ length: 65 }, (_, i) => "#item" + i).join(" ");
+    await capture(h, text);
+    expect(post(h).body).toMatchObject({ content: text, tags: [] });
+  });
+
   it("sends none when none is chosen", async () => {
     const h = boot();
     await h.ctx.loadComposerProjects();
