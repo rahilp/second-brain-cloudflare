@@ -197,6 +197,27 @@ describe("capturing into a project", () => {
     expect("workspace" in post(h).body).toBe(false);
   });
 
+  it.each([
+    [400, "Invalid project"],
+    [429, "daily_limit"],
+    [500, "Internal error"],
+  ])("keeps the draft and shows a failed save on HTTP %i", async (status, error) => {
+    const h = boot({ "POST /capture": { status, body: { ok: false, error } } });
+    const draft = "  Decided to ship on Friday\n  with a rollback plan  ";
+    await capture(h, draft);
+    expect(h.els.get("home-field").value).toBe(draft);
+    expect(h.els.get("home-field").disabled).toBe(false);
+    expect(h.els.get("home-more").innerHTML).toContain("could not save");
+    expect(h.appended).toHaveLength(0);
+  });
+
+  it("still clears an acknowledged duplicate and explains why it was skipped", async () => {
+    const h = boot({ "POST /capture": { body: { ok: false, duplicate: true, matchId: "e1" } } });
+    await capture(h);
+    expect(h.els.get("home-field").value).toBe("");
+    expect(h.els.get("home-more").innerHTML).toContain("already kept");
+  });
+
   it("says which project the memory went to", async () => {
     const h = boot();
     await h.ctx.loadComposerProjects();

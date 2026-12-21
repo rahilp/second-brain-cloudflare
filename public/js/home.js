@@ -254,6 +254,9 @@ async function submitHome() {
       receipts.innerHTML = `<p class="inline-error">${escHtml(t('home.tooLong'))}</p>`
       return
     }
+    // A duplicate is acknowledged with ok:false. Other refusals (including
+    // daily_limit) must leave the draft in place, just like a network error.
+    if (result?.ok !== true && result?.duplicate !== true) throw new Error('Capture rejected')
     field.value = ''
     autoResize(field)
     if (result.duplicate) {
