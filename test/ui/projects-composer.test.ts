@@ -23,6 +23,7 @@ const SCRIPTS = [
   "public/js/recall.js",
   "public/js/recent.js",
   "public/js/remember.js",
+  "public/js/undo.js",
   "public/js/memory-crud.js",
   "public/js/projects.js",
   "public/js/home.js",
@@ -150,6 +151,43 @@ describe("capturing into a project", () => {
     await h.ctx.submitHome();
   }
   const post = (h: any) => h.calls.find((c: any) => c.method === "POST" && c.path === "/capture");
+
+  describe("Undo after capture", () => {
+    const clickAction = (h: ReturnType<typeof boot>) => h.appended.at(-1).querySelector(".app-toast-action").onclick();
+
+    it.each(["merged", "replaced"])("uses version history for a %s memory", async (action) => {
+      const h = boot({
+        "POST /capture": { body: { ok: true, id: "existing", action } },
+        "POST /undo": { body: { ok: true, status: "reverted", recreatedIncomingId: action === "merged" ? "incoming" : undefined } },
+        "GET /entry": { body: { ok: true, entry: { id: "incoming" } } },
+      });
+      await capture(h);
+      await clickAction(h);
+      expect(h.calls.map((c) => c.path)).toEqual(["/capture", "/undo"]);
+      expect(h.calls[1].body).toEqual({ id: "existing" });
+      expect(h.toastHtml()).toContain("Undone");
+      if (action === "merged") {
+        let opened: string | undefined;
+        h.ctx.openView = (entry: { id: string }) => { opened = entry.id; };
+        await clickAction(h);
+        await drain();
+        expect(h.calls.at(-1)?.query.get("id")).toBe("incoming");
+        expect(opened).toBe("incoming");
+      }
+    });
+
+    it.each([
+      { status: 200, body: { ok: true, trash: true }, message: "Moved to the trash" },
+      { status: 200, body: { ok: true, trash: false }, message: "Too large for the trash" },
+      { status: 403, body: { ok: false, error: "Cannot forget this memory" }, message: "Cannot forget this memory" },
+    ])("reports the actual result of forgetting a new memory: $message", async ({ status, body, message }) => {
+      const h = boot({ "POST /forget": { status, body } });
+      await capture(h);
+      await clickAction(h);
+      expect(h.calls[1]).toMatchObject({ path: "/forget", body: { id: "e1" } });
+      expect(h.toastHtml()).toContain(message);
+    });
+  });
 
   it("sends the chosen project with the capture", async () => {
     const h = boot();
