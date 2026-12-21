@@ -2,6 +2,12 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
+## [Unreleased]
+
+**New**
+
+- Settings has a Clickable links switch, off by default. Turning it on makes `http` and `https` addresses in memory cards and the detail sheet open in a new tab. Other schemes stay plain text.
+
 ## [4.2.4] - 2026-12-22
 
 **Fixes**

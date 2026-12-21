@@ -650,8 +650,8 @@ function makeRecentCard(entry, { selectable = true } = {}) {
     selectBox +
     `
 <div class="card-content" style="cursor: pointer;">
-  <div class="card-title">${escHtml(title)}</div>
-  ${preview ? `<div class="card-preview">${escHtml(preview)}</div>` : ''}
+  <div class="card-title">${typeof memoryDisplayHtml === 'function' ? memoryDisplayHtml(title) : escHtml(title)}</div>
+  ${preview ? `<div class="card-preview">${typeof memoryDisplayHtml === 'function' ? memoryDisplayHtml(preview) : escHtml(preview)}</div>` : ''}
 </div>
 <div class="card-footer">
   <div class="card-meta">
@@ -702,7 +702,13 @@ function makeRecentCard(entry, { selectable = true } = {}) {
     }
   }
   overflow.addEventListener('click', (ev) => ev.stopPropagation())
-  card.querySelector('.card-content').onclick = () => openView({ id: entry.id, content: entry.content, tags }, card)
+  card.querySelector('.card-content').onclick = (ev) => {
+    const open = () => openView({ id: entry.id, content: entry.content, tags }, card)
+    if (typeof memoryCardContentClick === 'function') memoryCardContentClick(ev, open)
+    else open()
+  }
+  if (typeof bindMemoryLinkClicks === 'function') bindMemoryLinkClicks(card)
+  if (typeof syncMemoryCardLinks === 'function') syncMemoryCardLinks(card, entry.content)
   card.querySelector('.edit-btn').onclick = () => openEdit(entry.id, entry.content, tags)
   // Last, so it runs over the finished markup and after the handlers it
   // disables. GET /list reports `can_edit` per row; without reading it here a
