@@ -436,6 +436,32 @@ describe("core.buildSessionCaptureBody", () => {
     expect(body.content).not.toContain("User: one");
     expect(body.content).toContain("User: four");
   });
+  it("keeps the final decision and its preceding question when an earlier paste fills the budget", () => {
+    const turns = ["Use Redis. " + "sample ".repeat(400), "Does this work on D1?", "Use D1 instead."];
+    const { content } = core.buildSessionCaptureBody(turns, meta);
+    expect(content).toHaveLength(core.CAPTURE_MAX_CONTENT_CHARS);
+    expect(content.startsWith("Codex session in brain-app, 2026-09-27\n\nUser: Use Redis.")).toBe(true);
+    expect(content.endsWith("…\n\nUser: Does this work on D1?\n\nUser: Use D1 instead.")).toBe(true);
+  });
+  it("redacts spans across user turns before making room for the newest turn", () => {
+    const label = "PRIVATE KEY";
+    const turns = ["x".repeat(2000) + ` -----BEGIN ${label}-----\nfirst`, `second\n-----END ${label}-----`, "Done."];
+    const { content } = core.buildSessionCaptureBody(turns, meta);
+    expect(content).not.toContain("second");
+    expect(content.endsWith("User: Done.")).toBe(true);
+  });
+  it("treats a pasted chat log as part of the last turn", () => {
+    const turns = ["older", "Review this log:\n\nUser: " + "a".repeat(2000)];
+    const { content } = core.buildSessionCaptureBody(turns, meta);
+    expect(content).toContain("User: Review this log:\n\nUser: ");
+  });
+  it("clips an oversized last turn or header without splitting a surrogate pair", () => {
+    const prefix = "Codex session in brain-app, 2026-09-27\n\nUser: ";
+    const { content } = core.buildSessionCaptureBody(["older", "a🌍bc"], meta, { maxChars: prefix.length + 3 });
+    expect(content).toBe(prefix + "a…");
+    const longHeader = core.buildSessionCaptureBody(["hello"], { ...meta, projectName: "x".repeat(2000) });
+    expect(longHeader.content.length).toBeLessThanOrEqual(core.CAPTURE_MAX_CONTENT_CHARS);
+  });
   it("redacts and then applies the hard cap, in that order", () => {
     const ownToken = "own-" + "f".repeat(16);
     const turn = `${ownToken} `.repeat(400);

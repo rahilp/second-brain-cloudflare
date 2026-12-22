@@ -1037,22 +1037,32 @@ function captureEnabled(env, perClientVar) {
   return true;
 }
 
-/**
- * Header first ("<hostLabel> session in <project>, <date>"), then up to the
- * last `wantUserTurns` user turns the caller extracted, oldest first. Redacted
- * after assembly (so a longer token or provider key growing under redaction is
- * still caught by the final cap), then hard-capped — this is a much smaller
- * budget than a full transcript, so the cap is a safety net, not the primary
- * fit like it is in claude-code-hooks' formatSession.
- */
+function clipCapture(text, limit) {
+  if (limit <= 0) return '';
+  if (text.length <= limit) return text;
+  return text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
+
+/** Spend the budget newest first, then display the retained turns in conversation order. */
 function buildSessionCaptureBody(userTurns, meta, { maxChars = CAPTURE_MAX_CONTENT_CHARS, wantUserTurns = CAPTURE_WANT_USER_TURNS } = {}) {
   const date = (meta.timestamp || new Date().toISOString()).slice(0, 10);
   const project = meta.projectName ?? meta.project ?? 'an unknown project';
   const header = `${meta.hostLabel} session in ${project}, ${date}`;
-  const kept = userTurns.slice(-wantUserTurns);
-  const rendered = kept.length ? `${header}\n\n${kept.map((t) => `User: ${t}`).join('\n\n')}` : header;
-  let content = redactSecrets(rendered, meta.token);
-  if (content.length > maxChars) content = content.slice(0, maxChars - 1) + '…';
+  const parts = [header, ...userTurns.slice(-wantUserTurns)];
+  // A redaction can span turns. Keep the boundaries distinct from any
+  // pasted chat log, then restore the normal separator after redaction.
+  const separator = '\n\nUser: ';
+  let boundary = separator;
+  while (parts.some((part) => part.includes(boundary))) boundary += '\t'.repeat(boundary.length);
+  const [title, ...turns] = redactSecrets(parts.join(boundary), meta.token).split(boundary);
+  const prefix = clipCapture(title, maxChars);
+  let tail = '';
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const available = maxChars - prefix.length - tail.length - separator.length;
+    if (available <= 0) break;
+    tail = separator + clipCapture(turns[i], available) + tail;
+  }
+  const content = prefix + tail;
   const rawName = meta.projectName ?? meta.project;
   const body = { content, source: meta.source, tags: rawName ? [rawName] : [], workspace: meta.workspace };
   if (meta.project) body.project = meta.project;
