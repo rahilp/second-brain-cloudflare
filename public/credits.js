@@ -13,6 +13,7 @@ window.SB_CREDITS = {
     { name: "vchaindz", github: "vchaindz" },
     { name: "wtfashwin", github: "wtfashwin" },
     { name: "therealfreddied", github: "therealfreddied" },
+    { name: "retinapeg", github: "retinapeg" },
   ],
 };
 
