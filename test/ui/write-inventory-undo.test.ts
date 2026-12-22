@@ -84,8 +84,7 @@ function functionBlocks(src: string): Array<{ name: string; body: string }> {
  */
 const ALLOWLIST: Record<string, string> = {
   "public/js/memory-crud.js:openDeleteForeverConfirm": "Delete forever is permanent; it is never offered an undo.",
-  "public/js/api.js:apiCapture": "a thin POST helper with no toast of its own; its one caller, home.js's submitHome, wires the undo itself (see below).",
-  "public/js/home.js:submitHome": "a fresh capture has no earlier version to POST /undo to, so its own Undo action calls /forget directly and shows a second toast saying so, rather than going through undoToast.",
+  "public/js/api.js:apiCapture": "a thin POST helper with no toast of its own; its one caller, home.js's submitHome, wires the undo itself.",
   // Reserved per the spec's own list, for a future call site: share has its
   // own undo (api.js's toggleEntryLayer) and integrations disconnect is
   // recovered from the trash view, not from an undo toast. Neither currently
