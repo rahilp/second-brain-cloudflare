@@ -236,13 +236,10 @@ async function submitHome() {
   field.disabled = true
   const receipts = document.getElementById('home-more')
   try {
+    // The Worker distinguishes hashtags from URL fragments, Markdown links
+    // and code, and keeps any tags over the limit in the text.
     const tags = []
-    const tagRe = /#([a-zA-Z][\w-]*)/g
-    let m
-    while ((m = tagRe.exec(text)) !== null) tags.push(m[1])
-    const content = text.replace(/#[a-zA-Z][\w-]*/g, '').trim() || text
-
-    const result = await apiCapture(content, tags, 'web-ui', homeLayer, selectedComposerProject())
+    const result = await apiCapture(text, tags, 'web-ui', homeLayer, selectedComposerProject())
     // Rejected before anything is cleared: the too-large reply promises "your
     // text is still here", so the field keeps it exactly like a network
     // failure below does, and this is not a receipt (nothing was stored).
