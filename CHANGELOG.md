@@ -2,7 +2,14 @@
 
 All notable changes to Second Brain are documented here. Version numbers match `SB_VERSION` in `src/env.ts` and the desktop app release.
 
-## [Unreleased]
+## [4.2.4] - 2026-12-22
+
+**Fixes**
+
+- Undo after saving from the dashboard's Home no longer trashes an existing memory. When the new note had been merged into a memory or had replaced one, Undo sent that memory to the trash. It now restores the earlier version. Undo on a brand-new note also reports what actually happened: moved to the trash, deleted for good because it was too large, or refused. Thanks to @retinapeg (#461).
+- Home keeps what you typed when a save fails, for example at the daily limit or on a server error. Before, only a lost connection or an oversized note kept the text. Thanks to @retinapeg (#460).
+- Saving from Home no longer cuts `#setup` out of a link such as `guide#setup`, or part of a word such as `#café`. Home now sends the text as typed and the Worker finds the hashtags, by the same rules as `remember`. Thanks to @retinapeg (#462).
+- A long session capture from the Codex CLI, Cursor, Devin or OpenCode integration keeps your latest messages. Before, one long earlier message could use up the 2,000 characters and push out the final decision. Thanks to @retinapeg (#463).
 
 **Other**
 
