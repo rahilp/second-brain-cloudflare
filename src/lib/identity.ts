@@ -31,6 +31,32 @@ export async function hashToken(token: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Hashes of tokens this isolate has verified. Never grants access: see wasVerifiedHere. */
+const verifiedHashes = new Set<string>();
+const MAX_VERIFIED = 1000;
+
+/**
+ * Whether this isolate has seen the token pass. It only exempts the token from
+ * the failed-sign-in pause (src/lib/auth-rate-limit.ts); the request still has
+ * to resolve an identity like any other.
+ */
+export async function wasVerifiedHere(token: string): Promise<boolean> {
+  return verifiedHashes.has(await hashToken(token));
+}
+
+/** Test seam: the set above is module-scoped. */
+export function resetVerifiedTokens(): void {
+  verifiedHashes.clear();
+}
+
+/**
+ * What ties an OAuth connection to the member token that approved it: a prefix
+ * of the token's hash, stored in the grant's encrypted props at sign-in.
+ */
+export function credentialStamp(tokenHash: string): string {
+  return tokenHash.slice(0, 32);
+}
+
 /**
  * `Authorization: Bearer <token>` and nothing else.
  *
@@ -83,6 +109,7 @@ const LAST_USED_UPDATE_SQL =
 // Resolve identity after ensuring the v3 schema and tenancy rows exist.
 const IDENTITY_BY_ID_SQL =
   `SELECT u.id AS userId, u.role AS role, u.default_share AS defaultShare,` +
+  ` u.token_hash AS tokenHash, u.connections_reset_at AS connectionsResetAt,` +
   ` p.id AS personalWorkspaceId, ${COMPANY_WORKSPACES_SELECT}` +
   IDENTITY_FROM +
   ` WHERE u.id = ? AND u.suspended = 0 AND (u.removed_at IS NULL OR u.removed_at = 0)` +
@@ -143,6 +170,10 @@ export async function resolveIdentityFromToken(token: string, env: Env): Promise
       env.DB.prepare(LAST_USED_UPDATE_SQL).bind(now, tokenHash, now, LAST_USED_THROTTLE_MS),
     ]);
     const row = read?.results?.[0];
+    if (row) {
+      if (verifiedHashes.size >= MAX_VERIFIED) verifiedHashes.clear();
+      verifiedHashes.add(tokenHash);
+    }
     return row ? rowToIdentity(row) : null;
   } catch (e) {
     // A last-used write must not make authentication fail; retry the read alone.
@@ -155,8 +186,14 @@ export async function resolveIdentityFromToken(token: string, env: Env): Promise
 /**
  * Resolve a user id to a full Identity. Maps the OAuth legacy sentinel "owner"
  * to the bootstrap admin row so browser OAuth grants keep working after P1b.
+ *
+ * Pass `grant` when the id came from an OAuth connection. Resetting a member's
+ * token deletes their grants from KV, but KV is eventually consistent and a
+ * refresh or sign-in already under way can write one back afterwards. The stamp
+ * is checked against D1, so such a connection is refused whatever KV holds. A
+ * grant from before stamps existed is accepted until that member's first reset.
  */
-export async function resolveIdentityByUserId(env: Env, userId: string): Promise<Identity | null> {
+export async function resolveIdentityByUserId(env: Env, userId: string, grant?: { stamp?: string }): Promise<Identity | null> {
   if (!userId) return null;
   await ensureIdentityReady(env);
   let id = userId;
@@ -166,8 +203,13 @@ export async function resolveIdentityByUserId(env: Env, userId: string): Promise
   }
   const row = await env.DB.prepare(IDENTITY_BY_ID_SQL)
     .bind(id)
-    .first<{ userId: string; role: string; defaultShare: string | null; personalWorkspaceId: string; companyWorkspaces: string | null }>();
+    .first<IdentityRow & { tokenHash: string; connectionsResetAt: number | null }>();
   if (!row) return null;
+  // "owner" grants were approved with AUTH_TOKEN, which a reset does not change.
+  if (grant && userId !== "owner") {
+    const current = grant.stamp ? grant.stamp === credentialStamp(row.tokenHash) : !row.connectionsResetAt;
+    if (!current) return null;
+  }
   return rowToIdentity(row);
 }
 
@@ -185,11 +227,12 @@ export async function resolveIdentityForRequest(
   request: Request,
   env: Env,
   oauthUserId?: string,
+  oauthStamp?: string,
 ): Promise<Identity | Response | null> {
   const fromToken = await resolveIdentity(request, env);
   if (fromToken) return fromToken;
   if (oauthUserId) {
-    const fromGrant = await resolveIdentityByUserId(env, oauthUserId);
+    const fromGrant = await resolveIdentityByUserId(env, oauthUserId, { stamp: oauthStamp });
     if (fromGrant) return fromGrant;
   }
   return null;
@@ -321,8 +364,9 @@ export async function requireIdentityForMcp(
   request: Request,
   env: Env,
   oauthUserId?: string,
+  oauthStamp?: string,
 ): Promise<Identity | Response> {
-  const identity = await resolveIdentityForRequest(request, env, oauthUserId);
+  const identity = await resolveIdentityForRequest(request, env, oauthUserId, oauthStamp);
   if (identity && !(identity instanceof Response)) return identity;
   // Bearer first, matching the resolve order above: a member signing in with the
   // token an admin issued them is classified by hashing it, exactly as REST does.

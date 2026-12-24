@@ -701,7 +701,8 @@ async function rotateTeamToken(id) {
       // ordered correctly.
       done()
       if (result) Promise.resolve().then(() => showTeamToken(result.token, teamMemberLabel(m), m.email))
-      if (result && result.connectionsRevoked === false) showToast(t('team.rotateConnectionsLeft'))
+      if (result && result.mainTokenActive) showToast(t('team.rotateMainTokenActive'))
+      else if (result && result.connectionsRevoked === false) showToast(t('team.rotateConnectionsLeft'))
     },
   })
 }

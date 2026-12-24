@@ -7,7 +7,7 @@ import type { McpClientProps } from "./client-label";
 import { isMcpToolsListRequest, sanitizeToolsListResponse } from "./sanitize";
 import { rewriteDailyLimitToolErrors } from "./daily-limit-response";
 
-type McpExecutionContext = ExecutionContext & { props?: { userId?: string } & McpClientProps };
+type McpExecutionContext = ExecutionContext & { props?: { userId?: string; stamp?: string } & McpClientProps };
 
 export function createApiHandler() {
   return {
@@ -17,7 +17,7 @@ export function createApiHandler() {
       // R3 (budget audit, MAJOR): identity resolution is itself a D1 read, so a spent daily D1
       // cap throws HERE, before any tool runs. Left to propagate, it reaches the caller through
       // src/index.ts's top-level catch (the "top-level fetch handler" for both REST and MCP).
-      const auth = await requireIdentityForMcp(request, env, props?.userId);
+      const auth = await requireIdentityForMcp(request, env, props?.userId, props?.stamp);
       if (auth instanceof Response) return auth;
       // BE-5: ctx.props carries the OAuth grant's own clientName (or via:"token"
       // for a static bearer, src/index.ts's resolveExternalToken), read once here

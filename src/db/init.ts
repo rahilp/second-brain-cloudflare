@@ -339,6 +339,10 @@ const USERS_COLUMNS: Record<string, string> = {
   // to every reader, and inventing a timestamp would cost one row written per
   // user to make the roster say something untrue. NULL renders as "Never used".
   last_used_at: `ALTER TABLE users ADD COLUMN last_used_at INTEGER`,
+  // When this member's token was last reset. Once set, OAuth connections that do
+  // not carry the current token's stamp are refused (src/lib/identity.ts). NULL
+  // means never reset since the column shipped, so existing connections stay.
+  connections_reset_at: `ALTER TABLE users ADD COLUMN connections_reset_at INTEGER`,
 };
 
 /**

@@ -34,6 +34,7 @@ const USERS_ALTERS: [column: string, alter: string][] = [
   ["default_share", `ALTER TABLE users ADD COLUMN default_share TEXT NOT NULL DEFAULT ''`],
   ["removed_at", `ALTER TABLE users ADD COLUMN removed_at INTEGER`],
   ["last_used_at", `ALTER TABLE users ADD COLUMN last_used_at INTEGER`],
+  ["connections_reset_at", `ALTER TABLE users ADD COLUMN connections_reset_at INTEGER`],
 ];
 // admin_events shipped without its two subject columns; a brain that wrote a single
 // administration event before they existed has the narrow table, and the audit writer
@@ -308,8 +309,8 @@ describe("initializeDatabase updated_at migration", () => {
       // MOVED 79 -> 81 (cloud re-review MINOR, R22 crowd-out fix) by idx_entry_events_actor and idx_entry_events_held.
       // MOVED 81 -> 82 (R23, budget auditor BLOCK) by idx_entry_events_life_end.
       // MOVED 82 -> 83 by entries_fts_vocab, the fts5vocab table that prices distillation's df counts.
-      // MOVED 83 -> 84 by the oauth_registration_count table.
-      expect(migrated).toBe(84); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
+      // MOVED 83 -> 85 by the oauth_registration_count table and the connections_reset_at ALTER.
+      expect(migrated).toBe(85); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
       expect(execd.length + prepared.length).toBe(migrated + 3); // three probes total
       expect(prepared).toHaveLength(16); // three probes plus thirteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed)
       expect(touchesEntries(execd)).toEqual([]);
@@ -681,8 +682,8 @@ describe("initializeDatabase against real SQLite", () => {
     // MOVED 73 -> 75 (cloud re-review MINOR, R22 crowd-out fix) by idx_entry_events_actor and idx_entry_events_held.
     // MOVED 75 -> 76 (R23, budget auditor BLOCK) by idx_entry_events_life_end.
     // MOVED 76 -> 77 by entries_fts_vocab.
-    // MOVED 77 -> 78 by the oauth_registration_count table.
-    expect(cold).toBe(78); // one probe, then the 77 statements a new brain needs
+    // MOVED 77 -> 79 by the oauth_registration_count table and the connections_reset_at ALTER.
+    expect(cold).toBe(79); // one probe, then the 78 statements a new brain needs
     expect(d1.issued).toHaveLength(1);
     expect(d1.issued[0]).toMatch(PROBE);
   });
@@ -810,9 +811,10 @@ describe("initializeDatabase against real SQLite", () => {
     const userColumns = (await d1.db.prepare(`SELECT name FROM pragma_table_info('users')`).all())
       .results as { name: string }[];
     expect(userColumns.map(c => c.name)).toContain("last_used_at");
-    // Exactly one users ALTER — the two columns already there are not re-added.
+    // Only the missing users ALTERs — the two columns already there are not re-added.
     expect(d1.issued.filter(s => /^ALTER TABLE users/.test(s))).toEqual([
       `ALTER TABLE users ADD COLUMN last_used_at INTEGER`,
+      `ALTER TABLE users ADD COLUMN connections_reset_at INTEGER`,
     ]);
     // Nothing wrote to the row: every field survives and the new one reads NULL.
     const row = await d1.db.prepare(`SELECT * FROM users WHERE id = 'u1'`).first() as Record<string, unknown>;

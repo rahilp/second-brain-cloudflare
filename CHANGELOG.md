@@ -4,6 +4,17 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+## [4.2.6] - 2026-12-24
+
+**Security**
+
+- Resetting a team member's token now always ends the AI tool connections approved with the old one. In 4.2.5, a tool that was signing in or refreshing at that exact moment could stay connected.
+- Resetting the owner's token also disconnects the tools they connected with the main token (`AUTH_TOKEN`), and the dashboard says that the main token itself still works.
+
+**Fixes**
+
+- The pause after repeated failed sign-ins no longer affects AI tools connected by signing in, or tokens that were just verified, when they share an address with a failing one. Two brains on one Cloudflare account no longer share the same limits.
+
 ## [4.2.5] - 2026-12-24
 
 **Security**

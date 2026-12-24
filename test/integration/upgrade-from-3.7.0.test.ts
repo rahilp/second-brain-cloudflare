@@ -491,7 +491,7 @@ describe("the 3.7.0 d1-mock probe shape", () => {
   const ENTRIES_ALTER_COLUMNS = ["updated_at", "staleness_checked_at", "when_at", "when_kind", "when_source", "when_label"];
   const BASE_ENTRIES_COLUMNS = ["id", "content", "tags", "source", "created_at", "vector_ids", "recall_count", "importance_score", "contradiction_wins", "contradiction_losses", "workspace_id", "actor_id"];
   const EDGES_ALTER_COLUMNS = ["workspace_id"];
-  const USERS_ALTER_COLUMNS = ["default_share", "removed_at", "last_used_at"];
+  const USERS_ALTER_COLUMNS = ["default_share", "removed_at", "last_used_at", "connections_reset_at"];
   const ADMIN_EVENTS_ALTER_COLUMNS = ["target_user_id", "workspace_id"];
   const PROBE = /^WITH probe\(kind, tbl\) AS \(VALUES \(\?, \?\)/;
 

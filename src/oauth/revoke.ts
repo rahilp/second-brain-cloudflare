@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { ensureTenantBootstrap } from "../lib/tenancy";
 
 /**
  * Cloudflare's maximum `list()` page size. Asking for it explicitly keeps the
@@ -74,19 +75,22 @@ export async function revokeOAuthKeys(env: Env, prefixes: readonly string[]): Pr
  * grants: the provider validates them without checking the grant still exists.
  *
  * Connections the owner made with `AUTH_TOKEN` are stored under the literal id
- * "owner", not their `usr-` id, so they are not reached from here: `AUTH_TOKEN`
- * has not changed. POST /oauth/revoke-all closes those.
+ * "owner", so those go too when the member is the owner. `mainTokenActive` then
+ * says that `AUTH_TOKEN` itself still works: only changing the secret ends that.
  *
  * Never throws. It runs after the new token has been committed, and an error
  * would lose the only copy of that token. `complete: false` means some
  * connections may still be live.
  */
-export async function revokeMemberConnections(env: Env, userId: string): Promise<{ complete: boolean }> {
+export async function revokeMemberConnections(env: Env, userId: string): Promise<{ complete: boolean; mainTokenActive: boolean }> {
+  let mainTokenActive = false;
   try {
-    const { failed } = await revokeOAuthKeys(env, [`grant:${userId}:`, `token:${userId}:`]);
-    return { complete: failed === 0 };
+    mainTokenActive = (await ensureTenantBootstrap(env)).ownerUserId === userId;
+    const ids = mainTokenActive ? [userId, "owner"] : [userId];
+    const { failed } = await revokeOAuthKeys(env, ids.flatMap((id) => [`grant:${id}:`, `token:${id}:`]));
+    return { complete: failed === 0, mainTokenActive };
   } catch (e) {
     console.error("Listing a member's OAuth connections failed", e);
-    return { complete: false };
+    return { complete: false, mainTokenActive };
   }
 }

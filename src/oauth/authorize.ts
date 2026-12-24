@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { resolveIdentityFromToken } from "../lib/identity";
+import { credentialStamp, hashToken, resolveIdentityFromToken } from "../lib/identity";
 import { authorizeErrorHint, authorizeErrorHtml, loginHtml } from "./pages";
 
 export async function handleOAuthAuthorize(request: Request, env: Env): Promise<Response> {
@@ -21,6 +21,7 @@ export async function handleOAuthAuthorize(request: Request, env: Env): Promise<
     const password = String(form.get("password") ?? "").trim();
     let grantUserId = "owner";
     let propsUserId = "owner";
+    let stamp: string | undefined;
     if (password !== env.AUTH_TOKEN) {
       const identity = await resolveIdentityFromToken(password, env);
       if (!identity) {
@@ -30,6 +31,7 @@ export async function handleOAuthAuthorize(request: Request, env: Env): Promise<
       }
       grantUserId = identity.userId;
       propsUserId = identity.userId;
+      stamp = credentialStamp(await hashToken(password));
     }
     // BE-5: the client's own registered name, read once at sign-in so every later
     // request carries it on ctx.props at no extra cost (src/mcp/client-label.ts,
@@ -42,7 +44,10 @@ export async function handleOAuthAuthorize(request: Request, env: Env): Promise<
       request: oauthReq,
       userId: grantUserId,
       scope: oauthReq.scope,
-      props: { userId: propsUserId, clientId: oauthReq.clientId, ...(clientName ? { clientName } : {}) },
+      props: {
+        userId: propsUserId, clientId: oauthReq.clientId,
+        ...(clientName ? { clientName } : {}), ...(stamp ? { stamp } : {}),
+      },
     });
     return Response.redirect(redirectTo, 302);
   }

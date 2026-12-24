@@ -90,14 +90,16 @@ export default {
     // once instead of 500ing (see src/db/fts-write-guard.ts).
     const env = withFtsWriteGuard(rawEnv);
     const url = new URL(req.url);
-    const blocked = blockedResponse(req);
+    const blocked = await blockedResponse(req);
     if (blocked) return blocked;
     try {
       let forwarded = req;
       if (url.pathname === "/oauth/register" && req.method === "POST") {
-        const refused = await claimRegistration(req, env);
-        if (refused) return refused;
+        // Handed back unchanged when the body is not JSON. The provider refuses
+        // that without writing anything, so it does not cost a daily slot.
         forwarded = await augmentOAuthRegistrationRequest(req);
+        const refused = forwarded === req ? null : await claimRegistration(req, env);
+        if (refused) return refused;
       }
       const response = await oauthProvider.fetch(forwarded, env as any, ctx);
       await countAuthFailure(req, response, env);

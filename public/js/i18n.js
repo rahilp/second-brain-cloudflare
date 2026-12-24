@@ -930,6 +930,7 @@ const I18N_EN = {
     rotateConfirm:
       'Issue a fresh sign-in token for {name}? Their current token stops working right away, and the AI tools they connected by signing in are disconnected.',
     rotateConnectionsLeft: 'Token reset, but some of their AI tools may still be connected. Reset it again to retry.',
+    rotateMainTokenActive: 'Token reset, but the owner can still sign in with the main token (AUTH_TOKEN). To stop that, change it in Cloudflare.',
     suspendConfirm: 'Suspend {name}? They lose access immediately.',
     addTitle: 'Add member',
     namePlaceholder: 'Name',
@@ -2307,6 +2308,7 @@ const I18N_IT = {
     rotateConfirm:
       'Emettere un nuovo token di accesso per {name}? Il token attuale smetterà subito di funzionare e gli strumenti di IA collegati con l’accesso verranno disconnessi.',
     rotateConnectionsLeft: 'Token reimpostato, ma alcuni strumenti di IA potrebbero essere ancora collegati. Reimpostalo di nuovo per riprovare.',
+    rotateMainTokenActive: 'Token reimpostato, ma il proprietario può ancora accedere con il token principale (AUTH_TOKEN). Per impedirlo, cambialo in Cloudflare.',
     suspendConfirm: 'Sospendere {name}? Perderà l’accesso immediatamente.',
     addTitle: 'Aggiungi membro',
     namePlaceholder: 'Nome',

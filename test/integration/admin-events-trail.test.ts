@@ -151,7 +151,14 @@ describe("admin_events — every mutating /team route writes one row", () => {
 
     const body = await jsonOf(await call("POST", "/team/members/token", ALICE, { id }));
     expect(body.connectionsRevoked).toBe(true);
+    expect(body.mainTokenActive).toBe(false);
     expect([...store].sort()).toEqual([...others].sort());
+
+    // A second admin resetting the owner reaches the connections made with AUTH_TOKEN too.
+    const carol = (await jsonOf(await call("POST", "/team/members", ALICE, { name: "Carol", role: "admin" }))).token;
+    const owner = await jsonOf(await call("POST", "/team/members/token", carol, { id: roots.ownerUserId }));
+    expect(owner).toMatchObject({ connectionsRevoked: true, mainTokenActive: true });
+    expect([...store].filter(k => k.includes(":owner:"))).toEqual([]);
   });
 
   it("POST /team/members/token still returns the new token when disconnecting fails", async () => {

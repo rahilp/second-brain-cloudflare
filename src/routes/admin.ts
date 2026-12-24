@@ -134,7 +134,7 @@ export async function handleAdminRoutes(
       const token = await rotateMemberToken(env, body.id.trim());
       // After the rotation, so the old token can no longer authorize a new
       // connection while the existing ones are being closed.
-      const { complete } = await revokeMemberConnections(env, body.id.trim());
+      const { complete, mainTokenActive } = await revokeMemberConnections(env, body.id.trim());
       // Deliberately an empty payload: that the rotation happened, to whom and by
       // whom is the whole record. The new secret is not part of it.
       adminAuditEvent(env, ctx, {
@@ -142,7 +142,7 @@ export async function handleAdminRoutes(
         targetUserId: body.id.trim(),
         event: "member_token_rotated",
       });
-      return json({ ok: true, id: body.id.trim(), token, connectionsRevoked: complete });
+      return json({ ok: true, id: body.id.trim(), token, connectionsRevoked: complete, mainTokenActive });
     } catch (e) {
       if (e instanceof TeamAdminError) return json({ ok: false, error: e.message }, e.status);
       throw e;

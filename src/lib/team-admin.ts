@@ -322,15 +322,18 @@ export async function createMember(
   };
 }
 
-/** Rotates a member's token; the previous one stops resolving immediately. */
+/**
+ * Rotates a member's token; the previous one stops resolving immediately, and so
+ * does every OAuth connection approved with it (see resolveIdentityByUserId).
+ */
 export async function rotateMemberToken(env: Env, userId: string): Promise<string> {
   const { token, tokenHash } = await generateToken();
   // Removed members are 404s, like every sibling write: a token minted for a
   // tombstoned row could never authenticate (identity excludes removed_at), and
   // handing an admin a credential-shaped dead end invites sharing it.
   const result = await env.DB.prepare(
-    `UPDATE users SET token_hash = ? WHERE id = ? AND (removed_at IS NULL OR removed_at = 0)`,
-  ).bind(tokenHash, userId).run();
+    `UPDATE users SET token_hash = ?, connections_reset_at = ? WHERE id = ? AND (removed_at IS NULL OR removed_at = 0)`,
+  ).bind(tokenHash, Date.now(), userId).run();
   if (!changedRows(result)) throw new TeamAdminError(404, `No member found with ID: ${userId}`);
   return token;
 }
