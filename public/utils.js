@@ -15,9 +15,13 @@ function escHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
-/* Escape text for safe insertion into a single-quoted HTML attribute / inline JS string. */
+/* Escape text for safe insertion into a double-quoted HTML attribute, including a
+ * single-quoted JS string inside an inline handler. `&` must be escaped: the browser
+ * decodes character references before it compiles the handler, so a literal `&#39;`
+ * in the text would otherwise become a quote and end the string. */
 function escAttr(s) {
   return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
     .replace(/\\/g, '\\\\')
     .replace(/'/g, "\\'")
     .replace(/"/g, '&quot;')

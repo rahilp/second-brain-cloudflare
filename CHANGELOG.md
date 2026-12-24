@@ -6,10 +6,21 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 **New**
 
-- Settings has a Clickable links switch, off by default. Turning it on makes `http` and `https` addresses in memory cards and the detail sheet open in a new tab. Other schemes stay plain text.
 - The dashboard has a Kanban tab for `#task` memories. Columns follow To Do, In Progress, In Review, Blocked, and Done. Cards can be dragged on a desktop or moved with the control on each card on a phone. Project, tag, and text filters sit above the board. Moves rewrite workflow tags through the existing update API and leave every other tag in place. As in the open loops queue, tasks tagged as agent logs (`claude-response`, `codex-response`, `devin-response`, `build-log`, or `resume-playbook`) are left off the board.
 - Memories has a Task visibility control. It includes all tasks by default, so the current view does not change. It can also exclude done tasks or exclude every task, and the same choice applies to both the list and the graph. Choosing `task:done` or `task` in the tag filter switches the control so those rows still appear.
 - Settings has a Kanban board switch, on by default. Turning it off hides the Kanban tab, skips Kanban fetches, and returns Memories to the unfiltered list and graph.
+
+## [4.2.5] - 2026-12-24
+
+**Security**
+
+- Text in a memory or tag can no longer run as script when you click a button on it in the dashboard.
+- Resetting a team member's token now also disconnects the AI tools they connected by signing in. Before, those stayed connected until every connection on the brain was revoked.
+- Repeated failed sign-ins from one address are paused for a minute, and a brain accepts at most 100 new AI tool registrations a day. Before, anyone could use up a free plan's daily storage writes by registering tools, which stopped connected tools from refreshing their sign-in. Tools already connected are not affected by either limit.
+
+**New**
+
+- Settings has a Clickable links switch, off by default. Turning it on makes `http` and `https` addresses in memory cards and the detail sheet open in a new tab. Other schemes stay plain text.
 
 ## [4.2.4] - 2026-12-22
 

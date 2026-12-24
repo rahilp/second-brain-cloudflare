@@ -936,7 +936,8 @@ const I18N_EN = {
     suspend: 'Suspend',
     restore: 'Restore',
     rotateConfirm:
-      'Issue a fresh sign-in token for {name}? Their current token stops working once the new one is used.',
+      'Issue a fresh sign-in token for {name}? Their current token stops working right away, and the AI tools they connected by signing in are disconnected.',
+    rotateConnectionsLeft: 'Token reset, but some of their AI tools may still be connected. Reset it again to retry.',
     suspendConfirm: 'Suspend {name}? They lose access immediately.',
     addTitle: 'Add member',
     namePlaceholder: 'Name',
@@ -2349,7 +2350,8 @@ const I18N_IT = {
     suspend: 'Sospendi',
     restore: 'Ripristina',
     rotateConfirm:
-      'Emettere un nuovo token di accesso per {name}? Il token attuale smetterà di funzionare quando quello nuovo verrà usato.',
+      'Emettere un nuovo token di accesso per {name}? Il token attuale smetterà subito di funzionare e gli strumenti di IA collegati con l’accesso verranno disconnessi.',
+    rotateConnectionsLeft: 'Token reimpostato, ma alcuni strumenti di IA potrebbero essere ancora collegati. Reimpostalo di nuovo per riprovare.',
     suspendConfirm: 'Sospendere {name}? Perderà l’accesso immediatamente.',
     addTitle: 'Aggiungi membro',
     namePlaceholder: 'Nome',
