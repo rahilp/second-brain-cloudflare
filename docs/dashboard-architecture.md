@@ -100,6 +100,13 @@ purpose:
 Both stay visible in Memories. To put one of those agent logs on the board,
 remove its agent-log tag.
 
+Moving a card calls `POST /loops/move` with `{ id, stage }`, where `stage` is
+`open`, `in-progress`, `in-review`, `blocked`, or `done`. The Worker reads the
+stored row, swaps only its `task:<stage>` tag, and retries if the row changed
+in between, so a board loaded earlier cannot overwrite newer content or tags.
+Moving to To Do writes `task:open`, because a `status:in-progress` tag already
+on the row would otherwise put the card back in its old column.
+
 ## The home board (`js/board.js`, `js/chart.js`, `css/board.css`)
 
 The home screen's board is a set of panels rendered from data the Worker

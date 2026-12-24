@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
+import { withTaskStage } from "../../src/memory/loops";
 
 const require = createRequire(import.meta.url);
 const kanban = require("../../public/js/kanban.js") as {
@@ -59,28 +60,14 @@ describe("Kanban agent-log exclusion", () => {
 });
 
 describe("Kanban status-tag transitions", () => {
-  const base = ["task", "project:sb", "work", "status:canonical", "kind:task"];
+  const stages = { todo: "open", progress: "in-progress", review: "in-review", blocked: "blocked", done: "done" } as const;
 
-  it("swaps mutually exclusive workflow tags and keeps task plus every other user tag", () => {
-    expect(kanban.tagsAfterKanbanMove(base, "progress")).toEqual(["task", "project:sb", "work", "task:in-progress"]);
-    expect(kanban.tagsAfterKanbanMove(["task", "task:in-progress", "project:sb"], "review")).toEqual([
-      "task",
-      "project:sb",
-      "task:in-review",
-    ]);
-    expect(kanban.tagsAfterKanbanMove(["task", "task:in-review", "work"], "blocked")).toEqual(["task", "work", "task:blocked"]);
-    expect(kanban.tagsAfterKanbanMove(["task", "task:blocked"], "done")).toEqual(["task", "task:done"]);
-  });
-
-  it("clears workflow tags when a card returns to To Do", () => {
-    expect(kanban.tagsAfterKanbanMove(["task", "task:done", "project:sb", "status:canonical"], "todo")).toEqual([
-      "task",
-      "project:sb",
-    ]);
-  });
-
-  it("keeps the task tag even if the stored list lost it", () => {
-    expect(kanban.tagsAfterKanbanMove(["project:sb"], "progress")).toEqual(["project:sb", "task", "task:in-progress"]);
+  it.each(Object.entries(stages))("a move to %s swaps only the workflow tag, like the Worker", (column, stage) => {
+    const tags = ["task", "Task:Blocked", "project:sb", "status:in-progress", "outcome:won", "confidence:high", "quarantine:burst"];
+    const next = kanban.tagsAfterKanbanMove(tags, column);
+    expect(next).toEqual(["task", "project:sb", "status:in-progress", "outcome:won", "confidence:high", "quarantine:burst", `task:${stage}`]);
+    expect(next).toEqual(withTaskStage(tags, stage));
+    expect(kanban.classifyKanbanColumn({ tags: next })).toBe(column);
   });
 });
 

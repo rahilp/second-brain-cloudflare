@@ -7,15 +7,17 @@
 //
 // Column membership is a tag convention on top of the existing task / task:done
 // pair. The brain already owns the status: namespace for lifecycle
-// (canonical / draft / deprecated), and POST /update keeps those tags even
-// when a replacement omits them, so a board cannot swap status:open for
-// status:in-progress through the existing update API. Workflow tags therefore
-// live beside task:done:
-//   task:in-progress, task:in-review, task:blocked, task:done
-// To Do is a #task with none of those. Classification still READS the
+// (canonical / draft / deprecated), so workflow tags live beside task:done:
+//   task:open, task:in-progress, task:in-review, task:blocked, task:done
+// A #task with none of those is in To Do. Classification still READS the
 // KanbanFlow-style status:open / status:in-progress / status:in-review /
 // status:blocked names if a row already carries them, so imported boards
-// land in the right column.
+// land in the right column. A task: tag always wins over those, which is why
+// a move to To Do writes task:open instead of only clearing the old tag.
+//
+// Moves go through POST /loops/move, which swaps that one tag on the row as
+// it is stored now. The board never sends content or a tag list, so a stale
+// board cannot undo an edit made elsewhere.
 
 const KANBAN_COLUMNS = ['todo', 'progress', 'review', 'blocked', 'done']
 /** Dashboard preference, on by default. Set this to false to make the board opt-in. */
@@ -32,8 +34,6 @@ const KANBAN_READ_STATUS = {
   'status:in-review': 'review',
   'status:blocked': 'blocked',
 }
-const KANBAN_WORKER_PREFIXES = ['kind:', 'status:', 'volatility:', 'stale:', 'capsule:', 'capsule-slot:', 'quarantine:', 'edited-canonical:', 'standing:', 'ledger:', 'confidence:', 'confidence-source:', 'outcome:', 'review-rearms:', 'counterparty:']
-const KANBAN_WORKER_NAMES = ['auto-pattern', 'auto-insight', 'synthesized', 'rolled-up', 'duplicate-candidate', 'contradiction-resolved', 'user-edited', 'conflict-held', 'owed-to-me', 'retracted-source']
 
 let kanbanEntries = []
 let kanbanLoaded = false
@@ -125,46 +125,18 @@ function isKanbanWorkflowTag(tag) {
   return KANBAN_WORKFLOW_TAGS.includes(t) || Object.prototype.hasOwnProperty.call(KANBAN_READ_STATUS, t)
 }
 
-function isKanbanWorkerOwnedTag(tag) {
-  const t = String(tag || '')
-    .trim()
-    .toLowerCase()
-  if (!t) return false
-  if (KANBAN_WORKER_NAMES.includes(t)) return true
-  return KANBAN_WORKER_PREFIXES.some((p) => t.startsWith(p))
-}
-
-function workflowTagForColumn(column) {
-  if (column === 'progress') return 'task:in-progress'
-  if (column === 'review') return 'task:in-review'
-  if (column === 'blocked') return 'task:blocked'
-  if (column === 'done') return 'task:done'
-  return null
-}
+/** The `stage` POST /loops/move takes for a column; the stored tag is `task:<stage>`. */
+const KANBAN_STAGES = { todo: 'open', progress: 'in-progress', review: 'in-review', blocked: 'blocked', done: 'done' }
 
 /**
- * Replacement tags for POST /update. Worker-owned tags are omitted because
- * applyTagReplacement puts them back; sending them would duplicate. project:
- * tags are included because they are user-owned and the editor's humanTags()
- * list would otherwise drop them.
+ * The tags to draw while a move is being saved: only the task: workflow tag
+ * changes. Mirrors withTaskStage (src/memory/loops.ts), whose answer replaces
+ * this one as soon as the request returns.
  */
 function tagsAfterKanbanMove(tags, column) {
-  if (!KANBAN_COLUMNS.includes(column)) return parseKanbanTags(tags)
-  const out = []
-  const seen = new Set()
-  for (const raw of parseKanbanTags(tags)) {
-    const t = String(raw).trim()
-    if (!t) continue
-    const lower = t.toLowerCase()
-    if (isKanbanWorkflowTag(lower) || isKanbanWorkerOwnedTag(lower)) continue
-    if (seen.has(lower)) continue
-    seen.add(lower)
-    out.push(t)
-  }
-  if (!seen.has('task')) out.push('task')
-  const add = workflowTagForColumn(column)
-  if (add) out.push(add)
-  return out
+  const list = parseKanbanTags(tags)
+  if (!KANBAN_COLUMNS.includes(column)) return list
+  return [...list.filter((tag) => !KANBAN_WORKFLOW_TAGS.includes(tag.trim().toLowerCase())), 'task:' + KANBAN_STAGES[column]]
 }
 
 function kanbanTaskCode(content) {
@@ -431,6 +403,10 @@ function renderKanbanCard(entry, column) {
     .map((tag) => `<span class="tag-chip">${escHtml(tag)}</span>`)
     .join('')
 
+  // The same hold and layer chips a Memories card shows, from the same helpers.
+  const held = typeof heldChipHtml === 'function' ? heldChipHtml(tags) : ''
+  const layer = typeof layerChipHtml === 'function' ? layerChipHtml(entry, typeof TEAM_MODE !== 'undefined' && TEAM_MODE) : ''
+
   const moveOptions = KANBAN_COLUMNS.filter((c) => c !== column)
     .map((c) => `<option value="${c}">${escHtml(kanbanColumnLabel(c))}</option>`)
     .join('')
@@ -439,7 +415,7 @@ function renderKanbanCard(entry, column) {
     <button type="button" class="kanban-card-main">
       <span class="kanban-card-title">${titleHtml}</span>
       ${parts.preview ? `<span class="kanban-card-preview">${escHtml(parts.preview)}</span>` : ''}
-      <span class="kanban-card-meta">${projects}${chips}</span>
+      <span class="kanban-card-meta">${held}${projects}${chips}${layer}</span>
     </button>
     <label class="kanban-move">
       <span class="kanban-move-label">${escHtml(t('kanban.move'))}</span>
@@ -479,8 +455,8 @@ async function submitKanbanAdd(event) {
   if (btn) btn.disabled = true
   try {
     const tags = ['task']
-    const workflow = workflowTagForColumn(kanbanAddColumn)
-    if (workflow) tags.push(workflow)
+    // A new task has no older status to override, so a plain #task is To Do.
+    if (kanbanAddColumn !== 'todo') tags.push('task:' + KANBAN_STAGES[kanbanAddColumn])
     if (kanbanProjectFilter) tags.push('project:' + kanbanProjectFilter)
     const result = await apiCapture(text, tags, 'web-ui', typeof homeLayer !== 'undefined' ? homeLayer : null, kanbanProjectFilter || undefined)
     if (!result || result.ok === false) throw new Error((result && (result.message || result.error)) || 'failed')
@@ -506,24 +482,26 @@ async function moveKanbanCard(id, column) {
   const from = classifyKanbanColumn(entry)
   if (from === column) return
   const previousTags = entry.tags
-  const nextTags = tagsAfterKanbanMove(entry.tags, column)
-  entry.tags = nextTags
+  entry.tags = tagsAfterKanbanMove(entry.tags, column)
   kanbanMoveLock = true
   renderKanbanBoard()
   try {
-    const res = await fetch(`${WORKER_URL}/update`, {
+    const res = await fetch(`${WORKER_URL}/loops/move`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${AUTH_TOKEN}` },
-      body: JSON.stringify({ id: entry.id, content: entry.content, tags: nextTags }),
+      body: JSON.stringify({ id: entry.id, stage: KANBAN_STAGES[column] }),
     })
-    if (!res.ok) {
-      let data = {}
-      try {
-        data = await res.json()
-      } catch {}
-      throw new Error(data.error || t('auth.serverError', { status: res.status }))
+    let data = {}
+    try {
+      data = await res.json()
+    } catch {}
+    if (!res.ok || !data.ok) throw new Error(data.error || t('auth.serverError', { status: res.status }))
+    if (Array.isArray(data.tags)) {
+      entry.tags = data.tags
+      renderKanbanBoard()
     }
-    if (typeof undoToast === 'function') {
+    // Nothing was written when the task was already in that column, so there is nothing to undo.
+    if (data.changed !== false && typeof undoToast === 'function') {
       undoToast(t('undo.saved'), entry.id, {
         onUndone: () => {
           kanbanLoaded = false
@@ -535,6 +513,8 @@ async function moveKanbanCard(id, column) {
     entry.tags = previousTags
     renderKanbanBoard()
     if (typeof showToast === 'function') showToast(t('kanban.moveFailed', { message: e.message || '' }))
+    // The task may have been edited, moved or deleted elsewhere: show what is stored now.
+    loadKanbanBoard()
   } finally {
     kanbanMoveLock = false
   }
@@ -549,7 +529,6 @@ if (typeof module !== 'undefined' && module.exports) {
     isKanbanTask,
     classifyKanbanColumn,
     tagsAfterKanbanMove,
-    workflowTagForColumn,
     kanbanTaskCode,
     kanbanTitleParts,
     isKanbanWorkflowTag,
