@@ -4,6 +4,8 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+## [4.2.5] - 2026-12-24
+
 **Security**
 
 - Text in a memory or tag can no longer run as script when you click a button on it in the dashboard.
