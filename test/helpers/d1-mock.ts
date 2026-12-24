@@ -45,7 +45,7 @@ const TRIGGER_DDL = new Map([...readFileSync(resolve(import.meta.dirname, "../..
 const INDEX_DDL = new Map([...readFileSync(resolve(import.meta.dirname, "../../db/schema.sql"), "utf8").matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)[\s\S]*?;/g)].map(m => [m[1], m[0].slice(0, -1).replace(/\bIF NOT EXISTS\s+/i, "")]));
 const SCHEMA_PROBE_RESULTS = [
   ...["entries", "edges", "insight_candidates", "workspaces", "users", "memberships",
-    "entry_events", "admin_events", "maintenance_cursor", "prompt_capsule_revisions", "projects",
+    "entry_events", "admin_events", "maintenance_cursor", "oauth_registration_count", "prompt_capsule_revisions", "projects",
     "push_subscriptions", "recall_log", "entry_versions", "entries_trash", "entries_fts", "entries_fts_vocab", "entry_counts"]
     .map(name => ({ kind: "table", name })),
   ...["idx_entries_created_at", "idx_entries_source", "idx_entries_workspace_created", "idx_entries_capsule",
@@ -733,6 +733,8 @@ export class D1Mock {
         return { meta: {} };
       },
       async first() {
+        // /oauth/register's daily cap: a slot is always free in this double.
+        if (s.startsWith("INSERT INTO oauth_registration_count")) return { n: 1 };
         // ── ensureTenantBootstrap / resolveIdentity (tenancy) ──
         if (s.startsWith("SELECT id FROM workspaces WHERE kind")) {
           const kind = s.match(/kind = '(\w+)'/)?.[1];
