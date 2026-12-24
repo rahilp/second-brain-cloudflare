@@ -4,6 +4,11 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+**Security**
+
+- Text in a memory or tag can no longer run as script when you click a button on it in the dashboard.
+- Resetting a team member's token now also disconnects the AI tools they connected by signing in. Before, those stayed connected until every connection on the brain was revoked.
+
 **New**
 
 - Settings has a Clickable links switch, off by default. Turning it on makes `http` and `https` addresses in memory cards and the detail sheet open in a new tab. Other schemes stay plain text.
