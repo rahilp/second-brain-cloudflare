@@ -130,7 +130,8 @@ const SHARED_FILE_EXEMPT_LINES: Record<string, number[]> = {
   // filter and FX3's own member-removal vector-delete cap are independently-tracked deltas from
   // the same base; recomputed against the real scanner output on the merged tree, not hand-combined.
   // MOVED -1 (7b69dde6 comment trim): a comment above admin.ts's own life filter shrank by 1 line.
-  "src/routes/admin.ts": [636, 649, 661, 686, 759, 784, 833, 882, 887, 1026, 1033, 1150, 1156, 1485, 1576, 1606, 1722],
+  // MOVED +4: the connection revoke in POST /team/members/token, above every one of these.
+  "src/routes/admin.ts": [640, 653, 665, 690, 763, 788, 837, 886, 891, 1030, 1037, 1154, 1160, 1489, 1580, 1610, 1726],
   // MOVED +1 (R16): entries.ts imports supersededBySql.
   "src/routes/entries.ts": [42, 64, 95],
 };

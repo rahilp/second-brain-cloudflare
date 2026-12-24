@@ -136,6 +136,34 @@ describe("admin_events — every mutating /team route writes one row", () => {
     expect(JSON.parse(rows[0].payload)).toEqual({});
   });
 
+  it("POST /team/members/token disconnects that member's OAuth clients and nobody else's", async () => {
+    const id = bob.member.userId;
+    const mine = [`grant:${id}:g1`, `token:${id}:g1:t1`];
+    const others = [`grant:${id}x:g2`, `token:${id}x:g2:t2`, "grant:owner:g3", "token:owner:g3:t3", "client:c1", "config:overrides"];
+    const store = new Set([...mine, ...others]);
+    env.OAUTH_KV = {
+      ...env.OAUTH_KV,
+      list: async ({ prefix = "" }: { prefix?: string } = {}) => ({
+        keys: [...store].filter(k => k.startsWith(prefix)).map(name => ({ name })), list_complete: true, cacheStatus: null,
+      }),
+      delete: async (key: string) => { store.delete(key); },
+    } as unknown as KVNamespace;
+
+    const body = await jsonOf(await call("POST", "/team/members/token", ALICE, { id }));
+    expect(body.connectionsRevoked).toBe(true);
+    expect([...store].sort()).toEqual([...others].sort());
+  });
+
+  it("POST /team/members/token still returns the new token when disconnecting fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    env.OAUTH_KV = { ...env.OAUTH_KV, list: async () => { throw new Error("KV down"); } } as unknown as KVNamespace;
+    const res = await call("POST", "/team/members/token", ALICE, { id: bob.member.userId });
+    expect(res.status).toBe(200);
+    const body = await jsonOf(res);
+    expect(typeof body.token).toBe("string");
+    expect(body.connectionsRevoked).toBe(false);
+  });
+
   it("POST /team/members/default-share records the value that was set", async () => {
     const res = await call("POST", "/team/members/default-share", ALICE, {
       id: bob.member.userId, default: "company",

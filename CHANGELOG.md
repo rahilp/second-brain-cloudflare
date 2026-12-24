@@ -4,6 +4,14 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+## [4.2.5] - 2026-12-24
+
+**Security**
+
+- Text in a memory or tag can no longer run as script when you click a button on it in the dashboard.
+- Resetting a team member's token now also disconnects the AI tools they connected by signing in. Before, those stayed connected until every connection on the brain was revoked.
+- Repeated failed sign-ins from one address are paused for a minute, and a brain accepts at most 100 new AI tool registrations a day. Before, anyone could use up a free plan's daily storage writes by registering tools, which stopped connected tools from refreshing their sign-in. Tools already connected are not affected by either limit.
+
 **New**
 
 - Settings has a Clickable links switch, off by default. Turning it on makes `http` and `https` addresses in memory cards and the detail sheet open in a new tab. Other schemes stay plain text.

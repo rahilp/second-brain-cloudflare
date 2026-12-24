@@ -29,6 +29,7 @@ import { reasonOverPair, restatesRecent } from "../insight/reason";
 import { MAX_INSIGHTS_PER_RUN, RECENT_INSIGHT_WINDOW, rawInsightText } from "../insight/weekly";
 import { runInsightAccrual, isEligiblePair, parseTags } from "../insight/candidates";
 import { adminAuditEvent } from "../lib/admin-audit";
+import { revokeMemberConnections } from "../oauth/revoke";
 import { auditEvent, auditEvents, type AuditEventInput } from "../lib/audit";
 import { resolveEntryAction, applyInsightResolution } from "../memory/actions";
 import { createMember, listMembers, listRoster, listTeamWorkspaces, lookupAuditNames, removeMember, renameTeamWorkspace, rotateMemberToken, setMemberDefaultShare, setMemberProfile, setMemberSuspended, isTeamBrain, TeamAdminError } from "../lib/team-admin";
@@ -131,6 +132,9 @@ export async function handleAdminRoutes(
     if (!body.id?.trim()) return json({ ok: false, error: "id is required" }, 400);
     try {
       const token = await rotateMemberToken(env, body.id.trim());
+      // After the rotation, so the old token can no longer authorize a new
+      // connection while the existing ones are being closed.
+      const { complete } = await revokeMemberConnections(env, body.id.trim());
       // Deliberately an empty payload: that the rotation happened, to whom and by
       // whom is the whole record. The new secret is not part of it.
       adminAuditEvent(env, ctx, {
@@ -138,7 +142,7 @@ export async function handleAdminRoutes(
         targetUserId: body.id.trim(),
         event: "member_token_rotated",
       });
-      return json({ ok: true, id: body.id.trim(), token });
+      return json({ ok: true, id: body.id.trim(), token, connectionsRevoked: complete });
     } catch (e) {
       if (e instanceof TeamAdminError) return json({ ok: false, error: e.message }, e.status);
       throw e;
