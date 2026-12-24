@@ -1074,7 +1074,9 @@ function openView(entry, cardElement) {
   // acknowledgment belongs to the session that clicked Stop, not to every
   // later visit.
   justStoppedStandingId = null
-  document.getElementById('view-content-text').textContent = normalizeForDisplay(entry.content)
+  const viewText = normalizeForDisplay(entry.content)
+  if (typeof fillMemoryViewContent === 'function') fillMemoryViewContent(viewText)
+  else document.getElementById('view-content-text').textContent = viewText
   renderViewMeta(entry)
   renderViewAutoSaveNote(entry)
   renderViewBrain(entry)

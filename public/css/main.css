@@ -1984,6 +1984,25 @@
         word-break: break-word;
       }
 
+      .memory-link {
+        color: var(--accent-ink);
+        text-decoration: underline;
+        text-decoration-color: color-mix(in srgb, var(--accent-ink) 45%, transparent);
+        text-underline-offset: 2px;
+        word-break: break-word;
+      }
+      .card-links {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        margin-top: 4px;
+        font-size: 13px;
+      }
+      .memory-link:hover {
+        text-decoration-color: var(--accent-ink);
+      }
+
       .view-tags {
         display: flex;
         flex-wrap: wrap;

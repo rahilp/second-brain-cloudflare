@@ -321,7 +321,7 @@ ${citeIndex ? `<span class="cite-badge" title="${escAttr(t('recall.citedAs', { n
 ${entry.hop > 0 ? `<span class="tag-chip tag-chip--hop">${escHtml(tPlural('recall.relatedHop', entry.hop))}</span>` : ''}
 <div class="match-bar-bg"><div class="match-bar-fill" style="width:${entry.score}%"></div></div>
     </div>
-    <div class="card-content" style="cursor: pointer;">${escHtml(stripToPlainText(entry.content))}</div>
+    <div class="card-content" style="cursor: pointer;">${typeof memoryDisplayHtml === 'function' ? memoryDisplayHtml(stripToPlainText(entry.content)) : escHtml(stripToPlainText(entry.content))}</div>
     ${(() => {
       const badge = sourceBadge(entry.source)
       const at = Number(entry.created_at) || 0
@@ -352,6 +352,12 @@ ${entry.hop > 0 ? `<span class="tag-chip tag-chip--hop">${escHtml(tPlural('recal
   }
 </div>
     </div>`
-  card.querySelector('.card-content').onclick = () => openView(entry, card)
+  card.querySelector('.card-content').onclick = (ev) => {
+    const open = () => openView(entry, card)
+    if (typeof memoryCardContentClick === 'function') memoryCardContentClick(ev, open)
+    else open()
+  }
+  if (typeof bindMemoryLinkClicks === 'function') bindMemoryLinkClicks(card)
+  if (typeof syncMemoryCardLinks === 'function') syncMemoryCardLinks(card, entry.content)
   return card
 }

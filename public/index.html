@@ -816,6 +816,15 @@
 
         <div class="menu-group">
           <div class="menu-group-label" data-i18n="menu.groupThisApp">This app</div>
+          <div class="team-open-row">
+            <i class="ti ti-link"></i>
+            <span data-i18n="menu.clickableLinks">Clickable links</span>
+            <label class="sb-switch">
+              <input type="checkbox" class="sb-switch-input" id="clickable-links-toggle" onchange="setClickableLinksEnabled(this.checked)" />
+              <span class="sb-switch-track"><span class="sb-switch-knob"></span></span>
+            </label>
+          </div>
+          <p class="digest-note" data-i18n="menu.clickableLinksHelp">Turns http and https addresses in memories into links that open in a new tab. Leave this off to keep memory text as plain text.</p>
           <div class="theme-row">
             <span class="theme-row-label" data-i18n="menu.language">Language</span>
             <div class="theme-toggle" id="locale-toggle">
@@ -1036,6 +1045,7 @@
 
     <script src="js/i18n.js"></script>
     <script src="utils.js"></script>
+    <script src="js/clickable-links.js"></script>
     <script src="credits.js"></script>
     <script src="js/state.js"></script>
     <script src="js/toast.js"></script>

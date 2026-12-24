@@ -11,7 +11,7 @@ The one-shot migration script that performed this split was removed after use; d
 | Pure | `utils.js`, `credits.js` | — (DOM optional via injection) |
 | Infra | `js/i18n.js`, `js/state.js`, `js/api.js` | pure |
 | UI kit | `js/theme.js`, `js/ui-chat.js`, `js/toast.js`, `js/coach.js`, `js/confirm-sheet.js` | pure, state |
-| Feature | `js/recall.js`, `js/recent.js`, `js/remember.js`, `js/undo.js`, `js/history-view.js`, `js/memory-crud.js`, `js/settings.js`, `js/trash.js`, `js/settings-panel.js`, `js/whats-new.js`, `js/update-banner.js`, `js/ai-changes.js`, `js/daily-limit-banner.js`, `js/patterns.js`, `js/stale.js`, `js/loops.js`, `js/pending-due.js`, `js/due.js`, `js/ledger.js`, `js/install-guide.js`, `js/notifications.js`, `js/integrations.js`, `js/team.js`, `js/activity.js`, `js/projects.js`, `js/graph-canvas.js`, `js/brief.js`, `js/board.js`, `js/chart.js`, `js/home.js` | infra, UI kit, pure |
+| Feature | `js/clickable-links.js`, `js/recall.js`, `js/recent.js`, `js/remember.js`, `js/undo.js`, `js/history-view.js`, `js/memory-crud.js`, `js/settings.js`, `js/trash.js`, `js/settings-panel.js`, `js/whats-new.js`, `js/update-banner.js`, `js/ai-changes.js`, `js/daily-limit-banner.js`, `js/patterns.js`, `js/stale.js`, `js/loops.js`, `js/pending-due.js`, `js/due.js`, `js/ledger.js`, `js/install-guide.js`, `js/notifications.js`, `js/integrations.js`, `js/team.js`, `js/activity.js`, `js/projects.js`, `js/graph-canvas.js`, `js/brief.js`, `js/board.js`, `js/chart.js`, `js/home.js` | infra, UI kit, pure |
 | Shell | `js/nav.js`, `js/refresh.js`, `js/auth.js`, `js/download-app.js`, `js/app.js` | feature, infra |
 | Entry | `index.html` | link/script tags only |
 
@@ -26,7 +26,7 @@ warned about the ordering hazard it creates.
 ## Script load order
 
 ```
-i18n.js → utils.js → credits.js → state.js → toast.js → coach.js
+i18n.js → utils.js → clickable-links.js → credits.js → state.js → toast.js → coach.js
 → confirm-sheet.js → api.js → theme.js → ui-chat.js
 → recall.js → recent.js → remember.js → undo.js → history-view.js → memory-crud.js
 → settings.js → trash.js → settings-panel.js → whats-new.js → update-banner.js → ai-changes.js → daily-limit-banner.js → patterns.js → stale.js → loops.js → pending-due.js → due.js → ledger.js → install-guide.js → notifications.js → integrations.js → team.js → activity.js → projects.js
@@ -76,6 +76,7 @@ against the page rather than maintained by hand.
 | Notifications card (Web Push enable/disable, content-free toggle) | `js/notifications.js` |
 | Integrations sheet | `js/integrations.js` |
 | Team activity feed (`loadTeamActivity`) | `js/activity.js` |
+| Optional clickable http(s) links in memory text | `js/clickable-links.js` |
 | Graph canvas | `js/graph-canvas.js` |
 | Tab nav, tag/time filters | `js/nav.js` |
 | Auth connect / showApp | `js/auth.js` |
