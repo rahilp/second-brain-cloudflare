@@ -4,20 +4,22 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+## [4.2.6] - 2026-12-25
+
 **Security**
 
 - A brain no longer opens with the example password published in this repository. Cloudflare's Deploy button could fill it in, so a brain set up that way may have been open to anyone. If yours is affected, signing in now tells you to set your own `AUTH_TOKEN` in the Cloudflare dashboard. Your memories are kept. Then disconnect every AI tool with `POST /oauth/revoke-all`, because anyone who signed one in with the example password would still be connected.
 - Changing your password now turns the old one off. Before, the dashboard and API kept accepting the old password and refused the new one, and the old one could still sign in new AI tools. AI tools that are already signed in stay connected, as before; to disconnect them, use `POST /oauth/revoke-all`.
-
-**Other**
-
-- The Team page no longer issues a token for the brain's owner, who signs in with the brain's password. If you replaced the owner's token there before, sign in with the password instead.
 
 **New**
 
 - The dashboard has a Kanban tab for `#task` memories. Columns follow To Do, In Progress, In Review, Blocked, and Done. Cards can be dragged on a desktop or moved with the control on each card on a phone. Project, tag, and text filters sit above the board. Moving a card changes only its workflow tag, so it cannot overwrite text or tags edited elsewhere since the board loaded. Cards show when a task is held out of search or shared with the team. As in the open loops queue, tasks tagged as agent logs (`claude-response`, `codex-response`, `devin-response`, `build-log`, or `resume-playbook`) are left off the board.
 - Memories has a Task visibility control. It includes all tasks by default, so the current view does not change. It can also exclude done tasks or exclude every task, and the same choice applies to both the list and the graph. Choosing `task:done` or `task` in the tag filter switches the control so those rows still appear.
 - Settings has a Kanban board switch, on by default. Turning it off hides the Kanban tab, skips Kanban fetches, and returns Memories to the unfiltered list and graph.
+
+**Other**
+
+- The Team page no longer issues a token for the brain's owner, who signs in with the brain's password. If you replaced the owner's token there before, sign in with the password instead.
 
 ## [4.2.5] - 2026-12-24
 
