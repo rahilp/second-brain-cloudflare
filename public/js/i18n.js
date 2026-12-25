@@ -16,6 +16,8 @@ const I18N_EN = {
     invalidToken: 'Invalid token',
     accountSuspended: 'Your account is suspended. Ask a team admin to restore it.',
     accountRemoved: 'Your account has been removed from this team.',
+    passwordNotSet:
+      'This Second Brain has no password of its own yet. In the Cloudflare dashboard, open this Worker\'s Settings, then Variables and Secrets, set AUTH_TOKEN to a password you choose, and deploy.',
     couldNotConnect: 'Could not connect.',
     serverError: 'Server error: {status}',
     haveInvite: 'I received a team invite',
@@ -1479,6 +1481,8 @@ const I18N_IT = {
     invalidToken: 'Token non valido',
     accountSuspended: 'Il tuo account è sospeso. Chiedi a un amministratore del team di ripristinarlo.',
     accountRemoved: 'Il tuo account è stato rimosso da questo team.',
+    passwordNotSet:
+      'Questo Second Brain non ha ancora una password propria. Nella dashboard di Cloudflare apri le impostazioni (Settings) di questo Worker, poi Variables and Secrets, imposta AUTH_TOKEN con una password a tua scelta ed esegui il deploy.',
     couldNotConnect: 'Impossibile connettersi.',
     serverError: 'Errore del server: {status}',
     haveInvite: 'Ho ricevuto un invito al team',

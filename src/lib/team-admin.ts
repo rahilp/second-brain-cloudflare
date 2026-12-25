@@ -1,6 +1,6 @@
 import type { Env } from "../env";
 import { resolveConfig } from "../config";
-import { hashToken } from "./identity";
+import { hashToken, OWNER_ID_SQL } from "./identity";
 import {
   D1_MAX_BOUND_PARAMS, MEMBER_HISTORY_CHUNK, MEMBER_HISTORY_MAX_CHUNKS, MEMBER_HISTORY_SLICE,
 } from "../constants";
@@ -324,6 +324,11 @@ export async function createMember(
 
 /** Rotates a member's token; the previous one stops resolving immediately. */
 export async function rotateMemberToken(env: Env, userId: string): Promise<string> {
+  // The owner signs in with AUTH_TOKEN, so a token issued here would never work.
+  const owner = await env.DB.prepare(`SELECT ${OWNER_ID_SQL} AS id`).first<{ id: string | null }>();
+  if (owner?.id === userId) {
+    throw new TeamAdminError(400, "The owner signs in with this brain's password. Change it in the desktop app, or set AUTH_TOKEN in the Cloudflare dashboard.");
+  }
   const { token, tokenHash } = await generateToken();
   // Removed members are 404s, like every sibling write: a token minted for a
   // tombstoned row could never authenticate (identity excludes removed_at), and

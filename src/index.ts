@@ -22,6 +22,7 @@ import { companyWorkspaceIds, runWeeklyInsights } from "./insight/weekly";
 import { INSIGHT_ACCRUAL_CRON, INSIGHT_TEAM_WEEKLY_CRON, INSIGHT_WEEKLY_CRON } from "./insight/schedule";
 import { resolveConfig } from "./config";
 import { resolveIdentityFromToken } from "./lib/identity";
+import { ownerPassword } from "./lib/owner-password";
 import { apiHandler } from "./mcp/handler";
 import { augmentOAuthRegistrationRequest } from "./oauth/register";
 import { ensureOAuthNoExpiryMigration } from "./oauth/no-expiry-migration";
@@ -46,7 +47,7 @@ export type { Env } from "./env";
  */
 export async function resolveExternalToken({ token, env }: { token: string; request: Request; env: unknown }) {
   const e = env as Env;
-  if (token === e.AUTH_TOKEN) {
+  if (token === ownerPassword(e)) {
     return { props: { userId: "owner", via: "token" as const } };
   }
   const identity = await resolveIdentityFromToken(token, e);

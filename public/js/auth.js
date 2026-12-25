@@ -22,7 +22,7 @@ async function connect() {
       const body = await res.json().catch(() => ({}))
       throw new Error(
         t(
-          `auth.${body.code === 'suspended' ? 'accountSuspended' : body.code === 'removed' ? 'accountRemoved' : 'invalidToken'}`,
+          `auth.${body.code === 'suspended' ? 'accountSuspended' : body.code === 'removed' ? 'accountRemoved' : body.code === 'password_not_set' ? 'passwordNotSet' : 'invalidToken'}`,
         ),
       )
     }
@@ -74,7 +74,7 @@ function sessionEnded(code) {
   const errEl = document.getElementById('auth-error')
   if (errEl) {
     errEl.textContent = t(
-      `auth.${code === 'suspended' ? 'accountSuspended' : code === 'removed' ? 'accountRemoved' : 'sessionExpired'}`,
+      `auth.${code === 'suspended' ? 'accountSuspended' : code === 'removed' ? 'accountRemoved' : code === 'password_not_set' ? 'passwordNotSet' : 'sessionExpired'}`,
     )
   }
 }
