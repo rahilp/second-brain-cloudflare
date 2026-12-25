@@ -63,6 +63,11 @@ async function loadGraph() {
       data.nodes = filtered.nodes
       data.edges = filtered.edges
     }
+    if ((typeof isKanbanEnabled !== 'function' || isKanbanEnabled()) && typeof selectedTaskVisibility !== 'undefined' && Array.isArray(data.nodes) && typeof filterGraphByTaskVisibility === 'function') {
+      const filtered = filterGraphByTaskVisibility(data.nodes, data.edges, selectedTaskVisibility)
+      data.nodes = filtered.nodes
+      data.edges = filtered.edges
+    }
     if (!data.ok || !data.nodes || !data.nodes.length) {
       graphState = null
       canvas.style.display = 'none'

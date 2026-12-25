@@ -1571,6 +1571,17 @@
         background: var(--bg-card);
       }
 
+      #task-visibility-recent {
+        flex: 0 1 168px;
+        min-width: 132px;
+        max-width: 188px;
+        height: 32px;
+        padding: 0 8px;
+        border: 1px solid var(--border-card);
+        border-radius: var(--r-button, 10px);
+        background: var(--bg);
+      }
+
       .refresh-btn {
         width: 30px;
         height: 30px;
@@ -5016,6 +5027,12 @@
           flex: 1 0 100%;
           max-width: none;
           order: 2;
+        }
+
+        #task-visibility-recent {
+          order: 3;
+          flex: 1 1 160px;
+          max-width: none;
         }
       }
 

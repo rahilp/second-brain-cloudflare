@@ -18,6 +18,7 @@
     <link rel="stylesheet" href="css/projects.css" />
     <link rel="stylesheet" href="css/trash.css" />
     <link rel="stylesheet" href="css/ai-changes.css" />
+    <link rel="stylesheet" href="css/kanban.css" />
   </head>
 
   <body>
@@ -67,6 +68,7 @@
         <nav class="sb-nav" aria-label="Screens">
           <button class="sb-tab active" id="sb-tab-home" onclick="switchTab('home')"><i class="ti ti-home"></i><span data-i18n="nav.home">Home</span></button>
           <button class="sb-tab" id="sb-tab-memories" onclick="switchTab('memories')"><i class="ti ti-stack-2"></i><span data-i18n="nav.memories">Memories</span></button>
+          <button class="sb-tab" id="sb-tab-kanban" onclick="switchTab('kanban')"><i class="ti ti-layout-kanban"></i><span data-i18n="nav.kanban">Kanban</span></button>
           <button class="sb-tab" id="sb-tab-projects" onclick="switchTab('projects')"><i class="ti ti-folders"></i><span data-i18n="nav.projects">Projects</span></button>
           <!-- Hidden until GET /team/members answers 200 — see js/team.js. -->
           <button class="sb-tab" id="sb-tab-team" onclick="switchTab('team')" style="display: none"><i class="ti ti-users-group"></i><span data-i18n="nav.team">Team</span></button>
@@ -258,6 +260,11 @@
                   </select><i class="ti ti-chevron-down"></i></span>
                 </span>
               </div>
+              <select class="filter-field" id="task-visibility-recent" onchange="onTaskVisibilityChange(this.value)" aria-label="Task visibility" data-i18n="memories.taskVisibility" data-i18n-attr="aria-label">
+                <option value="all" data-i18n="memories.includeAllTasks" selected>Include all tasks</option>
+                <option value="exclude-done" data-i18n="memories.excludeDoneTasks">Exclude done tasks</option>
+                <option value="exclude-tasks" data-i18n="memories.excludeTasks">Exclude tasks</option>
+              </select>
               <!-- Selection is a mode, entered deliberately: a checkbox on every
                    card would permanently reframe the screen people READ as an
                    editing surface. Team brains only — renderBulkBar() in
@@ -320,6 +327,31 @@
             <!-- Trash at the Memories foot (Q1: not a tab). The menu's Data
                  group carries the other entry point; both call openTrashSheet(). -->
             <button type="button" class="mem-trash-link" id="mem-trash-link" onclick="openTrashSheet()"><i class="ti ti-trash"></i> <span data-i18n="trash.link">Trash</span></button>
+          </div>
+
+          <!-- #task memories as a Kanban board. Loaded only when this tab is
+               opened, by paging GET /list?tag=task. Moves rewrite workflow tags
+               through POST /update. -->
+          <div class="screen" id="screen-kanban">
+            <div class="kanban-bar">
+              <h2 data-i18n="kanban.title">Kanban</h2>
+              <div class="kanban-filters">
+                <input class="kanban-search" id="kanban-search" type="search" placeholder="Search tasks" data-i18n="kanban.search" data-i18n-attr="placeholder" oninput="onKanbanSearch(this.value)" />
+                <select class="filter-field" id="kanban-project-filter" onchange="onKanbanProjectFilter(this.value)" aria-label="Filter by project" data-i18n="kanban.projectFilter" data-i18n-attr="aria-label">
+                  <option value="" data-i18n="kanban.allProjects">All projects</option>
+                </select>
+                <select class="filter-field" id="kanban-tag-filter" onchange="onKanbanTagFilter(this.value)" aria-label="Filter by tag" data-i18n="kanban.tagFilter" data-i18n-attr="aria-label">
+                  <option value="" data-i18n="kanban.allTags">All tags</option>
+                </select>
+              </div>
+              <form class="kanban-add" onsubmit="submitKanbanAdd(event); return false">
+                <input id="kanban-add-input" type="text" maxlength="2000" placeholder="Add a task" data-i18n="kanban.addPlaceholder" data-i18n-attr="placeholder" />
+                <button class="btn btn-primary btn-sm" id="kanban-add-submit" type="submit" data-i18n="kanban.add">Add</button>
+              </form>
+              <p class="kanban-add-hint" id="kanban-add-hint" data-i18n="kanban.addHintTodo">New tasks go to To Do.</p>
+              <p class="kanban-truncated" id="kanban-truncated" hidden data-i18n="kanban.truncated">Showing the most recent tasks. Older ones stay in Memories.</p>
+            </div>
+            <div class="kanban-board" id="kanban-board" aria-live="polite"></div>
           </div>
 
           <!-- Projects: a named home for related memories. Membership is a
@@ -626,6 +658,7 @@
         <div id="navbar">
           <button class="nav-tab active" id="tab-home" onclick="switchTab('home')"><i class="ti ti-home"></i><span data-i18n="nav.home">Home</span></button>
           <button class="nav-tab" id="tab-memories" onclick="switchTab('memories')"><i class="ti ti-stack-2"></i><span data-i18n="nav.memories">Memories</span></button>
+          <button class="nav-tab" id="tab-kanban" onclick="switchTab('kanban')"><i class="ti ti-layout-kanban"></i><span data-i18n="nav.kanban">Kanban</span></button>
           <button class="nav-tab" id="tab-projects" onclick="switchTab('projects')"><i class="ti ti-folders"></i><span data-i18n="nav.projects">Projects</span></button>
           <button class="nav-tab" id="tab-team" onclick="switchTab('team')" style="display: none"><i class="ti ti-users-group"></i><span data-i18n="nav.team">Team</span></button>
         </div>
@@ -825,6 +858,15 @@
             </label>
           </div>
           <p class="digest-note" data-i18n="menu.clickableLinksHelp">Turns http and https addresses in memories into links that open in a new tab. Leave this off to keep memory text as plain text.</p>
+          <div class="team-open-row">
+            <i class="ti ti-layout-kanban"></i>
+            <span data-i18n="menu.kanbanBoard">Kanban board</span>
+            <label class="sb-switch">
+              <input type="checkbox" class="sb-switch-input" id="kanban-enabled-toggle" checked onchange="setKanbanEnabled(this.checked)" />
+              <span class="sb-switch-track"><span class="sb-switch-knob"></span></span>
+            </label>
+          </div>
+          <p class="digest-note" data-i18n="menu.kanbanBoardHelp">Shows the Kanban tab and the Memories task visibility filter. Turn this off to keep Memories as a plain list and graph.</p>
           <div class="theme-row">
             <span class="theme-row-label" data-i18n="menu.language">Language</span>
             <div class="theme-toggle" id="locale-toggle">
@@ -1079,6 +1121,7 @@
     <script src="js/team.js"></script>
     <script src="js/activity.js"></script>
     <script src="js/projects.js"></script>
+    <script src="js/kanban.js"></script>
     <script src="js/graph-canvas.js"></script>
     <script src="js/brief.js"></script>
     <script src="js/board.js"></script>

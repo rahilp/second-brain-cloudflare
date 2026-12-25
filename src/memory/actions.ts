@@ -2,7 +2,7 @@ import type { Env } from "../env";
 import type { Identity } from "../lib/identity";
 import { getReadableEntry, assertCanEditContent, type EntryAccessRow } from "../lib/entry-access";
 import { auditEvent, auditEvents, type AuditEventInput, type ChangeContext } from "../lib/audit";
-import { withTaskDone, withoutTask } from "./loops";
+import { isTask, withTaskDone, withTaskStage, withoutTask, type TaskStage } from "./loops";
 import { hasStaleAsOf, withoutStaleAsOf } from "./stale";
 import { parseTags } from "../insight/candidates";
 import { parseExplicitWhen } from "../when/input";
@@ -340,4 +340,46 @@ export async function applyInsightResolution(
     catch (e) { console.error("Vectorize deleteByIds failed during bulk dismiss (non-fatal):", e); }
   }
   return { resolved, skipped: requestedCount - resolved.length };
+}
+
+export type MoveTaskResult = { ok: true; id: string; tags: string[]; changed: boolean } | { ok: false; error: string; status: number };
+
+/**
+ * POST /loops/move: set one task's workflow tag. Takes no content or tag list from the caller,
+ * so a board loaded an hour ago cannot put back text or tags that were edited since. Same
+ * snapshot, compare-and-set and retry shape as resolveEntryAction's "done".
+ */
+export async function moveTask(
+  env: Env, ctx: AuditContext, identity: Identity, id: string, stage: TaskStage, change: ChangeContext,
+): Promise<MoveTaskResult> {
+  const cfg = await resolveConfig(env);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await getReadableEntry(env, identity, id, "id, workspace_id, actor_id, tags, content") as (EntryAccessRow & Record<string, any> | null);
+    if (!row) return { ok: false, error: `No memory found with ID: ${id}`, status: 404 };
+    const denied = assertCanEditContent(identity, row);
+    if (denied) return { ok: false, error: denied.message, status: 403 };
+    const tags = parseTags(row.tags as string);
+    if (!isTask(tags)) return { ok: false, error: "This memory is no longer a task.", status: 400 };
+    const nextTags = withTaskStage(tags, stage);
+    if (nextTags.length === tags.length && nextTags.every(t => tags.includes(t))) return { ok: true, id, tags, changed: false };
+
+    const casColumns = { tags: row.tags, content: row.content, workspace_id: row.workspace_id };
+    const p = new Params();
+    const nextTagsIdx = p.add(JSON.stringify(nextTags));
+    const idIdx = p.add(id);
+    const results = await env.DB.batch([
+      snapshotStatement(env, {
+        entryId: id, reason: "status", change, content: { kind: "unchanged" }, nextTags, meta: { loop_action: "move", stage }, now: Date.now(),
+        guard: p2 => buildCasGuard(p2, casColumns),
+      }),
+      // versioning: snapshot
+      env.DB.prepare(`UPDATE entries AS e SET tags = ${nextTagsIdx} WHERE e.id = ${idIdx} AND ${buildCasGuard(p, casColumns)}`)
+        .bind(...p.values()),
+      pruneStatement(env, id, cfg.VERSION_KEEP),
+    ]);
+    if (changesOf(results[1]) === 0) continue;
+    auditEvent(env, ctx, { entryId: id, actorId: identity.userId, event: "status_changed", payload: { loop_action: "move", stage, prior: { tags }, ...channelPayload(change) } });
+    return { ok: true, id, tags: nextTags, changed: true };
+  }
+  return { ok: false, error: "Could not move, try again", status: 409 };
 }

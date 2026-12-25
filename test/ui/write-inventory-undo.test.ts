@@ -40,6 +40,7 @@ const WRITE_ENDPOINTS = [
   "/status",
   "/capture",
   "/loops/resolve",
+  "/loops/move",
   "/due/snooze",
   "/due/clear",
   "/stale/keep",
