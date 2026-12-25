@@ -257,7 +257,7 @@ When Cloudflare shows the configuration form, enter:
 
 | FIELD | VALUE |
 | --- | --- |
-| AUTH_TOKEN | The token you created |
+| AUTH_TOKEN | The token you created. Replace anything already in this field |
 | DIMENSION | `384` |
 | METRIC | `cosine` |
 

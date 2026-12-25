@@ -1,5 +1,6 @@
 import type { Env } from "../env";
 import type { AuthFailureCode, Identity } from "./identity";
+import { ownerPassword, PASSWORD_NOT_SET_MESSAGE } from "./owner-password";
 import { readTeamParam } from "./scope";
 
 export const CORS_HEADERS = {
@@ -58,22 +59,24 @@ export function readTeamQueryParam(
  * deployment-wide AUTH_TOKEN rather than one member's.
  */
 export function isAuthorized(request: Request, env: Env): boolean {
-  return request.headers.get("Authorization") === `Bearer ${env.AUTH_TOKEN}`;
+  const password = ownerPassword(env);
+  return password !== null && request.headers.get("Authorization") === `Bearer ${password}`;
 }
 
 // Returns a 401 Response if the request lacks a valid token, otherwise null —
 // lets routes early-return with `const authErr = requireAuth(...); if (authErr) return authErr;`
 //
 // Carries the same `code` field requireIdentity's 401s do, so a client can read
-// one shape across every surface. Always "invalid_token": this guard compares
+// one shape across every surface. Never an account state: this guard compares
 // against the AUTH_TOKEN binding and has no users row to classify, so there is
 // no suspension or removal for it to report. The type import is erased at
 // compile time, so naming AuthFailureCode here costs no runtime cycle with
 // identity.ts (which imports json from this file).
 export function requireAuth(request: Request, env: Env): Response | null {
   if (isAuthorized(request, env)) return null;
-  const code: AuthFailureCode = "invalid_token";
-  return json({ ok: false, error: "Unauthorized", code }, 401);
+  const unset = ownerPassword(env) === null;
+  const code: AuthFailureCode = unset ? "password_not_set" : "invalid_token";
+  return json({ ok: false, error: unset ? PASSWORD_NOT_SET_MESSAGE : "Unauthorized", code }, 401);
 }
 
 // Anchored so the whole value has to be an integer. parseInt stops at the first
