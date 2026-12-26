@@ -4,6 +4,13 @@
 
 <p align="center"><strong>One memory for Claude, ChatGPT, Cursor, Codex CLI, and other MCP tools, running in your own Cloudflare account.</strong></p>
 
+<!-- PH-LAUNCH-START: Saturday Dec 26, 2026 only. Delete everything from this line through PH-LAUNCH-END after launch day. -->
+<p align="center">
+  <a href="https://www.producthunt.com/posts/second-brain-for-ai-4-2"><img src="https://img.shields.io/badge/Product%20Hunt-Live%20now-DA552F?style=flat&logo=producthunt&logoColor=white" alt="Live on Product Hunt"></a>
+  <a href="https://www.producthunt.com/posts/second-brain-for-ai-4-2">Live on Product Hunt: try 4.2 and tell us what's missing</a>
+</p>
+<!-- PH-LAUNCH-END -->
+
 <p align="center">
   <a href="https://github.com/rahilp/second-brain-cloudflare/releases/latest"><img src="https://img.shields.io/badge/Download%20for-Mac-1f1f1f?style=for-the-badge" alt="Download for Mac"></a>
   <a href="https://github.com/rahilp/second-brain-cloudflare/releases/latest"><img src="https://img.shields.io/badge/Download%20for-Windows-0078D4?style=for-the-badge" alt="Download for Windows"></a>
