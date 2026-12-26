@@ -284,19 +284,39 @@ describe("lock lease and fence", () => {
   const lockOf = (root: string, model: string, input: unknown, file: string) => `${join(cacheOf(root), file)}.${replayKey(model, input)}.lock`;
 
   it("renews the lease during a slow live call, so a short stale time still gives one live call and one row", async () => {
-    const root = tmp();
-    // The live call outlasts the lease, so a holder that never renews loses the lock to the contender.
-    // 600ms still covers a coverage-run stall between renewals; the old 90ms lease did not.
-    const live = { run: vi.fn(async () => { await sleep(1_800); return { data: [[1]] }; }) };
-    const a = makeReplayAi({ store: store(root, "s.jsonl", { lockStaleMs: 600 }), mode: "record", live });
-    const b = makeReplayAi({ store: store(root, "s.jsonl", { lockStaleMs: 600 }), mode: "record", live });
-    const first = a.ai.run(MODEL as never, embedInput("x") as never);
-    await sleep(250);
-    const second = b.ai.run(MODEL as never, embedInput("x") as never);
-    const [ra, rb] = await Promise.all([first, second]);
-    expect(rb).toEqual(ra);
-    expect(live.run).toHaveBeenCalledTimes(1);
-    expect(rows(join(cacheOf(root), "s.jsonl"))).toHaveLength(1);
+    // The live call stays pending across more than one stale window, so a holder
+    // that never renews loses the lock and the contender runs the call again.
+    // Time moves only when this test advances it: the renewal interval runs as
+    // part of that advance. A real sleep raced the runner's event loop, and a
+    // stall longer than the stale window let the contender take the lock.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T00:00:00.000Z"));
+    try {
+      const root = tmp();
+      const stale = 600;
+      const lock = lockOf(root, MODEL, embedInput("x"), "s.jsonl");
+      let release!: (row: { data: number[][] }) => void;
+      const gate = new Promise<{ data: number[][] }>(resolve => { release = resolve; });
+      const live = { run: vi.fn(() => gate) };
+      const a = makeReplayAi({ store: store(root, "s.jsonl", { lockStaleMs: stale }), mode: "record", live });
+      const b = makeReplayAi({ store: store(root, "s.jsonl", { lockStaleMs: stale }), mode: "record", live });
+      const first = a.ai.run(MODEL as never, embedInput("x") as never);
+      const taken = (JSON.parse(readFileSync(lock, "utf8")) as { t: number }).t;
+      await vi.advanceTimersByTimeAsync(stale * 2);
+      const renewed = (JSON.parse(readFileSync(lock, "utf8")) as { t: number }).t;
+      expect(Date.now() - taken).toBeGreaterThan(stale);
+      expect(Date.now() - renewed).toBeLessThanOrEqual(stale);
+      const second = b.ai.run(MODEL as never, embedInput("x") as never);
+      release({ data: [[1]] });
+      const both = Promise.all([first, second]);
+      await vi.advanceTimersByTimeAsync(stale);
+      const [ra, rb] = await both;
+      expect(rb).toEqual(ra);
+      expect(live.run).toHaveBeenCalledTimes(1);
+      expect(rows(join(cacheOf(root), "s.jsonl"))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not append after losing the lock, and returns the winner's row", async () => {
