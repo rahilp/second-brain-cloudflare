@@ -14,6 +14,7 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 - A reminder set for a date or time that doesn't exist, such as `2026-02-30` or `25:00`, is now refused with an error. Before, it moved to a later day without telling you. A date that includes its own time zone is not checked this way yet. Thanks to @luxiaoyu070 (#483).
 - Some long memories no longer get an extra search entry that only repeats the end of the previous one. It used an additional embedding each time and could show up in recall by itself. Memories already saved keep theirs until they are next edited. Thanks to @wtfashwin (#487).
+- Rolling memories up into a digest reads far fewer database rows. It used to check every memory in the workspace, so on a brain with a few thousand memories a day of rollups could use up the daily row reads on Cloudflare's free plan. Thanks to @Nightwing-Rb for the report (#484).
 
 ## [4.2.6] - 2026-12-25
 

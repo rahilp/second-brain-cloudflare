@@ -221,7 +221,8 @@ export interface GuardedSnapshotManyInput {
  * what this exists to avoid (digest.ts's markSourcesRolledUp, measured at ~100 MB in one batch for
  * 50 sources of up to 1 MB each on real workerd D1). The tuple list is one JSON parameter, whatever
  * its length — same shape as buildSnapshotMany's id list, extended with the two extra guard columns
- * per row. Never skips a no-op, like buildSnapshotMany.
+ * per row. Never skips a no-op, like buildSnapshotMany. The ids are also looked up by primary key,
+ * with + keeping SQLite off the workspace index, so cost follows the row count, not the brain (#484).
  */
 export function buildGuardedSnapshotMany(s: GuardedSnapshotManyInput): BuiltStatement {
   const p = new Params();
@@ -229,7 +230,8 @@ export function buildGuardedSnapshotMany(s: GuardedSnapshotManyInput): BuiltStat
   const ws = p.add(s.workspaceId);
   const tuples = p.add(JSON.stringify(s.entries.map(e => [e.id, e.rowVersion, e.contentBytes])));
   return {
-    sql: `${INSERT_COLUMNS}\n${list}\n WHERE e.workspace_id = ${ws}
+    sql: `${INSERT_COLUMNS}\n${list}\n WHERE e.id IN (SELECT json_extract(k.value, '$[0]') FROM json_each(${tuples}) k)
+       AND +e.workspace_id = ${ws}
        AND EXISTS (
          SELECT 1 FROM json_each(${tuples}) t
          WHERE json_extract(t.value, '$[0]') = e.id

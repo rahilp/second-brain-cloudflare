@@ -76,6 +76,10 @@ State of ${stateOf}:`;
  * bound-parameter cap (100 per statement) is also why: an OR-chain of per-source scalar guards
  * would need 2 placeholders per source and blow that cap on its own past ~50 sources.
  *
+ * `id IN (...)` finds the sources by primary key, and the unary + keeps SQLite off the workspace
+ * index. With the EXISTS guard alone it ran the tuple list against every row in the workspace:
+ * about 216k rows_read to mark 50 sources in a 4.3k-entry brain (#484). The snapshot does the same.
+ *
  * The mark itself bumps updated_at (below) for exactly this reason: every writer of
  * entries.content has to, or rowVersion stops tracking "last touched" for whoever reads it next,
  * and a same-length edit could then slip past this guard at any time, not only within the same
@@ -101,7 +105,8 @@ export async function markSourcesRolledUp(env: Env, sources: { id: string; conte
     // versioning: snapshot
     const mark = env.DB.prepare(
       `UPDATE entries SET tags = json_insert(tags, '$[#]', 'rolled-up'), content = content || ${notep}, updated_at = ${nowp}
-       WHERE workspace_id = ${ws}
+       WHERE id IN (SELECT json_extract(k.value, '$[0]') FROM json_each(${tuples}) k)
+         AND +workspace_id = ${ws}
          AND EXISTS (
            SELECT 1 FROM json_each(${tuples}) t
            WHERE json_extract(t.value, '$[0]') = entries.id
