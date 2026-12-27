@@ -56,6 +56,15 @@ describe("chunkText", () => {
     expect(chunks.length).toBeGreaterThan(1);
   });
 
+  it("stops once a chunk reaches the end of the text", () => {
+    // 2900 chars: [0, 1600) then [1400, 2900) reaches the end. Stepping back by
+    // the overlap after that must not add [2800, 2900), which the second chunk
+    // already holds in full.
+    const text = "a".repeat(2900);
+    const chunks = chunkText(text, 1600, 200);
+    expect(chunks.map(c => c.length)).toEqual([1600, 1500]);
+  });
+
   it("produces non-overlapping chunks when overlapChars is 0", () => {
     const text = "ab".repeat(100); // 200 chars, no sentence breaks
     const chunks = chunkText(text, 80, 0);
