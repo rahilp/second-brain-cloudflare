@@ -114,7 +114,7 @@ const SHARED_FILE_EXEMPT_LINES: Record<string, number[]> = {
   // MOVED (merge of release/v4 c870e5ac into v4/t34-w, T-0089.4.2): v4/t34-w's own class E
   // held-row exclusions and release/v4's own Track 2 lane B deltas shifted these; recomputed
   // against the real scanner output on the merged tree.
-  "src/compression/digest.ts": [146, 184, 258, 287, 297],
+  "src/compression/digest.ts": [151, 189, 263, 292, 302],
   "src/insight/weekly.ts": [360],
   // REMOVED mcp/server.ts:489 (T-0089.2.1 fix round, release/v4 d3b5b25c): the digest tool's read
   // now carries its own `validity: current` marker and predicate.
