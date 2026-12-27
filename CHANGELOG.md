@@ -4,9 +4,16 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+## [4.2.7] - 2026-12-27
+
 **New**
 
-- The dashboard is available in Spanish. It is picked automatically when the browser is in Spanish, and Settings has it next to English and Italian. The desktop app itself is still in English and Italian.
+- The dashboard is available in Spanish. It is picked automatically when the browser is in Spanish, and Settings has it next to English and Italian. The desktop app itself is still in English and Italian. Thanks to @robertovg (#486).
+
+**Fixes**
+
+- A reminder set for a date or time that doesn't exist, such as `2026-02-30` or `25:00`, is now refused with an error. Before, it moved to a later day without telling you. A date that includes its own time zone is not checked this way yet. Thanks to @luxiaoyu070 (#483).
+- Some long memories no longer get an extra search entry that only repeats the end of the previous one. It used an additional embedding each time and could show up in recall by itself. Memories already saved keep theirs until they are next edited. Thanks to @wtfashwin (#487).
 
 ## [4.2.6] - 2026-12-25
 
