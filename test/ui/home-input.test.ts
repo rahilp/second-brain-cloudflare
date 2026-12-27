@@ -128,6 +128,17 @@ describe("what the sentence is asking for", () => {
     expect(ctx.detectHomeMode("Come stai")).toBe("ask");
   });
 
+  it("reads Spanish questions, with or without the opening mark", () => {
+    const ctx = load();
+    ctx.initI18n("es");
+    for (const m of ["¿Qué decidí sobre el precio", "Qué decidí ayer", "Por qué cambiamos de plan", "Dime mis tareas"]) {
+      expect(ctx.detectHomeMode(m), m).toBe("ask");
+    }
+    for (const m of ["Cuando llegue Ana, darle las llaves", "Que no se me olvide el pan", "Tengo que llamar a Marco", "Buscador nuevo en la web"]) {
+      expect(ctx.detectHomeMode(m), m).toBe("remember");
+    }
+  });
+
   it("has no opinion about an empty field", () => {
     expect(detectHomeMode("")).toBeNull();
     expect(detectHomeMode("   ")).toBeNull();

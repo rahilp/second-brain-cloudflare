@@ -8,7 +8,11 @@ import { describe, it, expect } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 
-function loadI18n(locale?: "en" | "it") {
+/** Every translated catalog. English is the reference the others are checked against. */
+const TRANSLATIONS = ["it", "es"] as const;
+const catalogName = (locale: string) => `I18N_${locale.toUpperCase()}`;
+
+function loadI18n(locale?: "en" | "it" | "es", navigatorLanguage = "en-US") {
   const store = new Map<string, string>();
   const els: any[] = [];
   const makeEl = (attrs: Record<string, string> = {}) => {
@@ -35,7 +39,7 @@ function loadI18n(locale?: "en" | "it") {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => store.set(k, v),
     },
-    navigator: { language: "en-US" },
+    navigator: { language: navigatorLanguage },
     document: {
       documentElement: { lang: "en" },
       querySelectorAll(sel: string) {
@@ -350,9 +354,39 @@ describe("dashboard i18n", () => {
     expect(ctx.localeTag()).toBe("it-IT");
   });
 
-  it("resolves integration connect copy by provider id (kebab-case)", () => {
+  it("speaks Spanish, with Spanish dates and numbers", () => {
+    const { ctx, store } = loadI18n("es");
+    expect(ctx.t("menu.appearance")).toBe("Apariencia");
+    expect(ctx.tPlural("nav.statusCount", 1)).toBe("1 recuerdo guardado");
+    expect(ctx.tPlural("nav.statusCount", 5)).toBe("5 recuerdos guardados");
+    expect(store.get("sb-locale")).toBe("es");
+    expect(ctx.document.documentElement.lang).toBe("es");
+    expect(ctx.localeTag()).toBe("es-ES");
+    expect(ctx.formatNumberUI(12345.5)).toBe("12.345,5");
+  });
+
+  it("picks the browser's language on a first visit, and English when it has no catalog", () => {
+    expect(loadI18n(undefined, "es-MX").ctx.getLocale()).toBe("es");
+    expect(loadI18n(undefined, "ES").ctx.getLocale()).toBe("es");
+    expect(loadI18n(undefined, "it-IT").ctx.getLocale()).toBe("it");
+    expect(loadI18n(undefined, "fr-FR").ctx.getLocale()).toBe("en");
+    // "est" is Estonian: a prefix match on "es" would answer it in Spanish.
+    expect(loadI18n(undefined, "est").ctx.getLocale()).toBe("en");
+  });
+
+  it("offers every catalog in the language selector, and registers every catalog", () => {
+    const { ctx } = loadI18n("en");
+    const html = readFileSync(resolve(ROOT, "public/index.html"), "utf8");
+    const offered = [...html.matchAll(/data-locale-val="(\w+)"/g)].map((m) => m[1]).sort();
+    const registered = Object.keys(vm.runInContext("I18N_CATALOGS", ctx)).sort();
+    expect(registered).toEqual(["en", ...TRANSLATIONS].sort());
+    expect(offered).toEqual(registered);
+    expect(Object.keys(vm.runInContext("I18N_LOCALE_TAGS", ctx)).sort()).toEqual(registered);
+  });
+
+  it.each(TRANSLATIONS)("resolves integration connect copy by provider id (kebab-case): %s", (locale) => {
     const { ctx: en } = loadI18n("en");
-    const { ctx: it } = loadI18n("it");
+    const { ctx: it } = loadI18n(locale);
     const registry = readFileSync(resolve(ROOT, "src/integrations/index.ts"), "utf8");
     const providers = [...registry.matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]);
     expect(providers.length).toBeGreaterThan(0);
@@ -374,10 +408,10 @@ describe("dashboard i18n", () => {
     }
   });
 
-  it("every key exists in both catalogs", () => {
+  it.each(TRANSLATIONS)("every key exists in both the English catalog and: %s", (locale) => {
     const { ctx } = loadI18n("en");
     const en = vm.runInContext("I18N_EN", ctx);
-    const it = vm.runInContext("I18N_IT", ctx);
+    const translated = vm.runInContext(catalogName(locale), ctx);
 
     function flatten(obj: any, prefix: string, out: string[]): string[] {
       for (const key of Object.keys(obj)) {
@@ -393,13 +427,25 @@ describe("dashboard i18n", () => {
     }
 
     const enKeys = flatten(en, "", []).sort();
-    const itKeys = flatten(it, "", []).sort();
+    const translatedKeys = flatten(translated, "", []).sort();
     const enSet = new Set(enKeys);
-    const itSet = new Set(itKeys);
+    const translatedSet = new Set(translatedKeys);
 
     expect(enKeys.length).toBeGreaterThan(400);
-    expect(enKeys.filter((k) => !itSet.has(k)), "keys missing from I18N_IT").toEqual([]);
-    expect(itKeys.filter((k) => !enSet.has(k)), "keys missing from I18N_EN").toEqual([]);
+    expect(enKeys.filter((k) => !translatedSet.has(k)), `keys missing from ${catalogName(locale)}`).toEqual([]);
+    expect(translatedKeys.filter((k) => !enSet.has(k)), "keys missing from I18N_EN").toEqual([]);
+  });
+
+  it("Spanish keeps the same {placeholders} and HTML tags as English", () => {
+    // A renamed or dropped placeholder passes key parity and then prints
+    // "{name}" on screen, or silently loses the number it was there to show.
+    const { ctx } = loadI18n("en");
+    const en = flattenCatalog(vm.runInContext("I18N_EN", ctx)) as Record<string, string>;
+    const es = flattenCatalog(vm.runInContext("I18N_ES", ctx)) as Record<string, string>;
+    const shape = (s: string) =>
+      [...new Set([...s.matchAll(/\{\w+\}|<[^>]+>/g)].map((m) => m[0]))].sort().join(" ");
+    const drifted = Object.keys(en).filter((k) => shape(en[k]) !== shape(es[k]));
+    expect(drifted, "Spanish strings whose placeholders or tags differ from English").toEqual([]);
   });
 
   // The parity check above compares key SETS, which is blind to what the keys are
@@ -420,11 +466,12 @@ describe("dashboard i18n", () => {
     return out;
   }
 
-  it("has no blank string in either catalog", () => {
+  it("has no blank string in any catalog", () => {
     const { ctx } = loadI18n("en");
     const catalogs = {
       I18N_EN: flattenCatalog(vm.runInContext("I18N_EN", ctx)),
       I18N_IT: flattenCatalog(vm.runInContext("I18N_IT", ctx)),
+      I18N_ES: flattenCatalog(vm.runInContext("I18N_ES", ctx)),
     };
     const blank: string[] = [];
     for (const [name, flat] of Object.entries(catalogs)) {
@@ -477,25 +524,50 @@ describe("dashboard i18n", () => {
     "board.railVersion",
   ].sort();
 
-  it("has no Italian string left as a copy of its English twin", () => {
+  // The same claim for Spanish, under the same three reasons plus loanwords.
+  const IDENTICAL_BY_DESIGN_ES = [
+    // PROPER NOUN
+    "auth.brand",
+    "board.railVersion",
+    // SAME WORD in both languages.
+    "home.layerPersonal",
+    "memories.personalLayer",
+    "graph.layerPersonal",
+    // MACHINE TOKEN
+    "common.sourceCli",
+    "common.sourceChat",
+    // FORMAT ONLY
+    "integrations.urlPlaceholder",
+    "integrations.connect.calendar-google.placeholder",
+    "integrations.connect.calendar-outlook.placeholder",
+    "integrations.connect.calendar-icloud.placeholder",
+    "brief.shapeSuffix",
+    "download.withTag",
+    "aiChanges.group",
+  ].sort();
+
+  it.each([
+    ["it", IDENTICAL_BY_DESIGN],
+    ["es", IDENTICAL_BY_DESIGN_ES],
+  ] as const)("has no string left as a copy of its English twin: %s", (locale, identicalByDesign) => {
     const { ctx } = loadI18n("en");
     const en = flattenCatalog(vm.runInContext("I18N_EN", ctx));
-    const it = flattenCatalog(vm.runInContext("I18N_IT", ctx));
+    const translated = flattenCatalog(vm.runInContext(catalogName(locale), ctx));
 
     const identical = Object.keys(en)
-      .filter((k) => typeof en[k] === "string" && en[k] === it[k])
+      .filter((k) => typeof en[k] === "string" && en[k] === translated[k])
       .sort();
-    const allowed = new Set(IDENTICAL_BY_DESIGN);
+    const allowed = new Set<string>(identicalByDesign);
 
     expect(
       identical.filter((k) => !allowed.has(k)),
-      "Italian strings identical to English — translate them, or justify them in IDENTICAL_BY_DESIGN",
+      `${locale} strings identical to English: translate them, or justify them in its IDENTICAL_BY_DESIGN list`,
     ).toEqual([]);
     // The list is pruned as well as extended: an entry whose two catalogs have
     // since diverged is a stale exemption, and leaving it would quietly excuse
     // whatever key later takes that name.
     expect(
-      IDENTICAL_BY_DESIGN.filter((k) => !identical.includes(k)),
+      identicalByDesign.filter((k) => !identical.includes(k)),
       "stale entries in IDENTICAL_BY_DESIGN",
     ).toEqual([]);
   });
@@ -728,7 +800,7 @@ describe("dashboard i18n", () => {
     expect(stale, "stale entries in DYNAMICALLY_REFERENCED").toEqual([]);
   });
 
-  it("every translated string a call site asks for exists in both catalogs", () => {
+  it("every translated string a call site asks for exists in every catalog", () => {
     // The previous test compares catalog to catalog: I18N_EN's key set against I18N_IT's.
     // That structurally cannot see a call site whose key was deleted from BOTH catalogs at
     // once — which is exactly what happens when one group removes a key it owns while
@@ -748,6 +820,7 @@ describe("dashboard i18n", () => {
     const { ctx } = loadI18n("en");
     const en = vm.runInContext("I18N_EN", ctx);
     const it_ = vm.runInContext("I18N_IT", ctx);
+    const es = vm.runInContext("I18N_ES", ctx);
 
     function resolvesToTranslation(catalog: any, path: string): boolean {
       const node = path
@@ -761,8 +834,9 @@ describe("dashboard i18n", () => {
     for (const hit of staticHits) {
       const okEn = resolvesToTranslation(en, hit.key);
       const okIt = resolvesToTranslation(it_, hit.key);
-      if (!okEn || !okIt) {
-        const missing = [!okEn && "en", !okIt && "it"].filter(Boolean).join("+");
+      const okEs = resolvesToTranslation(es, hit.key);
+      if (!okEn || !okIt || !okEs) {
+        const missing = [!okEn && "en", !okIt && "it", !okEs && "es"].filter(Boolean).join("+");
         failures.push(`${hit.file}:${hit.line} ${hit.key} (missing in: ${missing})`);
       }
     }
@@ -872,12 +946,13 @@ describe("dashboard i18n", () => {
   // build immediately rather than waiting for review.
   const ALLOWED_EM_DASH_KEYS = new Set<string>([]);
 
-  it("has no em dash (U+2014) outside the known allowlist, in either catalog", () => {
+  it("has no em dash (U+2014) outside the known allowlist, in any catalog", () => {
     const { ctx } = loadI18n("en");
     const EM_DASH = "—";
     const catalogs = {
       en: flattenCatalog(vm.runInContext("I18N_EN", ctx)),
       it: flattenCatalog(vm.runInContext("I18N_IT", ctx)),
+      es: flattenCatalog(vm.runInContext("I18N_ES", ctx)),
     };
     const unexpected: string[] = [];
     for (const [locale, flat] of Object.entries(catalogs)) {
