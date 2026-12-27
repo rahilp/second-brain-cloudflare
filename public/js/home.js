@@ -144,9 +144,19 @@ const ASK_OPENERS_EN =
 /** Italian interrogatives only — statement starters like ho/sono/devo are excluded. */
 const ASK_OPENERS_IT =
   /^(chi|cosa|quando|dove|perché|perche|come|quale|quali|di chi|può|puoi|posso|possono|dovrei|vorrei|dimmi|mostrami|trova|cerca|elenca)\b/i
+/**
+ * Spanish. An opening "¿" is enough on its own. "cuando", "donde", "como" and
+ * "que" count only with their accent, because without it they also start
+ * statements ("Cuando llegue Ana…"). Ends on a lookahead rather than \b, which
+ * never matches after an accented letter ("qué").
+ */
+const ASK_OPENERS_ES =
+  /^(¿|(qué|quién|quiénes|cuándo|dónde|cómo|cuál|cuáles|cuánto|cuánta|cuántos|cuántas|por qué|por que|puedes|podrías|dime|muéstrame|muestrame|enséñame|enseñame|busca|encuentra)(?=[\s,.:;]|$))/i
+
+const ASK_OPENERS = { en: ASK_OPENERS_EN, it: ASK_OPENERS_IT, es: ASK_OPENERS_ES }
 
 function askOpenersForLocale() {
-  return getLocale() === 'it' ? ASK_OPENERS_IT : ASK_OPENERS_EN
+  return ASK_OPENERS[getLocale()] || ASK_OPENERS_EN
 }
 
 /**
