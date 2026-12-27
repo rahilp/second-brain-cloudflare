@@ -4,6 +4,10 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+**New**
+
+- The dashboard is available in Spanish. It is picked automatically when the browser is in Spanish, and Settings has it next to English and Italian. The desktop app itself is still in English and Italian.
+
 ## [4.2.6] - 2026-12-25
 
 **Security**
