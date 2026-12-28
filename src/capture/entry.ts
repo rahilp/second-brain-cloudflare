@@ -262,9 +262,11 @@ export async function captureEntry(
   // This costs an oversized-but-benign write its own automatic merge/contradiction verdict; it
   // lands as a standalone row instead (finding #1 already refuses to commit a merge for one
   // anyway), which is the smaller loss next to sending unscanned text into an AI call.
-  const { duplicate: dup, contradiction, mergeAction, neighbors } = await checkDuplicateAndContradiction(
+  const { duplicate: dup, contradiction: checkedContradiction, mergeAction, neighbors } = await checkDuplicateAndContradiction(
     c, env, cfg, writeCtx.workspaceId, ctx, { skipModelCall: decision.hold },
   );
+
+  let contradiction = checkedContradiction;
 
   const definesCapsule = t.some(isCapsuleTag);
   if (definesCapsule && getStatus(t) === null) t.push("status:draft");
@@ -310,6 +312,17 @@ export async function captureEntry(
         || (TRANSCRIPT_SOURCES.has(source) && existingSource !== source)
         // A system job merges only into what a system job wrote.
         || (opts.systemWrite !== undefined && !isSystemRow({ tags: existingTags, actor_id: targetRow.actor_id, source: existingSource }, opts.systemWrite));
+
+      // Importance is the classifier's score, not the user's word, and it protects the target's text
+      // from being overwritten. It must not also keep an outdated fact current, so a "replace" that
+      // only importance stopped becomes a supersede: the target keeps its text and closes as history.
+      if (
+        protectedTarget && mergeAction.action === "replace" && opts.systemWrite === undefined
+        && targetStatus !== "canonical"
+        && !(TRANSCRIPT_SOURCES.has(source) && existingSource !== source)
+      ) {
+        contradiction = { detected: true, conflicting_id: targetId, reason: "replaced by a newer version" };
+      }
 
       if (!protectedTarget) {
         let newVectorIds: string[] | null = null;

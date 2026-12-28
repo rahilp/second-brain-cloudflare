@@ -409,7 +409,7 @@ describe("captureEntry()", () => {
 
   // ── Canonical auto-tagging ──────────────────────────────────────────────────
 
-  it("promotes entry to status:canonical when classifyEntry returns canonical:true", async () => {
+  it("does not grant status:canonical on the classifier's word alone", async () => {
     function makeSseStream(response: string) {
       return new ReadableStream({
         start(c) {
@@ -433,7 +433,7 @@ describe("captureEntry()", () => {
     expect(result.status).toBe("stored");
     await drain();
     const tags: string[] = JSON.parse(db.entries[0].tags);
-    expect(tags).toContain("status:canonical");
+    expect(tags).not.toContain("status:canonical");
   });
 
   it("does NOT add status: tag when classifyEntry returns canonical:false", async () => {

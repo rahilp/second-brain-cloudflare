@@ -396,6 +396,55 @@ describe("POST /capture — smart merge (flagged band 0.85–0.95)", () => {
     expect(JSON.parse(stored.tags)).toContain("duplicate-candidate");
   });
 
+  // ── Automatic verdicts must not lock a fact against its own correction ────────
+
+  it("a changed fact supersedes the old one, though the classifier called the old one important and canonical", async () => {
+    const OLD = "The approved budget for the pilot is $400K.";
+    const NEW = "The approved budget for the pilot is $500K.";
+    const classified = '{"importance":5,"canonical":true,"kind":"semantic"}';
+    env = makeTestEnv(db, { AI: makePromptAwareAI('{"action":"keep_both"}', classified) });
+    const first = makeCtx();
+    const { id: oldId } = await (await worker.fetch(req("POST", "/capture", { body: { content: OLD } }), env, first.ctx)).json() as any;
+    await first.drain();
+
+    env = makeTestEnv(db, {
+      VECTORIZE: makeVectorizeMock({
+        query: vi.fn().mockResolvedValue({ matches: [{ id: oldId, score: 0.93, metadata: { parentId: oldId } }] }),
+      }),
+      AI: makePromptAwareAI(`{"action":"contradiction","conflicting_id":"${oldId}","reason":"changed amount"}`, classified),
+    });
+    const data = await (await worker.fetch(req("POST", "/capture", { body: { content: NEW } }), env, ctx)).json() as any;
+
+    expect(data.resolved_conflict).toBe(oldId);
+    const old = db.entries.find((e: any) => e.id === oldId);
+    const current = db.entries.find((e: any) => e.content === NEW);
+    expect(old.valid_until, "the old amount is closed as history").toBeTypeOf("number");
+    expect(current.valid_until ?? null).toBeNull();
+    expect(JSON.parse(current.tags)).not.toContain("status:draft");
+  });
+
+  it("replace: a target protected only by its importance score is superseded and kept, not left current beside the new one", async () => {
+    seedEntry(db, "important-id", "The approved budget for the pilot is $400K.");
+    db.entries[0].importance_score = 5;
+    env = makeTestEnv(db, {
+      VECTORIZE: makeVectorizeMock({
+        query: vi.fn().mockResolvedValue({
+          matches: [{ id: "important-id", score: 0.93, metadata: { parentId: "important-id" } }],
+        }),
+      }),
+      AI: makeMergeAI('{"action":"replace","target_id":"important-id"}'),
+    });
+    const data = await (await worker.fetch(
+      req("POST", "/capture", { body: { content: "The approved budget for the pilot is $500K." } }), env, ctx,
+    )).json() as any;
+
+    expect(data.supersede).toMatchObject({ closed_id: "important-id", direction: "older" });
+    const old = db.entries.find((e: any) => e.id === "important-id");
+    expect(old.content, "never overwritten").toBe("The approved budget for the pilot is $400K.");
+    expect(old.valid_until).toBeTypeOf("number");
+    expect(db.entries).toHaveLength(2);
+  });
+
   // ── Classification on smart-merge path ───────────────────────────────────────
 
   it("merge: classifies the TARGET entry (kind + importance_score set) after draining waitUntil", async () => {
