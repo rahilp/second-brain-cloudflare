@@ -269,5 +269,11 @@ export async function restoredSkippedIds(
     if (entry?.skipped) ids.push(entry.entryId);
   }
   if (!ids.length) return new Set();
-  return new Set(await store.liveEntryIds(ids));
+  try {
+    return new Set(await store.liveEntryIds(ids));
+  } catch (e) {
+    // Catch-up is best-effort: a failed lookup must not abort the rest of the sync.
+    console.error("Restored skipped-id lookup failed (non-fatal):", e);
+    return new Set();
+  }
 }
