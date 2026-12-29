@@ -81,7 +81,6 @@ async function saveAppend() {
     const data = await res.json()
     if (!data.ok) throw new Error(data.error || '')
     closeAppend()
-    notifyMemoryResolved(appendedId)
     refreshAll()
     if (typeof undoToast === 'function') {
       undoToast(t('undo.added'), appendedId, { onUndone: () => notifyMemoryRestored(appendedId) })
@@ -198,7 +197,6 @@ async function saveEdit() {
     }
     const editedId = pendingEditId
     closeEdit()
-    notifyMemoryResolved(editedId)
     refreshAll()
     if (typeof undoToast === 'function') {
       undoToast(t('undo.saved'), editedId, { onUndone: () => notifyMemoryRestored(editedId) })
@@ -481,6 +479,10 @@ function validityRestoredToastMessage(validity) {
   if (flagged > 0) {
     const flaggedMsg = tPlural('validity.flaggedToast', flagged)
     message = message ? `${message} ${flaggedMsg}` : flaggedMsg
+  }
+  if (Number(validity.hidden) > 0) {
+    const hiddenMsg = t('validity.hiddenToast')
+    message = message ? `${message} ${hiddenMsg}` : hiddenMsg
   }
   return message
 }

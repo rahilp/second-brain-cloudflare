@@ -293,19 +293,18 @@ describe("acting on a row", () => {
     expect(html).toContain("Second flagged claim");
   });
 
-  it("takes an edited memory off the queue", async () => {
-    // The write clears stale:as-of, so the memory is no longer out of date and
-    // has no business still being listed as such.
+  it("leaves an edited memory on the queue while the flag stays", async () => {
+    // Editing does not clear retracted-source, so the row stays until Keep or Forget.
     const ctx = loadWithCrud(twoEntries);
     await ctx.loadStaleQueue();
 
     ctx.openEdit("s0", "First flagged claim", ["work"]);
     await ctx.saveEdit();
 
-    expect(ctx.__els.get("stale-list").innerHTML).not.toContain("First flagged claim");
+    expect(ctx.__els.get("stale-list").innerHTML).toContain("First flagged claim");
   });
 
-  it("takes an appended-to memory off the queue", async () => {
+  it("leaves an appended-to memory on the queue while the flag stays", async () => {
     const ctx = loadWithCrud(twoEntries);
     await ctx.loadStaleQueue();
 
@@ -315,7 +314,7 @@ describe("acting on a row", () => {
     ctx.__els.get("append-textarea").value = "Still true as of today.";
     await ctx.saveAppend();
 
-    expect(ctx.__els.get("stale-list").innerHTML).not.toContain("Second flagged claim");
+    expect(ctx.__els.get("stale-list").innerHTML).toContain("Second flagged claim");
   });
 
   it("takes a kept memory off the queue", async () => {

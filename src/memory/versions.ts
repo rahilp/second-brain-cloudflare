@@ -192,6 +192,18 @@ export function buildDerivedSnapshot(s: DerivedSnapshotInput): BuiltStatement {
   return { sql: `${INSERT_COLUMNS}\n${list}\n ${s.where(p)}`, bindings: p.values() };
 }
 
+/**
+ * Full-content snapshots of every row `where` selects. Used when the following UPDATE
+ * changes content in a way a delta cannot reconstruct (digest release strips a suffix,
+ * re-attach appends one). Never skips a no-op.
+ */
+export function buildDerivedSnapshotFull(s: DerivedSnapshotInput): BuiltStatement {
+  const p = new Params();
+  const metaSql = s.meta(p);
+  const list = selectList(p, "0", { reason: s.reason, change: s.change, now: s.now, metaSql });
+  return { sql: `${INSERT_COLUMNS}\n${list}\n ${s.where(p)}`, bindings: p.values() };
+}
+
 export function snapshotManyStatement(env: Env, s: SnapshotManyInput): D1PreparedStatement {
   const b = buildSnapshotMany(s);
   return env.DB.prepare(b.sql).bind(...b.bindings);

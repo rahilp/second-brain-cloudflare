@@ -170,12 +170,8 @@ async function keepStale(id, btn) {
 /**
  * Take a memory out of the queue once it has been acted on.
  *
- * All four row actions resolve the row, for two different reasons: forget
- * removes the memory outright, while edit, append and keep clear the staleness
- * flag on their own — touching a memory is what confirms it, so the Worker strips
- * the tag (tagsAfterWrite, tagsAfterAppend, POST /stale/keep). Either way the
- * row is answering a question that has been answered, and leaving it there reads
- * as the action having failed.
+ * Forget removes the memory outright, and Keep clears the review flag. Edit and
+ * append leave `retracted-source` in place, so those rows stay in the queue.
  *
  * Called by memory-crud rather than reached for by it: this module knows what
  * its own queue holds, and an id it is not showing must leave it untouched, or

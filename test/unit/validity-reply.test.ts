@@ -19,11 +19,12 @@ describe("validityReplySuffix", () => {
     expect(validityReplySuffix({ ...NO_VALIDITY_CHANGE, reclosed: [one, { id: "z", preview: "" }] }, "x", "undo")).toBe(" Memories y, z are replaced by x again.");
   });
   it("says how many dependents were flagged", () => {
-    expect(validityReplySuffix({ ...NO_VALIDITY_CHANGE, flagged: 1 }, "x", "status")).toBe(" 1 memory built on it was flagged for a check. Untrusted system summaries built on it are hidden until rebuilt.");
-    expect(validityReplySuffix({ ...NO_VALIDITY_CHANGE, flagged: 3 }, "x", "status")).toBe(" 3 memories built on it were flagged for a check. Untrusted system summaries built on it are hidden until rebuilt.");
+    expect(validityReplySuffix({ ...NO_VALIDITY_CHANGE, flagged: 1 }, "x", "status")).toBe(" 1 memory built on it was flagged for a check.");
+    expect(validityReplySuffix({ ...NO_VALIDITY_CHANGE, flagged: 3 }, "x", "status")).toBe(" 3 memories built on it were flagged for a check.");
+    expect(validityReplySuffix({ ...NO_VALIDITY_CHANGE, flagged: 1, hidden: 1 }, "x", "status")).toBe(" 1 memory built on it was flagged for a check. System digests built on it are hidden and will be rebuilt. System insights built on it are hidden.");
   });
   it("never uses an em dash", () => {
-    const all = validityReplySuffix({ restored: [one, one], reclosed: [one, one], flagged: 2, unflagged: 1 }, "x", "forget");
+    const all = validityReplySuffix({ restored: [one, one], reclosed: [one, one], flagged: 2, unflagged: 1, hidden: 0 }, "x", "forget");
     expect(all).not.toMatch(/—/);
   });
 });

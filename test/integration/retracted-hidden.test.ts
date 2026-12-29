@@ -161,6 +161,9 @@ describe("hidden retracted system entries", () => {
     expect(await recallIds("Ledger invoice payroll", { hops: 2 })).toContain(digestId);
     await forget("src0");
     expect(await recallIds("Ledger invoice payroll", { hops: 2 })).not.toContain(digestId);
+    // Digest-only wording: hydration drops the hidden row, so a hops fallback
+    // that skipped the hide check would put it back from the candidate signal.
+    expect(await recallIds(DIGEST_TEXT, { hops: 2 })).not.toContain(digestId);
   });
 
   it("keeps Trusted retracted-source entries, including a confirmed insight, visible with the warning and in the queue", async () => {
@@ -282,21 +285,37 @@ describe("hidden retracted system entries", () => {
     t.sqlite.db.prepare(`UPDATE entries SET created_at = ? WHERE id = ?`).bind(OLD, digestId).run();
 
     const nightly = await runNightlyCompression(t.env, ctx, ws());
-    const digestRows = await t.all<any>(`SELECT id, content FROM entries WHERE tags LIKE '%"synthesized"%'`);
-    expect(digestRows.some(r => r.id === digestId)).toBe(true);
-    expect(nightly.digestsWritten).toBeGreaterThanOrEqual(0);
+    const digestRows = await t.all<any>(`SELECT id FROM entries WHERE tags LIKE '%"synthesized"%' AND tags NOT LIKE '%"retracted-source"%'`);
+    expect(nightly.digestsWritten).toBe(1);
+    expect(digestRows).toHaveLength(1);
+    expect(digestRows[0].id).not.toBe(digestId);
 
-    t.seed("live-a", { content: "A long enough live memory about shipping lanes and invoices for insight pairing work.", created_at: OLD, updated_at: OLD });
-    t.seed("live-b", { content: "A long enough live memory about shipping lanes and payroll for insight pairing work.", created_at: OLD + 90 * 86400000, updated_at: OLD + 90 * 86400000 });
-    const [a, b] = ["live-a", digestId].sort();
-    t.sqlite.db.prepare(`INSERT INTO insight_candidates (id, a_id, b_id, similarity, gap_ms, score, signal, status, created_at) VALUES ('c1', ?, ?, 0.9, 1000, 0.9, 'vector', 'pending', ?)`).bind(a, b, Date.now()).run();
+    t.seed("live-a", { content: "Decision: price tier flat at nine dollars a month for predictable billing.", created_at: OLD, updated_at: OLD, tags: JSON.stringify(["pricing"]) });
+    t.seed("live-b", { content: "Decision: move tier to usage-based billing instead of flat pricing.", created_at: OLD + 90 * 86400000, updated_at: OLD + 90 * 86400000, tags: JSON.stringify(["pricing"]) });
+    const [hidA, hidB] = ["live-a", digestId].sort();
+    t.sqlite.db.prepare(`INSERT INTO insight_candidates (id, a_id, b_id, similarity, gap_ms, score, signal, status, created_at) VALUES ('c-hid', ?, ?, 0.9, 1000, 0.99, 'vector', 'pending', ?)`).bind(hidA, hidB, Date.now()).run();
+    t.sqlite.db.prepare(`INSERT INTO insight_candidates (id, a_id, b_id, similarity, gap_ms, score, signal, status, created_at) VALUES ('c-live', 'live-a', 'live-b', 0.9, 1000, 0.9, 'vector', 'pending', ?)`).bind(Date.now()).run();
+    const prompts: string[] = [];
+    (t.env.AI.run as any).mockImplementation(async (model: string, opts: any) => {
+      const prompt = String(opts?.messages?.[0]?.content ?? "");
+      prompts.push(prompt);
+      if (String(model).startsWith("@cf/baai/bge")) return { data: [new Array(384).fill(0.1)] };
+      if (prompt.includes("Memory A:")) return makeSseStream('{"insight": true, "shape": "contradiction", "text": "The predictable nine dollars price gave way once the plan moved to usage-based billing."}');
+      if (opts?.stream) return makeSseStream(DIGEST_TEXT);
+      return { response: "3" };
+    });
     await runWeeklyInsights(t.env, ctx);
     const insight = await t.all<any>(`SELECT id, content FROM entries WHERE tags LIKE '%"auto-insight"%'`);
+    expect(insight.length).toBeGreaterThan(0);
     expect(insight.every(r => !String(r.content).includes(DIGEST_TEXT))).toBe(true);
+    expect(prompts.some(p => p.includes(DIGEST_TEXT))).toBe(false);
 
     (t.env.VECTORIZE.query as any).mockResolvedValue({ matches: [{ id: digestId, score: 0.99, metadata: { parentId: digestId } }] });
+    const before = await t.all<any>(`SELECT id FROM entries`);
     const captured = await captureEntry(DIGEST_TEXT, ["fresh"], "api", t.env, ctx, DEFAULTS, { workspaceId: ws(), actorId: t.roots.ownerUserId });
-    expect(captured.status).not.toBe("blocked");
+    expect(captured.status).toBe("stored");
+    expect((await t.one<any>(`SELECT content FROM entries WHERE id = ?`, digestId))!.content).toContain(DIGEST_TEXT);
+    expect((await t.all<any>(`SELECT id FROM entries`)).length).toBe(before.length + 1);
   });
 
   it("releases remaining sources and rebuilds a digest without the retracted memory", async () => {
@@ -311,11 +330,19 @@ describe("hidden retracted system entries", () => {
     }
     t.sqlite.db.prepare(`UPDATE entries SET recall_count = 0`).run();
     t.sqlite.db.prepare(`UPDATE entries SET created_at = ? WHERE tags LIKE '%"synthesized"%'`).bind(OLD).run();
+    const prompts: string[] = [];
+    (t.env.AI.run as any).mockImplementation(async (model: string, opts: any) => {
+      prompts.push(String(opts?.messages?.[0]?.content ?? ""));
+      if (String(model).startsWith("@cf/baai/bge")) return { data: [new Array(384).fill(0.1)] };
+      if (opts?.stream) return makeSseStream(DIGEST_TEXT);
+      return { response: "3" };
+    });
     const rebuilt = await compressTag(TAG, t.env, ctx, { workspaceIds: [ws()] });
     expect(rebuilt.synthesizedId).toBeTruthy();
     expect(rebuilt.synthesizedId).not.toBe(digestId);
     expect(await contentOf("src1")).toContain(`[Digest: ${rebuilt.synthesizedId}]`);
     expect(await t.one(`SELECT id FROM entries WHERE id = 'src0'`)).toBeNull();
+    expect(prompts.some(p => p.includes("Ledger invoice payroll close note 0"))).toBe(false);
   });
 
   it("builds no new digest when 10 eligible sources remain, and those sources stay recallable", async () => {
@@ -360,5 +387,77 @@ describe("hidden retracted system entries", () => {
     const list = await (await worker.fetch(req("GET", "/list?n=50"), t.env, ctx)).json() as any;
     const listIds = (Array.isArray(list) ? list : list.entries ?? []).map((r: any) => r.id);
     expect(listIds).toContain(digestId);
+  });
+
+  it("keeps a released source's history, get(version), and as-of text readable", async () => {
+    await envReady();
+    const digestId = await buildDigest(12);
+    const original = await contentOf("src1");
+    expect(original).toContain(`[Digest: ${digestId}]`);
+    await new Promise(r => setTimeout(r, 25));
+    const before = Date.now();
+    await new Promise(r => setTimeout(r, 25));
+    await forget("src0");
+    const history = await mcp("history", { id: "src1" });
+    expect(history).not.toMatch(/version claims|VersionChainError|failed/i);
+    const versions = await t.all<any>(`SELECT seq, content, prior_length FROM entry_versions WHERE entry_id = 'src1' ORDER BY seq`);
+    const release = versions.find(v => v.content != null);
+    expect(release).toBeTruthy();
+    expect(release.content).toBe(original);
+    const got = await mcp("get", { id: "src1", version: release.seq });
+    expect(got).toContain("Ledger invoice payroll close note 1");
+    expect(got).toContain(`[Digest: ${digestId}]`);
+    const asOf = await recallEntries(
+      { query: "Ledger invoice payroll close note 1", topK: 20, synthesize: false },
+      t.env, ctx, DEFAULTS, { asOf: before },
+    );
+    const hit = asOf.matches.find(m => m.id === "src1");
+    expect(hit, `as-of matches: ${asOf.matches.map(m => m.id).join(",")}`).toBeTruthy();
+    expect(hit!.content).toContain(`[Digest: ${digestId}]`);
+  });
+
+  it("re-attaches free sources when the digest is revived before a rebuild", async () => {
+    await envReady();
+    const digestId = await buildDigest(12);
+    await forget("src0");
+    expect(await tagsOf("src1")).not.toContain("rolled-up");
+    const trashed = (await getTrashedEntry(t.env, undefined, "src0"))!;
+    await restoreEntry(t.env, trashed, change(), DEFAULTS);
+    expect(await tagsOf(digestId)).not.toContain(RETRACTED_SOURCE_TAG);
+    expect(await recallIds("Ledger invoice payroll")).toContain(digestId);
+    expect(await tagsOf("src1")).toContain("rolled-up");
+    expect(await contentOf("src1")).toContain(`[Digest: ${digestId}]`);
+    const live = await t.all<any>(`SELECT id FROM entries WHERE tags LIKE '%"synthesized"%' AND tags NOT LIKE '%"retracted-source"%'`);
+    expect(live.map(r => r.id)).toEqual([digestId]);
+    await forget("src2");
+    expect(await tagsOf(digestId)).toContain(RETRACTED_SOURCE_TAG);
+  });
+
+  it("leaves the old digest retired when a replacement already exists", async () => {
+    await envReady();
+    const digestId = await buildDigest(12);
+    await forget("src0");
+    t.sqlite.db.prepare(`UPDATE entries SET recall_count = 0`).run();
+    t.sqlite.db.prepare(`UPDATE entries SET created_at = ? WHERE id = ?`).bind(OLD, digestId).run();
+    const rebuilt = await compressTag(TAG, t.env, ctx, { workspaceIds: [ws()] });
+    expect(rebuilt.synthesizedId).toBeTruthy();
+    const trashed = (await getTrashedEntry(t.env, undefined, "src0"))!;
+    await restoreEntry(t.env, trashed, change(), DEFAULTS);
+    expect(await tagsOf(digestId)).toContain(RETRACTED_SOURCE_TAG);
+    expect(await recallIds(DIGEST_TEXT)).not.toContain(digestId);
+    expect(await contentOf("src1")).toContain(`[Digest: ${rebuilt.synthesizedId}]`);
+    const live = await t.all<any>(`SELECT id FROM entries WHERE tags LIKE '%"synthesized"%' AND tags NOT LIKE '%"retracted-source"%'`);
+    expect(live.map(r => r.id)).toEqual([rebuilt.synthesizedId]);
+  });
+
+  it("does not hide a user-edited digest or release its sources", async () => {
+    await envReady();
+    const digestId = await buildDigest(12);
+    t.sqlite.db.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(JSON.stringify(["synthesized", TAG, "user-edited"]), digestId).run();
+    await forget("src0");
+    expect(await tagsOf(digestId)).toContain(RETRACTED_SOURCE_TAG);
+    expect(await recallIds(DIGEST_TEXT)).toContain(digestId);
+    expect(await tagsOf("src1")).toContain("rolled-up");
+    expect(await contentOf("src1")).toContain(`[Digest: ${digestId}]`);
   });
 });

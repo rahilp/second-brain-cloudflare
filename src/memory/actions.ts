@@ -15,7 +15,7 @@ import { LEDGER_TAG, STANDING_TAG } from "../tags/t7";
 import { OWED_TO_ME_TAG } from "../commitments/direction";
 import { standingTouched, type StandingCacheConfig } from "../standing/cache";
 import { buildOutcomeUpdate, isLedgerDecision, outcomeNoteText, type DecisionOutcomeResult } from "../decisions/outcome";
-import { auditValidity, retractionHook, RETRACTED_SOURCE_TAG, type ValidityHook } from "./validity";
+import { auditValidity, reattachAfterKeep, retractionHook, RETRACTED_SOURCE_TAG, type ValidityHook } from "./validity";
 import { isHeld } from "../quarantine/tags";
 
 export type ResolveAction = "done" | "not_a_task" | "snooze" | "clear_date" | "still_true" | "received" | "stop_standing";
@@ -76,6 +76,7 @@ export async function resolveEntryAction(
         pruneStatement(env, id, cfg.VERSION_KEEP),
       ]);
       if (changesOf(results[1]) === 0) continue;
+      if (tags.includes("synthesized")) await reattachAfterKeep(env, id, row.workspace_id, change, cfg);
       auditEvents(env, ctx, [{ entryId: id, actorId: identity.userId, event: "updated", payload: {
         stale_confirmed: true,
         prior: { tags, updated_at: row.prior_updated_at, staleness_checked_at: row.staleness_checked_at ?? null },
