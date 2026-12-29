@@ -292,7 +292,7 @@ describe("a retracted-source memory shows its label", () => {
     run(ctx, MEMORY_CRUD_FILES);
     ctx.renderViewStatus({ ...RETRACTED_SOURCE_ENTRY, tags: [] });
     const html = el(ctx, "view-status-caption").innerHTML as string;
-    expect(html).toContain("Based on a memory later marked Wrong");
+    expect(html).toContain("Based on a memory that was later forgotten or marked Wrong");
   });
 });
 
@@ -370,7 +370,7 @@ describe("Wrong's toast names the restored memory, or counts several, and says h
     const ctx = load();
     const msg = ctx.validityRestoredToastMessage(STATUS_RESTORED_MANY.validity);
     expect(msg).toContain("2 older memories are current again");
-    expect(msg).toContain("2 memories based on it now need a check");
+    expect(msg).toContain("2 memories based on it were flagged for a check");
   });
 
   it("returns null when nothing was restored or flagged (an ordinary status change)", () => {
@@ -563,7 +563,7 @@ describe("recall cards carry validity chips and a stated-start label", () => {
     expect(card.innerHTML).toContain("validity-chip--check");
     // UI review round 3: the chip alone never says WHAT the check is about; the same
     // sentence the sheet's caption uses reads the same way here.
-    expect(card.innerHTML).toContain("Based on a memory later marked Wrong");
+    expect(card.innerHTML).toContain("Based on a memory that was later forgotten or marked Wrong");
   });
 });
 
@@ -635,7 +635,7 @@ describe("stale sheet reason lines", () => {
   it("reason: retracted_source explains itself, ahead of the confirmed date", () => {
     const ctx = load();
     const html = ctx.staleRow({ id: "s1", content: "x", tags: ["retracted-source"], source: "web", created_at: Date.now(), last_updated: Date.now(), reason: "retracted_source", valid_until: null });
-    expect(html).toContain("Based on a memory later marked Wrong");
+    expect(html).toContain("Based on a memory that was later forgotten or marked Wrong");
   });
 
   it("reason: date_passed explains itself, before the client-computed age fallback", () => {

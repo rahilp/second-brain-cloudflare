@@ -1,6 +1,7 @@
 import { withoutVolatility } from "./volatility";
 import { currentValidityAt, SQL_NOW_MS } from "./validity";
 import { RETRACTED_SOURCE_TAG } from "../tags/system";
+import { SYSTEM_SOURCE } from "../constants";
 
 export const STALE_AS_OF = "stale:as-of";
 
@@ -37,6 +38,23 @@ export function staleReasonFor(tags: readonly string[], whenAt: number | null, n
   if (tags.includes(RETRACTED_SOURCE_TAG)) return "retracted_source";
   if (whenAt !== null && whenAt < now) return "date_passed";
   return "not_confirmed";
+}
+
+/**
+ * Untrusted system-made rows tagged `retracted-source` (digests and pending insights).
+ * Trusted (`status:canonical`) and user-written rows stay visible with the warning.
+ * `columnPrefix` is "" or "entries." / "a." for joined queries.
+ */
+export function visibleUnlessHiddenRetractedSql(columnPrefix = ""): string {
+  const p = columnPrefix;
+  return `(${p}tags NOT LIKE '%"${RETRACTED_SOURCE_TAG}"%' OR ${p}source <> '${SYSTEM_SOURCE}' OR ${p}tags LIKE '%"status:canonical"%')`;
+}
+
+/** JS twin of visibleUnlessHiddenRetractedSql, for rows already hydrated. */
+export function isHiddenRetractedSystemEntry(tags: readonly string[], source: unknown): boolean {
+  return source === SYSTEM_SOURCE
+    && tags.includes(RETRACTED_SOURCE_TAG)
+    && !tags.includes("status:canonical");
 }
 
 export function hasStaleAsOf(tags: string[]): boolean {

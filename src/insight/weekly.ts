@@ -21,6 +21,7 @@ import type { TypedRelationship } from "./reason";
 import { isEligiblePair, parseTags } from "./candidates";
 import { D1_MAX_BOUND_PARAMS, SYSTEM_SOURCE } from "../constants";
 import { notHeldSqlFor } from "../quarantine/tags";
+import { visibleUnlessHiddenRetractedSql } from "../memory/stale";
 
 /**
  * Weight for an edge the reasoning model proposed.
@@ -265,6 +266,8 @@ export async function runWeeklyInsights(
          WHERE c.status = 'pending'
            AND a.tags NOT LIKE '%"status:deprecated"%'
            AND b.tags NOT LIKE '%"status:deprecated"%'
+           AND ${visibleUnlessHiddenRetractedSql("a.")}
+           AND ${visibleUnlessHiddenRetractedSql("b.")}
            AND (a.valid_until IS NULL OR a.valid_until > ${now})
            AND (b.valid_until IS NULL OR b.valid_until > ${now})
            AND ${notHeldSqlFor("a")}

@@ -1268,7 +1268,7 @@ describe("the checker over the real source tree", () => {
   // annotations) against Design "Who can read history" (D-SH) and the trash/purge/removal flows:
   // none is a caller-reachable read with no scope. All 25 exemptions and the 1 checked marker
   // hold up; nothing here needed a code fix beyond the annotations themselves.
-  it("reports the checker's pinned totals (245 queries, 120 exceptions, 38 scope-checked, 1 outer-join)", () => {
+  it("reports the checker's pinned totals (249 queries, 120 exceptions, 41 scope-checked, 1 outer-join)", () => {
     const run = spawnSync("node", [resolve(ROOT, "scripts/check-scope.mjs")], {
       cwd: ROOT,
       encoding: "utf8",
@@ -1568,7 +1568,11 @@ describe("the checker over the real source tree", () => {
     // live-id lookup in makeMirrorStore (src/integrations/mirror.ts liveEntryIds): skipped map
     // entries whose rows are live again after a Trash restore. By-id, same exemption as the
     // existing mirror update read of the row this connector wrote.
-    ).toEqual({ queries: 245, exempt: 120, checked: 38, outerJoin: 1 });
+    //
+    // Deliberate: +4 queries, +3 scope-checked (245/120/38 -> 249/120/41) for releasing remaining
+    // sources of a hidden untrusted digest: the snapshot meta lookup, the UPDATE digest-id lookup,
+    // the remaining-source EXISTS, and the prune of rows this release versioned.
+    ).toEqual({ queries: 249, exempt: 120, checked: 41, outerJoin: 1 });
   });
 
   it("is wired into package.json and CI, or nothing runs it", () => {

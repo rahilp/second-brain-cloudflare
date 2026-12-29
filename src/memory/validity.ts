@@ -344,8 +344,9 @@ export function retractionHook(
 /**
  * The cascade (T-0089.2.4, D2.4): every memory built on a retracted row, one hop, same workspace, at
  * most CASCADE_LIMIT, gets the `retracted-source` tag; a system-derived one is also demoted to draft.
- * Flag, never block. One status version per (dependent, retracted source), cause retraction, so undo
- * knows every source a flag stands for. [snapshot, update, prune].
+ * Untrusted system digests are then hidden from agent reads, and their remaining sources are released
+ * so a later digest can rebuild without the retracted memory. One status version per (dependent, retracted source), cause retraction, so undo
+ * knows every source a flag stands for. [snapshot, update, prune, then source release].
  */
 function flagStatements(env: Env, pairsJson: string, landed: LandedGuard, change: ChangeContext, cfg: Readonly<Config>, now: number): D1PreparedStatement[] {
   const nonce = crypto.randomUUID();
@@ -385,6 +386,61 @@ function flagStatements(env: Env, pairsJson: string, landed: LandedGuard, change
     env.DB.prepare(snapshot.sql).bind(...snapshot.bindings),
     env.DB.prepare(updateSql).bind(...up.values()),
     hookPrune(env, (_p, pairs) => dependentsOf(pairs), pairsJson, nonce, cfg),
+    ...releaseHiddenDigestSources(env, pairsJson, nonce, change, cfg, now),
+  ];
+}
+
+/**
+ * After the cascade tags an untrusted system digest, release its remaining live sources
+ * so the next nightly run can rebuild without the retracted memory. Same versioned
+ * snapshot shape as markSourcesRolledUp: strip `rolled-up` and the `[Digest: <id>]` line.
+ */
+function releaseHiddenDigestSources(
+  env: Env, pairsJson: string, flagNonce: string, change: ChangeContext, cfg: Readonly<Config>, now: number,
+): D1PreparedStatement[] {
+  const nonce = crypto.randomUUID();
+  const hiddenDigest = (d: string) =>
+    `${d}.source = 'system' AND ${d}.tags LIKE '%"synthesized"%'
+     AND ${d}.tags LIKE '%"${RETRACTED_SOURCE_TAG}"%' AND ${d}.tags NOT LIKE '%"status:canonical"%'
+     AND json_extract(${NEWEST_META(d)}, '$.nonce') = '${flagNonce}'`;
+  const remainingOfHidden = (s: string, pairs: string) =>
+    `EXISTS (SELECT 1 FROM entries d WHERE ${hiddenDigest("d")} AND d.workspace_id = ${s}.workspace_id
+              AND instr(${s}.content, '[Digest: ' || d.id || ']') > 0)
+     AND ${s}.tags LIKE '%"rolled-up"%' AND ${s}.tags NOT LIKE ${DEPRECATED}
+     AND ${s}.id NOT IN ${ids(pairs)}`;
+  const snapshot = buildDerivedSnapshot({
+    reason: "rollup", change, now,
+    meta: p => {
+      const pairs = p.add(pairsJson);
+      // scope-checked: digest d is the hidden system row this cascade just flagged, same workspace as source e
+      return `json_object('cause', 'digest-release', 'nonce', ${p.add(nonce)}, 'digest',
+        (SELECT d.id FROM entries d WHERE ${hiddenDigest("d")} AND d.workspace_id = e.workspace_id
+           AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1))`;
+    },
+    where: p => {
+      const pairs = p.add(pairsJson);
+      // scope-checked: remaining sources of a digest this cascade just flagged, same workspace as the authorized retracted rows
+      return `WHERE ${remainingOfHidden("e", pairs)}`;
+    },
+  });
+  const up = new Params();
+  const pairs = up.add(pairsJson);
+  // scope-checked: digest d is the hidden system row this cascade just flagged, same workspace as source e
+  const digestId = `(SELECT d.id FROM entries d WHERE ${hiddenDigest("d")} AND d.workspace_id = e.workspace_id
+                     AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
+  // versioning: snapshot
+  // scope-checked: only rows whose newest version is this release's own (nonce)
+  const updateSql = `UPDATE entries AS e SET
+       updated_at = ${up.add(now)},
+       tags = (SELECT json_group_array(value) FROM json_each(e.tags) WHERE value <> 'rolled-up'),
+       content = replace(e.content, char(10) || char(10) || '[Digest: ' || ${digestId} || ']', '')
+     WHERE ${remainingOfHidden("e", pairs)} AND json_extract(${NEWEST_META("e")}, '$.nonce') = ${up.add(nonce)}`;
+  return [
+    env.DB.prepare(snapshot.sql).bind(...snapshot.bindings),
+    env.DB.prepare(updateSql).bind(...up.values()),
+    hookPrune(env, (p) =>
+      // scope-checked: prune only rows whose newest version is this release's own nonce
+      `(SELECT x.id FROM entries x WHERE json_extract(${NEWEST_META("x")}, '$.nonce') = ${p.add(nonce)})`, pairsJson, nonce, cfg),
   ];
 }
 
@@ -527,8 +583,8 @@ export function validityReplySuffix(v: ValidityOutcome, subject: string, kind: "
   }
   if (v.reclosed.length === 1) text += ` Memory ${v.reclosed[0].id} is replaced by ${subject} again.`;
   else if (v.reclosed.length > 1) text += ` Memories ${v.reclosed.map(r => r.id).join(", ")} are replaced by ${subject} again.`;
-  if (v.flagged === 1) text += " 1 memory built on it was flagged for a check.";
-  else if (v.flagged > 1) text += ` ${v.flagged} memories built on it were flagged for a check.`;
+  if (v.flagged === 1) text += " 1 memory built on it was flagged for a check. Untrusted system summaries built on it are hidden until rebuilt.";
+  else if (v.flagged > 1) text += ` ${v.flagged} memories built on it were flagged for a check. Untrusted system summaries built on it are hidden until rebuilt.`;
   return text;
 }
 

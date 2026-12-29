@@ -28,6 +28,7 @@ import { initializeDatabase } from "../db/init";
 import { VECTORIZE_GET_BY_IDS_BATCH, D1_MAX_BOUND_PARAMS } from "../constants";
 import { isInsightEligible, isAssistantAuthored } from "./eligibility";
 import { NOT_HELD_SQL, notHeldSqlFor } from "../quarantine/tags";
+import { visibleUnlessHiddenRetractedSql } from "../memory/stale";
 import { MIN_GAP_MS, MIN_SIMILARITY, normalisePair, scoreCandidate, type ScorableEntry } from "./score";
 
 /**
@@ -385,6 +386,8 @@ export async function runInsightAccrual(env: Env, ctx: ExecutionContext): Promis
            AND ABS(a.created_at - b.created_at) >= ?
            AND a.tags NOT LIKE '%"status:deprecated"%'
            AND b.tags NOT LIKE '%"status:deprecated"%'
+           AND ${visibleUnlessHiddenRetractedSql("a.")}
+           AND ${visibleUnlessHiddenRetractedSql("b.")}
            AND (a.valid_until IS NULL OR a.valid_until > ${now})
            AND (b.valid_until IS NULL OR b.valid_until > ${now})
            AND ${notHeldSqlFor("a")}

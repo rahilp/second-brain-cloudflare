@@ -38,6 +38,7 @@ import { autoCreateProject } from "../projects/autocreate";
 import { listProjects, type ProjectRow } from "../projects/registry";
 import { resolveProjectRead } from "../projects/resolve";
 import { computeAgentBrief } from "../brief/compute";
+import { isHiddenRetractedSystemEntry, visibleUnlessHiddenRetractedSql } from "../memory/stale";
 import { applyInsightResolution, resolveDecisionOutcome, resolveEntryAction } from "../memory/actions";
 import { TAG_LIKE_ESCAPE, tagLikePattern } from "../memory/tag-sql";
 import { readEntryHistory } from "../memory/history";
@@ -692,6 +693,7 @@ export function buildMcpServer(
            AND tags NOT LIKE '%"status:draft"%' AND tags NOT LIKE '%"conflict-held"%'
            AND tags LIKE ? ${TAG_LIKE_ESCAPE} AND tags LIKE ? ${TAG_LIKE_ESCAPE}
            AND ${currentValidityAt("", "?")}
+           AND ${visibleUnlessHiddenRetractedSql()}
          ORDER BY created_at DESC, id DESC LIMIT 1`,
       ).bind(...scope.bindings, tagLikePattern("synthesized"), tagLikePattern(digestTag), Date.now())
         .first<{ content: string; created_at: number }>();
@@ -1325,7 +1327,7 @@ export function buildMcpServer(
     // The outer " ORDER BY" is always the LAST one; the subquery's own FROM
     // is "FROM edges g JOIN entries s", never the literal "FROM entries", so
     // the last occurrence of that is always the outer one too.
-    let { sql, bindings } = buildEntryFilterQuery({ n, tag, after, before, actor: actorId, project: projectRows });
+    let { sql, bindings } = buildEntryFilterQuery({ n, tag, after, before, actor: actorId, project: projectRows, hideRetractedSystem: true });
     if (identity) {
       const scope = scopeWhereForRead(identity, { layer: workspace, teamId: teamRead.teamId });
       const orderByAt = sql.lastIndexOf(" ORDER BY");
@@ -1723,7 +1725,8 @@ export function buildMcpServer(
       annotations: { readOnlyHint: true },
     },
     async ({ id, type }) => {
-      const connections = await getConnections(id, type, env, await resolveConfig(env), identity);
+      const connections = (await getConnections(id, type, env, await resolveConfig(env), identity))
+        .filter(c => !isHiddenRetractedSystemEntry(c.tags, c.source));
       if (!connections.length) {
         return { content: [{ type: "text", text: `No connections found for ${id}.` }] };
       }

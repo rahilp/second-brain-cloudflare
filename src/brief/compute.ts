@@ -6,7 +6,7 @@ import { scopeWhereForRead, readScopeWorkspaces, type ScopeClause } from "../lib
 import { INDEXABLE_SQL } from "../capture/lifecycle";
 import { isTopicTagSql } from "../compression/eligibility";
 import { PENDING_INSIGHT_SQL } from "../memory/patterns";
-import { STALE_REVIEW_SQL, STALE_AS_OF } from "../memory/stale";
+import { STALE_REVIEW_SQL, STALE_AS_OF, visibleUnlessHiddenRetractedSql } from "../memory/stale";
 import { openLoopSql } from "../memory/loops";
 import { openOutboundSql, openInboundSql, OWED_TO_ME_SQL } from "../commitments/direction";
 import { LEDGER_TAG } from "../tags/t7";
@@ -65,7 +65,8 @@ const resurfaceFilter = (now: number) => `created_at < ? AND importance_score >=
          AND tags NOT LIKE '%"kind:episodic"%'
          AND tags NOT LIKE '%"task:done"%'
          AND (valid_until IS NULL OR valid_until > ${now})
-         AND ${NOT_HELD_SQL}`;
+         AND ${NOT_HELD_SQL}
+         AND ${visibleUnlessHiddenRetractedSql()}`;
 
 /** How far back "recently shown" reaches when excluding a repeat pick. */
 const RESURFACE_RECENT_WINDOW_DAYS = 30;
@@ -267,7 +268,7 @@ export async function computeBrief(env: Env, auth: Identity, preview = false, pr
     // replaced since it was shown — a superseded fact is not worth re-reading).
     // validity: current: a row replaced since it was shown falls through to a fresh pick (5.5)
     ? await env.DB.prepare(
-        `SELECT id, content, source, tags, created_at FROM entries WHERE id = ? AND (valid_until IS NULL OR valid_until > ?) AND ${scope.clause} AND ${NOT_HELD_SQL}`,
+        `SELECT id, content, source, tags, created_at FROM entries WHERE id = ? AND (valid_until IS NULL OR valid_until > ?) AND ${scope.clause} AND ${NOT_HELD_SQL} AND ${visibleUnlessHiddenRetractedSql()}`,
       ).bind(priorState.shownId, now, ...scope.bindings).first() as ResurfaceRow | null
     : null;
 
@@ -481,10 +482,10 @@ export async function readAgentBrief(
   };
 
   const stalePart = async (): Promise<BriefSection> => run(`SELECT id, content, COUNT(*) OVER() AS total FROM entries
-      WHERE ${STALE_INDEXED} AND ${STALE_REVIEW_SQL} AND ${scope.clause} AND ${mine.clause} AND ${NOT_HELD_SQL}
+      WHERE ${STALE_INDEXED} AND ${STALE_REVIEW_SQL} AND ${scope.clause} AND ${mine.clause} AND ${NOT_HELD_SQL} AND ${visibleUnlessHiddenRetractedSql()}
       ORDER BY COALESCE(updated_at, created_at) ASC, id ASC LIMIT 2`, 2);
   const insightsPart = async (): Promise<BriefSection> => run(`SELECT id, content, COUNT(*) OVER() AS total FROM entries
-      WHERE ${INSIGHT_INDEXED} AND ${PENDING_INSIGHT_SQL} AND ${scope.clause} AND ${NOT_HELD_SQL}
+      WHERE ${INSIGHT_INDEXED} AND ${PENDING_INSIGHT_SQL} AND ${scope.clause} AND ${NOT_HELD_SQL} AND ${visibleUnlessHiddenRetractedSql()}
       ORDER BY created_at DESC, id DESC LIMIT 1`, 1, [], false);
 
   const wants = new Set(opts.parts);

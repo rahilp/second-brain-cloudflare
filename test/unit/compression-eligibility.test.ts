@@ -59,6 +59,14 @@ describe("compressionEligibilitySql", () => {
     const sql = compressionEligibilitySql("entries.");
     expect(sql).toContain(`entries.tags NOT LIKE '%"${STATUS_PREFIX}deprecated"%'`);
   });
+
+  it("keeps hidden untrusted system rows out of new digests", () => {
+    expect(compressionEligibilitySql()).toContain(`tags NOT LIKE '%"retracted-source"%'`);
+    expect(compressionEligibilitySql()).toContain(`source <> 'system'`);
+    const sql = compressionEligibilitySql("entries.");
+    expect(sql).toContain(`entries.tags NOT LIKE '%"retracted-source"%'`);
+    expect(sql).toContain(`entries.source <> 'system'`);
+  });
 });
 
 // The TS predicate and the SQL fragment are two encodings of one rule, and only the TS one
