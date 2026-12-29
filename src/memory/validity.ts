@@ -12,7 +12,7 @@ import type { Config } from "../config";
 import type { MemoryStatus } from "./status";
 import { zonedTimeMs } from "../when/timezone";
 import { edgeEndpointsReadableSql } from "../graph/edges";
-import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG } from "../tags/system";
+import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG, digestMarkerId, stripDigestMarker } from "../tags/system";
 
 export { RETRACTED_SOURCE_TAG, DIGEST_RETIRED_TAG };
 import { buildDerivedSnapshot, buildDerivedSnapshotFull, changesOf, Params, pruneStatement, snapshotStatement } from "./versions";
@@ -432,8 +432,7 @@ function releaseHiddenDigestSources(
        SELECT src.id FROM entries src, entries d
         WHERE d.id IN ${hiddenDigestIds(pairs)} AND src.workspace_id = d.workspace_id
           AND instr(src.content, '[Digest: ' || d.id || ']') > 0
-          AND src.tags LIKE '%"rolled-up"%' AND src.tags NOT LIKE ${DEPRECATED}
-          AND src.id NOT IN ${ids(pairs)})`;
+          AND src.tags LIKE '%"rolled-up"%')`;
   const snapshot = buildDerivedSnapshotFull({
     reason: "rollup", change, now,
     meta: p => {
@@ -461,11 +460,48 @@ function releaseHiddenDigestSources(
        tags = (SELECT json_group_array(value) FROM json_each(e.tags) WHERE value <> 'rolled-up'),
        content = replace(e.content, char(10) || char(10) || '[Digest: ' || ${digestId} || ']', '')
      WHERE ${remainingOfHidden("e", pairs)} AND json_extract(${NEWEST_META("e")}, '$.nonce') = ${up.add(nonce)}`;
+  const trash = new Params();
+  const trashPairs = trash.add(pairsJson);
+  // scope-checked: trash rows of sources of a digest this cascade just retired, same workspace as the digest
+  const trashDigestId = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(trashPairs)} AND d.workspace_id = t.workspace_id
+                     AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
+  // scope-checked: trash sources of a digest this cascade just retired, pinned to that digest's workspace
+  const trashSql = `UPDATE entries_trash AS t SET
+       content = replace(t.content, char(10) || char(10) || '[Digest: ' || ${trashDigestId} || ']', ''),
+       row_json = json_set(t.row_json, '$.tags', (SELECT json_group_array(value) FROM json_each(json_extract(t.row_json, '$.tags')) WHERE value <> 'rolled-up'))
+     WHERE t.id IN (
+       SELECT src.id FROM entries_trash src, entries d
+        WHERE d.id IN ${hiddenDigestIds(trashPairs)} AND src.workspace_id = d.workspace_id
+          AND instr(src.content, '[Digest: ' || d.id || ']') > 0
+          AND json_extract(src.row_json, '$.tags') LIKE '%"rolled-up"%')`;
   return [
     env.DB.prepare(snapshot.sql).bind(...snapshot.bindings),
     env.DB.prepare(updateSql).bind(...up.values()),
+    env.DB.prepare(trashSql).bind(...trash.values()),
     pruneByNonce(env, nonce, cfg),
   ];
+}
+
+/** Drop rolled-up and a retired digest's marker so a returning source is an ordinary memory. */
+export async function withoutRetiredDigestMembership(
+  env: Env, workspaceId: string, content: string, tags: string[],
+): Promise<{ content: string; tags: string[] }> {
+  const digestId = digestMarkerId(content);
+  if (!digestId || !tags.includes("rolled-up")) return { content, tags };
+  const live = await env.DB.prepare(
+    // scope-exempt: by-id: the digest named by this source's own marker, same workspace
+    `SELECT tags FROM entries WHERE id = ? AND workspace_id = ?`,
+  ).bind(digestId, workspaceId).first<{ tags: string }>();
+  const trashed = live ? null : await env.DB.prepare(
+    // scope-exempt: by-id: the digest named by this source's own marker, same workspace
+    `SELECT row_json FROM entries_trash WHERE id = ? AND workspace_id = ?`,
+  ).bind(digestId, workspaceId).first<{ row_json: string }>();
+  let digestTags: string[] = [];
+  try {
+    digestTags = JSON.parse(live?.tags ?? (trashed ? String((JSON.parse(trashed.row_json) as { tags?: string }).tags ?? "[]") : "[]"));
+  } catch { digestTags = []; }
+  if (!digestTags.includes(DIGEST_RETIRED_TAG)) return { content, tags };
+  return { content: stripDigestMarker(content, digestId), tags: tags.filter(t => t !== "rolled-up") };
 }
 
 /**

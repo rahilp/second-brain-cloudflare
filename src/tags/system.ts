@@ -51,6 +51,7 @@ export const DIGEST_RETIRED_TAG = "digest-retired";
 export const DIGEST_RETIRED_EDIT_ERROR = "This summary was replaced and cannot be edited.";
 export const DIGEST_RETIRED_STATUS_ERROR = "This summary was replaced and cannot be marked Trusted.";
 export const DIGEST_RETIRED_KEEP_ERROR = "This summary was replaced and cannot be kept.";
+export const DIGEST_RETIRED_UNDO_ERROR = "This summary was replaced and cannot be undone.";
 
 /** Tags that make a row a system job's output, by job. */
 export const SYSTEM_JOB_TAGS = { digest: "synthesized", insight: "auto-insight" } as const;
@@ -208,6 +209,25 @@ export function stripNewReservedTags(tags: readonly string[]): { kept: string[];
 /** Caller capture and tag edits cannot mint `digest-retired`. Import keeps it so a backup round trip survives. */
 export function stripCallerDigestRetired(tags: readonly string[]): string[] {
   return tags.filter(t => t.trim().toLowerCase() !== DIGEST_RETIRED_TAG);
+}
+
+/** Import may keep `digest-retired` only on a system digest; any other row loses it. */
+export function importedDigestRetiredTags(tags: readonly string[], source: string): string[] {
+  const systemDigest = source === "system" && tags.some(t => t.trim().toLowerCase() === "synthesized");
+  return systemDigest ? [...tags] : stripCallerDigestRetired(tags);
+}
+
+/** The digest id named by a source's `[Digest: <id>]` marker, or null. */
+export function digestMarkerId(content: string): string | null {
+  const start = content.indexOf("[Digest: ");
+  if (start < 0) return null;
+  const rest = content.slice(start + 9);
+  const end = rest.indexOf("]");
+  return end < 0 ? null : rest.slice(0, end);
+}
+
+export function stripDigestMarker(content: string, digestId: string): string {
+  return content.replace(`\n\n[Digest: ${digestId}]`, "");
 }
 
 /** One plain line naming what was not saved; empty when nothing was dropped. */

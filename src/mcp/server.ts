@@ -1655,6 +1655,8 @@ export function buildMcpServer(
           return { content: [{ type: "text", text: FORBIDDEN_MSG }] };
         case "mirrored":
           return { content: [{ type: "text", text: mirrorUndoError(result.source) }] };
+        case "retired":
+          return { content: [{ type: "text", text: result.error }] };
         case "pruned":
           return { content: [{ type: "text", text: prunedMessage(id, to_version!, result.oldestKept, cfg.VERSION_KEEP) }] };
         // A hidden version reads exactly like one that never existed (D-SH): never reveals whether

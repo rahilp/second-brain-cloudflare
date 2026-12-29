@@ -5,7 +5,7 @@ import { writeAuditEvents } from "../lib/audit";
 import { assertCanMutateEntry, getReadableEntry } from "../lib/entry-access";
 import { ensureTenantBootstrap } from "../lib/tenancy";
 import { getStatus, withStatus } from "./status";
-import { DIGEST_RETIRED_TAG, withUserEditMarker } from "../tags/system";
+import { DIGEST_RETIRED_TAG, DIGEST_RETIRED_UNDO_ERROR, withUserEditMarker } from "../tags/system";
 import { isHeld, isRecognizedHoldTag, QUARANTINE_TAG_PREFIX, type HoldReason } from "../quarantine/tags";
 import { heldTagsFor } from "../quarantine/hold";
 import { deleteEntryVectors } from "../vectorize/batch";
@@ -21,7 +21,7 @@ import {
   buildCasGuard, canRevert, changesOf, loadHistory, ownSnapshotLandedSql, pruneStatement, snapshotStatement, Params,
   type StateChange, type VersionChain, type VersionRow, type WhenChange,
 } from "./versions";
-import { NO_VALIDITY_CHANGE, outcomeOf, retractionHook, unretractionHook, validityEvents, validityReplySuffix, type ValidityOutcome } from "./validity";
+import { NO_VALIDITY_CHANGE, outcomeOf, retractionHook, unretractionHook, validityEvents, validityReplySuffix, withoutRetiredDigestMembership, type ValidityOutcome } from "./validity";
 import { standingTouched } from "../standing/cache";
 
 export type UndoResult =
@@ -51,7 +51,8 @@ export type UndoResult =
   | { status: "reembed_failed" }
   // The live row is a connected mirror (T-0089.6.6): the next sync would overwrite any revert, so
   // nothing here is written at all, unlike every other refusal above which at least read history.
-  | { status: "mirrored"; source: string };
+  | { status: "mirrored"; source: string }
+  | { status: "retired"; error: string };
 
 interface EntryRow {
   id: string; workspace_id: string; actor_id: string; content: string; tags: string; source: string;
@@ -278,6 +279,13 @@ export async function revertEntry(
 ): Promise<UndoResult> {
   const row = await getReadableEntry(env, identity, id, ENTRY_COLUMNS) as EntryRow | null;
   if (row && trashNonce !== undefined) return { status: "not_found" };
+  if (row) {
+    try {
+      if ((JSON.parse(row.tags ?? "[]") as string[]).includes(DIGEST_RETIRED_TAG)) {
+        return { status: "retired", error: DIGEST_RETIRED_UNDO_ERROR };
+      }
+    } catch { /* unparsable tags cannot mark the row retired */ }
+  }
   if (!row) {
     // No live row: undo of a forget, if the trash row is readable (author or admin, same as forget itself).
     const found = await getTrashedEntry(env, identity, id);
@@ -347,7 +355,16 @@ export async function revertEntry(
     if (!verdict.ok) return { status: verdict.code };
     return releaseHeldAfterEdit(env, id, row, currentTagsList, chain, change, config, authorizedWorkspaceId);
   }
-  const target: VersionRow | undefined = toVersion === undefined ? newest : chain.rows.find(r => r.seq === toVersion);
+  // A digest-release version is system bookkeeping written after Wrong. Implicit undo skips it
+  // so one undo still leaves Wrong, and the strip below keeps rolled-up from coming back.
+  let implicitTarget = newest;
+  if (toVersion === undefined) {
+    const releaseSkip = chain.rows.findIndex(v => {
+      try { return (JSON.parse(v.meta || "{}") as { cause?: string }).cause !== "digest-release"; } catch { return true; }
+    });
+    if (releaseSkip > 0) implicitTarget = chain.rows[releaseSkip];
+  }
+  const target: VersionRow | undefined = toVersion === undefined ? implicitTarget : chain.rows.find(r => r.seq === toVersion);
   if (!target) {
     // toVersion named a seq outside the visible chain. The author sees the whole chain (up to
     // VERSION_KEEP), so for them this can only mean it aged out (T-0089.6.6): the oldest kept
@@ -364,7 +381,7 @@ export async function revertEntry(
   if (!verdict.ok) return { status: verdict.code };
 
   const isPerson = change.channel === "rest" || change.channel === "mcp";
-  const restoredContent = chain.text(target.seq);
+  let restoredContent = chain.text(target.seq);
   // Cross-vendor re-review MINOR (T-0102, on top of 0b970baa): an EXPLICIT to_version reaching
   // back past a later edit to land exactly on the hold transition itself must restore it held --
   // target.tags is that version's own (pre-hold, unheld) tags by definition, so using it bare
@@ -377,12 +394,10 @@ export async function revertEntry(
   const restoredTagsRaw: string[] = targetHoldMeta
     ? heldTagsFor(JSON.parse(target.tags), targetHoldMeta.reasons)
     : JSON.parse(target.tags);
-  const currentTags: string[] = JSON.parse(row.tags ?? "[]");
-  const retired = currentTags.includes(DIGEST_RETIRED_TAG);
-  const restoredTagsBase = retired || !isPerson ? restoredTagsRaw : withUserEditMarker(restoredTagsRaw);
-  const restoredTags = retired && !restoredTagsBase.includes(DIGEST_RETIRED_TAG)
-    ? [...restoredTagsBase, DIGEST_RETIRED_TAG]
-    : restoredTagsBase;
+  const restoredTagsBase = !isPerson ? restoredTagsRaw : withUserEditMarker(restoredTagsRaw);
+  const released = await withoutRetiredDigestMembership(env, row.workspace_id, restoredContent, restoredTagsBase);
+  restoredContent = released.content;
+  const restoredTags = released.tags;
 
   const targetState = JSON.parse(target.state || "{}") as StateChange;
   const targetMeta = JSON.parse(target.meta || "{}") as Record<string, unknown>;

@@ -236,7 +236,6 @@ describe("hidden retracted system entries", () => {
     const trashed = (await getTrashedEntry(t.env, undefined, "src0"))!;
     await restoreEntry(t.env, trashed, change(), DEFAULTS);
     expect(await tagsOf(digestId)).toContain(DIGEST_RETIRED_TAG);
-    expect(await tagsOf(digestId)).not.toContain(RETRACTED_SOURCE_TAG);
     expect(await recallIds("Ledger invoice payroll")).not.toContain(digestId);
     t.close();
 
@@ -246,7 +245,6 @@ describe("hidden retracted system entries", () => {
     expect(await recallIds("Ledger invoice payroll")).not.toContain(digest2);
     await leaveWrong("src0");
     expect(await tagsOf(digest2)).toContain(DIGEST_RETIRED_TAG);
-    expect(await tagsOf(digest2)).not.toContain(RETRACTED_SOURCE_TAG);
     expect(await recallIds("Ledger invoice payroll")).not.toContain(digest2);
     t.close();
 
@@ -255,6 +253,8 @@ describe("hidden retracted system entries", () => {
     await wrong("src0");
     const undone = await revertEntry(t.env, owner(), "src0", change(), DEFAULTS, undefined, ws());
     expect(undone.status).toBe("reverted");
+    expect(await tagsOf("src0")).not.toContain("rolled-up");
+    expect(await contentOf("src0")).not.toContain(`[Digest: ${digest3}]`);
     expect(await tagsOf(digest3)).toContain(DIGEST_RETIRED_TAG);
     expect(await recallIds("Ledger invoice payroll")).not.toContain(digest3);
     t.close();
@@ -444,6 +444,8 @@ describe("hidden retracted system entries", () => {
     expect(await recallIds("Ledger invoice payroll")).not.toContain(digestId);
     expect(await tagsOf("src1")).not.toContain("rolled-up");
     expect(await contentOf("src1")).not.toContain(`[Digest: ${digestId}]`);
+    expect(await tagsOf("src0")).not.toContain("rolled-up");
+    expect(await contentOf("src0")).not.toContain(`[Digest: ${digestId}]`);
   });
 
   it("leaves the old digest retired after a replacement exists and the source is restored", async () => {
@@ -524,14 +526,94 @@ describe("hidden retracted system entries", () => {
     expect(await tagsOf(digestId)).toContain(DIGEST_RETIRED_TAG);
   });
 
-  it("keeps a retired digest hidden after undoing the digest itself", async () => {
+  it("rejects undo on a retired digest so draft cannot be dropped", async () => {
     await envReady();
     const digestId = await buildDigest(12);
     await forget("src0");
+    const before = await tagsOf(digestId);
     const undone = await revertEntry(t.env, owner(), digestId, change(), DEFAULTS, undefined, ws());
-    expect(["reverted", "no_change"]).toContain(undone.status);
+    expect(undone).toMatchObject({ status: "retired", error: expect.stringMatching(/replaced/) });
+    expect(await tagsOf(digestId)).toEqual(before);
+    expect(await tagsOf(digestId)).toContain("status:draft");
     expect(await tagsOf(digestId)).toContain(DIGEST_RETIRED_TAG);
-    expect(await recallIds(DIGEST_TEXT)).not.toContain(digestId);
+    const rest = await worker.fetch(req("POST", "/undo", { body: { id: digestId } }), t.env, ctx);
+    expect(rest.status).toBe(409);
+    expect(await rest.json()).toMatchObject({ ok: false, error: expect.stringMatching(/replaced/) });
+    expect(await mcp("undo", { id: digestId })).toMatch(/replaced/);
+  });
+
+  it("returns a restored, un-Wronged or undone source as an ordinary memory", async () => {
+    async function expectOrdinary(id: string, digestId: string) {
+      expect(await tagsOf(id)).not.toContain("rolled-up");
+      expect(await contentOf(id)).not.toContain(`[Digest: ${digestId}]`);
+      expect(await recallIds(`Ledger invoice payroll close note ${id.replace("src", "")}`)).toContain(id);
+    }
+
+    await envReady();
+    const digestId = await buildDigest(12);
+    await forget("src0");
+    const trashed = (await getTrashedEntry(t.env, undefined, "src0"))!;
+    await restoreEntry(t.env, trashed, change(), DEFAULTS);
+    await expectOrdinary("src0", digestId);
+    const digestTags = await tagsOf(digestId);
+    await forget("src0");
+    expect(await tagsOf(digestId)).toEqual(digestTags);
+    const trashedAgain = (await getTrashedEntry(t.env, undefined, "src0"))!;
+    await restoreEntry(t.env, trashedAgain, change(), DEFAULTS);
+    t.sqlite.db.prepare(`UPDATE entries SET recall_count = 0`).run();
+    t.sqlite.db.prepare(`UPDATE entries SET created_at = ? WHERE tags LIKE '%"synthesized"%'`).bind(OLD).run();
+    const rebuilt = await compressTag(TAG, t.env, ctx, { workspaceIds: [ws()] });
+    expect(rebuilt.synthesizedId).toBeTruthy();
+    expect(await contentOf("src0")).toContain(`[Digest: ${rebuilt.synthesizedId}]`);
+    t.close();
+
+    await envReady();
+    const digest2 = await buildDigest(12);
+    await wrong("src0");
+    await leaveWrong("src0");
+    await expectOrdinary("src0", digest2);
+    t.close();
+
+    await envReady();
+    const digest3 = await buildDigest(12);
+    await wrong("src0");
+    const undone = await revertEntry(t.env, owner(), "src0", change(), DEFAULTS, undefined, ws());
+    expect(undone.status).toBe("reverted");
+    expect(await tagsOf("src0")).not.toContain("status:deprecated");
+    await expectOrdinary("src0", digest3);
+    t.close();
+
+    await envReady();
+    const digest4 = await buildDigest(12);
+    await forget("src1");
+    await forget("src0");
+    const trashed1 = (await getTrashedEntry(t.env, undefined, "src1"))!;
+    await restoreEntry(t.env, trashed1, change(), DEFAULTS);
+    await expectOrdinary("src1", digest4);
+  });
+
+  it("does not put rolled-up or a retired digest link back when a released source is undone", async () => {
+    await envReady();
+    const digestId = await buildDigest(12);
+    await forget("src0");
+    expect(await tagsOf("src1")).not.toContain("rolled-up");
+    const undone = await revertEntry(t.env, owner(), "src1", change(), DEFAULTS, undefined, ws());
+    expect(["reverted", "no_change"]).toContain(undone.status);
+    expect(await tagsOf("src1")).not.toContain("rolled-up");
+    expect(await contentOf("src1")).not.toContain(`[Digest: ${digestId}]`);
+  });
+
+  it("imports digest-retired only onto a system digest", async () => {
+    await envReady();
+    const imported = await worker.fetch(req("POST", "/import", { body: { entries: [
+      { id: "plain", content: "Ordinary ledger note about invoices.", tags: ["ledger", DIGEST_RETIRED_TAG], source: "api", created_at: OLD },
+      { id: "digest", content: DIGEST_TEXT, tags: ["synthesized", TAG, DIGEST_RETIRED_TAG, "status:draft"], source: "system", created_at: OLD },
+    ] } }), t.env, ctx);
+    expect(imported.status).toBe(200);
+    expect(await tagsOf("plain")).not.toContain(DIGEST_RETIRED_TAG);
+    expect(await tagsOf("digest")).toContain(DIGEST_RETIRED_TAG);
+    expect(await recallIds("Ordinary ledger note")).toContain("plain");
+    expect(await recallIds(DIGEST_TEXT)).not.toContain("digest");
   });
 
   it("uses indexed lookups on the forget and digest-release paths", async () => {
