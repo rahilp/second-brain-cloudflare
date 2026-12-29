@@ -48,6 +48,17 @@ describe("compressionEligibilitySql", () => {
     const sql = compressionEligibilitySql("entries.");
     expect(sql).toContain(`entries.tags NOT LIKE '%"${STANDING_TAG}"%'`);
   });
+
+  // A memory the owner marked Wrong stays in the table for audit, but rolling it into a
+  // digest would put the rejected fact back into a summary recall can surface.
+  it("excludes memories marked Wrong from compression eligibility", () => {
+    expect(compressionEligibilitySql()).toContain(`tags NOT LIKE '%"${STATUS_PREFIX}deprecated"%'`);
+  });
+
+  it("prefixes the Wrong-memory exclusion's tags column too", () => {
+    const sql = compressionEligibilitySql("entries.");
+    expect(sql).toContain(`entries.tags NOT LIKE '%"${STATUS_PREFIX}deprecated"%'`);
+  });
 });
 
 // The TS predicate and the SQL fragment are two encodings of one rule, and only the TS one
