@@ -483,6 +483,10 @@ mod tests {
         }
 
         /// Runs `exe` with `args` and `stdin`; the exit code and what it printed.
+        ///
+        /// `wait_with_output` waits until the child exits and drops the process
+        /// and pipe handles. Windows can keep the image mapped a little longer
+        /// than that, so deleting the tree is [`remove_dir_when_free`].
         fn run(exe: &Path, args: &[&str], stdin: &str) -> (i32, String) {
             let mut child = Command::new(exe)
                 .args(args)
@@ -491,9 +495,37 @@ mod tests {
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
+            // The temporary `ChildStdin` drops here, which closes the pipe so a
+            // script waiting on `end` can exit before the wait below.
             child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
             let out = child.wait_with_output().unwrap();
             (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).to_string())
+        }
+
+        /// Deletes `dir` once nothing still has a file in it open.
+        ///
+        /// Right after `run` returns, `remove_dir_all` can fail with
+        /// ERROR_SHARING_VIOLATION (32) or ERROR_ACCESS_DENIED (5): the process
+        /// is gone, but Windows has not dropped the executable mapping yet
+        /// (Defender scanning the copied `node.exe` does the same). Retry those
+        /// two; any other error is a real failure.
+        fn remove_dir_when_free(dir: &Path) {
+            const IN_USE: [i32; 2] = [5, 32];
+            let mut pause = Duration::from_millis(25);
+            let mut last = None;
+            for _ in 0..12 {
+                match fs::remove_dir_all(dir) {
+                    Ok(()) => return,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                    Err(e) if e.raw_os_error().is_some_and(|code| IN_USE.contains(&code)) => {
+                        last = Some(e);
+                        std::thread::sleep(pause);
+                        pause = (pause * 2).min(Duration::from_millis(400));
+                    }
+                    Err(e) => panic!("removing {}: {e}", dir.display()),
+                }
+            }
+            panic!("removing {} still in use: {}", dir.display(), last.unwrap());
         }
 
         const READ_STDIN_EXIT_7: &str =
@@ -523,9 +555,9 @@ mod tests {
             let (code, out) = run(&launcher, &["-e", READ_STDIN_EXIT_7], "{\"hook\":1}");
             assert_eq!((code, out.trim()), (7, "got:{\"hook\":1}"));
             // And it outlives the runtime folder.
-            fs::remove_dir_all(&runtime).unwrap();
+            remove_dir_when_free(&runtime);
             assert_eq!(run(&launcher, &["--version"], "").1.trim(), version);
-            fs::remove_dir_all(&base).unwrap();
+            remove_dir_when_free(&base);
         }
 
         #[test]
@@ -553,7 +585,7 @@ mod tests {
             assert_eq!(run(&launcher, &["--version"], "").0, 0);
             place_with(&dir, &node, |_| true, |_| true, link_or_copy).unwrap(); // sweeps the moved-aside file
             assert_eq!(names(&dir), vec![LAUNCHER_FILE.to_string()]);
-            fs::remove_dir_all(&base).unwrap();
+            remove_dir_when_free(&base);
         }
 
         #[test]
