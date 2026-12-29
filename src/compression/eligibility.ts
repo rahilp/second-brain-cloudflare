@@ -108,5 +108,6 @@ export function compressionEligibilitySql(
   return `(${p}importance_score IS NULL OR ${p}importance_score < ${config.COMPRESSION_IMPORTANCE_THRESHOLD})
       AND (${p}recall_count = 0 OR (${p}recall_count < ${config.COMPRESSION_MIN_RECALL} AND ${p}created_at < ?))
       AND (${p}contradiction_wins IS NULL OR ${p}contradiction_wins = 0)
-      AND ${p}tags NOT LIKE '%"${STANDING_TAG}"%'`;
+      AND ${p}tags NOT LIKE '%"${STANDING_TAG}"%'
+      AND ${p}tags NOT LIKE '%"${STATUS_PREFIX}deprecated"%'`;
 }

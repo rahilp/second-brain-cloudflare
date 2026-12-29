@@ -10,7 +10,7 @@
  * The WHERE fragments are imported rather than retyped, so this exercises the same strings
  * src/compression/nightly.ts and src/routes/admin.ts embed.
  */
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import {
   compressionEligibilitySql,
   isTopicTag,
@@ -19,10 +19,12 @@ import {
 } from "../../src/compression/eligibility";
 import { makeSqliteD1, type SqliteD1 } from "../helpers/sqlite-d1";
 import { makeMemoryKV, makeTestEnv } from "../helpers/make-env";
+import { req } from "../helpers/make-request";
 import { tagLikePattern, TAG_LIKE_ESCAPE } from "../../src/memory/tag-sql";
 import { CAPSULE_SLOT_TAG_PREFIX, CAPSULE_TAG_PREFIX } from "../../src/tags/system";
 import { compressTag } from "../../src/compression/digest";
 import { initializeDatabase, resetDatabaseInit } from "../../src/db/init";
+import worker from "../../src/index";
 
 let sqlite: SqliteD1 | null = null;
 
@@ -219,5 +221,111 @@ describe("compressTag membership", () => {
     expect(JSON.parse(slotOnly.tags)).not.toContain("rolled-up");
     expect(slotOnly.content).toBe("Incomplete definition");
     expect(rows.filter(r => r.id.startsWith("work-") && JSON.parse(r.tags).includes("rolled-up"))).toHaveLength(12);
+  });
+});
+
+const ctx = { waitUntil: () => {} } as unknown as ExecutionContext;
+
+function sse(text: string) {
+  return new ReadableStream({
+    start(c) {
+      c.enqueue(new TextEncoder().encode(`data: {"response":${JSON.stringify(text)}}\n\n`));
+      c.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+      c.close();
+    },
+  });
+}
+
+/** Echo the digest prompt so the stored summary is the source memories the model actually saw. */
+function echoingDigestAI() {
+  return {
+    run: vi.fn().mockImplementation(async (model: string, opts: any) => {
+      if (model.startsWith("@cf/baai/bge")) return { data: [new Array(384).fill(0.1)] };
+      const prompt = String(opts?.messages?.[0]?.content ?? "");
+      return opts?.stream ? sse(prompt) : { response: "3" };
+    }),
+  } as unknown as Ai;
+}
+
+async function markWrong(env: ReturnType<typeof makeTestEnv>, id: string) {
+  const res = await worker.fetch(req("POST", "/status", { body: { id, status: "deprecated" } }), env, ctx);
+  expect(res.status).toBe(200);
+  const row = sqlite!.rows().find(r => r.id === id)!;
+  expect(JSON.parse(String(row.tags))).toContain("status:deprecated");
+}
+
+describe("Wrong memories stay out of new digests", () => {
+  it("does not roll a memory marked Wrong into the digest text or its sources", async () => {
+    resetDatabaseInit();
+    sqlite = makeSqliteD1();
+    const env = makeTestEnv(undefined, {
+      DB: sqlite.db as unknown as D1Database,
+      OAUTH_KV: makeMemoryKV(),
+      AI: echoingDigestAI(),
+    });
+    await initializeDatabase(env);
+    const wrongFact = "WRONG-FACT the office moved to the moon";
+    for (let i = 0; i < 12; i++) {
+      sqlite.seed({
+        id: `work-${i}`,
+        content: i === 0 ? wrongFact : `Kept work memory number ${i} with enough detail to compress`,
+        createdAt: 1 + i,
+        tags: ["work"],
+      });
+    }
+
+    await markWrong(env, "work-0");
+
+    const result = await compressTag("work", env, ctx);
+    expect(result.synthesizedId).toBeTruthy();
+    expect(result.entriesUsed).toBe(11);
+    expect(result.text).not.toContain(wrongFact);
+    expect(result.text).toContain("Kept work memory number 1");
+
+    const rows = sqlite.rows() as { id: string; tags: string; content: string }[];
+    const wrong = rows.find(r => r.id === "work-0")!;
+    expect(JSON.parse(wrong.tags)).not.toContain("rolled-up");
+    expect(wrong.content).toBe(wrongFact);
+    expect(rows.filter(r => r.id.startsWith("work-") && r.id !== "work-0" && JSON.parse(r.tags).includes("rolled-up"))).toHaveLength(11);
+
+    const digest = rows.find(r => r.id === result.synthesizedId)!;
+    expect(digest.content).not.toContain(wrongFact);
+    expect(digest.content).toContain("Kept work memory number 1");
+  });
+
+  it("drops a tag below the nightly candidate threshold once one of eleven is marked Wrong", async () => {
+    resetDatabaseInit();
+    sqlite = makeSqliteD1();
+    const env = makeTestEnv(undefined, {
+      DB: sqlite.db as unknown as D1Database,
+      OAUTH_KV: makeMemoryKV(),
+    });
+    await initializeDatabase(env);
+    for (let i = 0; i < 11; i++) {
+      sqlite.seed({ id: `topic-${i}`, content: `memory ${i}`, createdAt: 1 + i, tags: ["holiday-plans"] });
+    }
+
+    const candidates = async () => {
+      const { results } = await sqlite!.db.prepare(`
+        SELECT value as tag, COUNT(*) as count
+        FROM entries, json_each(entries.tags)
+        WHERE ${isTopicTagSql()}
+          AND entries.tags NOT LIKE '%"rolled-up"%'
+          AND entries.tags NOT LIKE '%"synthesized"%'
+          AND entries.tags NOT LIKE '%"auto-pattern"%'
+          AND entries.tags NOT LIKE '%"auto-insight"%'
+          AND ${compressionEligibilitySql("entries.")}
+        GROUP BY value
+        HAVING count > 10
+        ORDER BY count DESC
+      `).bind(Date.now() - COMPRESSION_MIN_AGE_MS).all();
+      return (results as { tag: string }[]).map(r => r.tag);
+    };
+
+    expect(await candidates()).toEqual(["holiday-plans"]);
+
+    await markWrong(env, "topic-0");
+
+    expect(await candidates()).toEqual([]);
   });
 });
