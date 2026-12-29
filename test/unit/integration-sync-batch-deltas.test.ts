@@ -86,7 +86,7 @@ describe("Notion sync: in-batch reads see earlier deltas", () => {
     expect((await loadIntegration({ OAUTH_KV: kv }, "notion"))!.itemMap).toEqual({});
   });
 
-  it("a page re-created earlier in the run is deleted by its NEW entry id, not the obsolete one", async () => {
+  it("a missing mirror is skipped rather than re-created, then an archive in the same listing deletes the mapped id", async () => {
     const kv = makeMemoryKV();
     await kv.put("integrations:notion", JSON.stringify(seed("notion", { p: { entryId: "old", version: "v0" } })));
     // Listed live (changed) and archived (delete signal) in one listing.
@@ -97,13 +97,14 @@ describe("Notion sync: in-batch reads see earlier deltas", () => {
         : { results: [], has_more: false },
     })));
     const s = store();
-    s.updateEntry.mockResolvedValue("not_found"); // mirror gone out-of-band: re-create
+    s.updateEntry.mockResolvedValue("not_found"); // owner deleted the memory
 
     const out = await notionProvider.sync({ OAUTH_KV: kv }, s);
 
-    expect(out).toMatchObject({ ok: true, created: 1, deleted: 1 });
+    expect(out).toMatchObject({ ok: true, created: 0, skipped: 1, deleted: 1 });
+    expect(s.createEntry).not.toHaveBeenCalled();
     expect(s.deleteEntry).toHaveBeenCalledTimes(1);
-    expect(s.deleteEntry).toHaveBeenCalledWith("e-1");
+    expect(s.deleteEntry).toHaveBeenCalledWith("old");
     expect((await loadIntegration({ OAUTH_KV: kv }, "notion"))!.itemMap).toEqual({});
   });
 });

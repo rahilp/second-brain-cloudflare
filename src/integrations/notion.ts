@@ -8,7 +8,7 @@
  */
 
 import type { IntegrationEnv, IntegrationProvider, ItemMapEntry, MirrorStore, SyncOutcome } from "./framework";
-import { ItemMapDeltas, loadIntegration, updateIntegration } from "./framework";
+import { ItemMapDeltas, loadIntegration, mappedItemNeedsSync, restoredSkippedIds, updateIntegration } from "./framework";
 
 // ─── API client ───────────────────────────────────────────────────────────────
 
@@ -199,13 +199,14 @@ export function computeSyncPlan(
   pages: NotionPageMeta[],
   itemMap: Record<string, ItemMapEntry>,
   listingComplete: boolean,
+  liveSkippedIds?: ReadonlySet<string>,
 ): SyncPlan {
   // Item ids are arbitrary external strings, so a plain bracket read can hit an
   // inherited name ("constructor", "__proto__") and report a mirror that is not there.
   const mirrored = (id: string) => (Object.hasOwn(itemMap, id) ? itemMap[id] : undefined);
 
   const changed = pages
-    .filter(p => !p.archived && mirrored(p.id)?.version !== p.lastEdited)
+    .filter(p => !p.archived && mappedItemNeedsSync(mirrored(p.id), p.lastEdited, liveSkippedIds))
     .sort((a, b) => (a.lastEdited < b.lastEdited ? -1 : 1));
 
   const deleted: string[] = [];
@@ -245,7 +246,8 @@ async function runNotionSync(env: IntegrationEnv, store: MirrorStore): Promise<S
     return { ok: false, error };
   }
 
-  const plan = computeSyncPlan(pages, record.itemMap, complete);
+  const liveSkipped = await restoredSkippedIds(record.itemMap, store);
+  const plan = computeSyncPlan(pages, record.itemMap, complete, liveSkipped);
   const batch = plan.changed.slice(0, SYNC_PAGE_BATCH);
 
   // `record` is only the read snapshot (credentials, plan input). Writes are
@@ -253,7 +255,7 @@ async function runNotionSync(env: IntegrationEnv, store: MirrorStore): Promise<S
   // lookups go through the deltas so they see this run's earlier work.
   const delta = new ItemMapDeltas(record.itemMap);
 
-  let created = 0, updated = 0, failed = 0;
+  let created = 0, updated = 0, failed = 0, skipped = 0;
   for (const page of batch) {
     try {
       const text = await notionFetchPageText(record.credentials.token, page.id);
@@ -267,8 +269,11 @@ async function runNotionSync(env: IntegrationEnv, store: MirrorStore): Promise<S
         // Still live, just lost every compare-and-set: leave the item map untouched so the
         // next sync retries this same page rather than duplicating it (round 2 adversary).
         failed++;
+      } else if (existing) {
+        // Mapped, but the owner deleted the memory: keep the mapping and do not recreate it.
+        delta.put(page.id, { entryId: existing.entryId, version: page.lastEdited, skipped: true });
+        skipped++;
       } else {
-        // New page — or its mirror was deleted out-of-band; (re-)create it.
         const entryId = await store.createEntry(content, [notionProvider.id], notionProvider.id);
         delta.put(page.id, { entryId, version: page.lastEdited });
         created++;
@@ -309,6 +314,7 @@ async function runNotionSync(env: IntegrationEnv, store: MirrorStore): Promise<S
     updated,
     deleted,
     failed,
+    skipped,
     remaining: plan.changed.length - batch.length,
     total: pages.filter(p => !p.archived).length,
   };

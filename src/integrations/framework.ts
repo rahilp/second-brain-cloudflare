@@ -53,7 +53,7 @@ export interface IntegrationProvider {
 }
 
 export type SyncOutcome =
-  | { ok: true; created: number; updated: number; deleted: number; failed: number; remaining: number; total: number }
+  | { ok: true; created: number; updated: number; deleted: number; failed: number; remaining: number; total: number; skipped?: number }
   | { ok: false; error: string };
 
 // ─── Integration record (the KV blob) ─────────────────────────────────────────
@@ -61,6 +61,7 @@ export type SyncOutcome =
 export interface ItemMapEntry {
   entryId: string; // the mirrored entry's id in D1
   version: string; // the item's change marker (e.g. Notion's last_edited_time) when mirrored
+  skipped?: boolean; // mapped, but the owner deleted the memory; do not recreate it
 }
 
 export interface IntegrationRecord {
@@ -233,12 +234,40 @@ export interface MirrorStore {
   // Insert a new entry and return its id.
   createEntry(content: string, tags: string[], source: string): Promise<string>;
   // Replace an entry's content wholesale (re-embed): "updated" on success, "not_found" when the
-  // entry is genuinely gone (the caller re-creates the mirror), "busy" when the row is still
-  // there but every compare-and-set attempt lost the race (round 2 adversary, ADV-8 exhaustion:
-  // a caller that read "busy" as "gone" and re-created the mirror duplicated the memory). The
-  // caller must leave its item map untouched on "busy" so the next sync retries the same row
-  // rather than orphaning it under a second, freshly created copy.
+  // entry is genuinely gone (a mapped item is then marked skipped rather than recreated), "busy"
+  // when the row is still there but every compare-and-set attempt lost the race (round 2
+  // adversary, ADV-8 exhaustion: a caller that read "busy" as "gone" and re-created the mirror
+  // duplicated the memory). The caller must leave its item map untouched on "busy" so the next
+  // sync retries the same row rather than orphaning it under a second, freshly created copy.
   updateEntry(entryId: string, content: string): Promise<"updated" | "not_found" | "busy">;
   // Permanently delete an entry and its vectors.
   deleteEntry(entryId: string): Promise<void>;
+  // Which of these ids are live rows again (restored from Trash). Optional so unit-test
+  // stores can omit it; the real mirror store implements it as one batched lookup.
+  liveEntryIds?(entryIds: string[]): Promise<string[]>;
+}
+
+/** True when a mapped item should be ingested: new, edited, or skipped and live again. */
+export function mappedItemNeedsSync(
+  mapped: ItemMapEntry | undefined,
+  version: string,
+  liveSkippedIds?: ReadonlySet<string>,
+): boolean {
+  if (!mapped || mapped.version !== version) return true;
+  return mapped.skipped === true && !!liveSkippedIds?.has(mapped.entryId);
+}
+
+/** Skipped map entries whose rows are live again, in one store lookup when any exist. */
+export async function restoredSkippedIds(
+  itemMap: Record<string, ItemMapEntry>,
+  store: MirrorStore,
+): Promise<Set<string>> {
+  if (!store.liveEntryIds) return new Set();
+  const ids: string[] = [];
+  for (const key of Object.keys(itemMap)) {
+    const entry = itemMap[key];
+    if (entry?.skipped) ids.push(entry.entryId);
+  }
+  if (!ids.length) return new Set();
+  return new Set(await store.liveEntryIds(ids));
 }
