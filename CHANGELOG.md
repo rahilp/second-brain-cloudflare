@@ -4,6 +4,10 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+**Fixes**
+
+- A changed fact now replaces the old one when the app itself had rated the old one as important. The background classifier could mark a new memory canonical or give it a high importance, and either one kept a later correction from superseding it: both stayed current, or the correction was filed as a draft. New memories are now canonical only when you or your AI tool say so, and a correction to an important memory closes the old one as history instead of leaving both. Memories already marked canonical keep that status until you change it.
+
 ## [4.2.7] - 2026-12-27
 
 **New**

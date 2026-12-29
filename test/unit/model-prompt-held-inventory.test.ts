@@ -62,7 +62,7 @@ function scanChatCalls(): Site[] {
 
 const ACCOUNTED_FOR: { file: string; line: number; why: string }[] = [
   {
-    file: "src/capture/classify.ts", line: 42,
+    file: "src/capture/classify.ts", line: 40,
     why: "classifyEntry(content, ...) takes raw content, never a row query. Its callers: entry.ts returns early at decision.hold, before classify ever runs, for the write's own content; the merge-target path only reaches a row duplicate.ts's own excludeHeld-filtered candidateRows offered. mirror.ts classifies fresh provider content before any row exists. admin.ts's /classify-pending scans UNCLASSIFIED_WHERE (tags NOT LIKE '%\"status:%'), which structurally excludes every held row too -- withHold always adds status:draft atomically alongside quarantine:, and applyTagReplacement preserves both as worker-owned across every edit, so no path removes status: while leaving quarantine: in place.",
   },
   {

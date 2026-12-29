@@ -114,16 +114,16 @@ const REVIEWED_TABLE: { file: string; line: number; kind: string; standing: stri
   // base — recomputed against the real scanner output on the merged tree, not hand-combined.
   // MOVED (round 7, R23 budget auditor BLOCK): comments above team-admin.ts's offboarding estimate
   // and trash.ts's PURGE_ROW_COST/purge estimate grew, shifting the sites below them.
-  { file: 'src/capture/classify.ts', line: 68, kind: 'exempt', standing: 'exempt: importance_score only, no tags column' },
+  { file: 'src/capture/classify.ts', line: 66, kind: 'exempt', standing: 'exempt: importance_score only, no tags column' },
   { file: 'src/capture/classify.ts', line: 78, kind: 'exempt', standing: 'exempt: withKind/withStatus only add or replace the kind/canonical marker; standing:active (if present) survives unchanged either way' },
-  { file: 'src/capture/entry.ts', line: 370, kind: 'snapshot', standing: 'exempt: a system job merges only into what a system job wrote (isSystemRow), which a person\'s standing capture never is' },
-  { file: 'src/capture/entry.ts', line: 414, kind: 'snapshot', standing: 'touch' },
-  { file: 'src/capture/entry.ts', line: 538, kind: 'exempt', standing: 'touch' },
-  { file: 'src/capture/entry.ts', line: 604, kind: 'exempt', standing: 'exempt: keepAsDraft\'s protective self-tag; scheduleIndex(protectedTags) right below it is this same new row\'s own standingKnownVector touch' },
-  { file: 'src/capture/entry.ts', line: 611, kind: 'exempt', standing: 'exempt: contradiction_wins counter only, no tags column' },
-  { file: 'src/capture/entry.ts', line: 613, kind: 'exempt', standing: 'exempt: contradiction_losses counter only, no tags column' },
-  { file: 'src/capture/entry.ts', line: 648, kind: 'exempt', standing: 'exempt: a window-closed bump counter, no tags column' },
-  { file: 'src/capture/entry.ts', line: 665, kind: 'exempt', standing: 'exempt: the lost-race retry\'s own protective retag; scheduleIndex(keptTags) right below it is this same row\'s own standingKnownVector touch' },
+  { file: 'src/capture/entry.ts', line: 383, kind: 'snapshot', standing: 'exempt: a system job merges only into what a system job wrote (isSystemRow), which a person\'s standing capture never is' },
+  { file: 'src/capture/entry.ts', line: 427, kind: 'snapshot', standing: 'touch' },
+  { file: 'src/capture/entry.ts', line: 551, kind: 'exempt', standing: 'touch' },
+  { file: 'src/capture/entry.ts', line: 617, kind: 'exempt', standing: 'exempt: keepAsDraft\'s protective self-tag; scheduleIndex(protectedTags) right below it is this same new row\'s own standingKnownVector touch' },
+  { file: 'src/capture/entry.ts', line: 624, kind: 'exempt', standing: 'exempt: contradiction_wins counter only, no tags column' },
+  { file: 'src/capture/entry.ts', line: 626, kind: 'exempt', standing: 'exempt: contradiction_losses counter only, no tags column' },
+  { file: 'src/capture/entry.ts', line: 661, kind: 'exempt', standing: 'exempt: a window-closed bump counter, no tags column' },
+  { file: 'src/capture/entry.ts', line: 678, kind: 'exempt', standing: 'exempt: the lost-race retry\'s own protective retag; scheduleIndex(keptTags) right below it is this same row\'s own standingKnownVector touch' },
   { file: 'src/capture/lifecycle.ts', line: 178, kind: 'snapshot', standing: 'touch' },
   { file: 'src/capture/lifecycle.ts', line: 264, kind: 'snapshot', standing: 'touch' },
   { file: 'src/capture/share.ts', line: 82, kind: 'exempt', standing: 'exempt: workspace_id only, no tags column; moveEntry\'s own touch call (both workspaces) reads tags separately after this statement' },
@@ -183,7 +183,7 @@ const HYGIENE_EXEMPT = new Set([
   // (design row 18): the caller sees the final tags in the same response, nothing to undo.
   // MOVED 540/601 -> 589/650 -> 591/652 -> 598/659 -> 600/661 -> 604/665 (T-0089.4.2 Lane W, then
   // Task 12's merge-gate fix and supersede-close touch above them): same two sites throughout.
-  "src/capture/entry.ts:604", "src/capture/entry.ts:665",
+  "src/capture/entry.ts:617", "src/capture/entry.ts:678",
 ]);
 
 const setClause = (sql: string) => (/\bSET\b([\s\S]*?)(?:\bWHERE\b|$)/i.exec(sql)?.[1] ?? "");

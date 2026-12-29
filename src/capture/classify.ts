@@ -3,8 +3,6 @@ import { DEFAULTS, type Config } from "../config";
 import { CLASSIFY_MAX_TOKENS, LLM_MODEL } from "../constants";
 import { readStreamText } from "../lib/ai";
 import { withKind, type MemoryKind } from "../memory/kind";
-import { hasCapsuleTag } from "../tags/system";
-import { getStatus, withStatus } from "../memory/status";
 
 function normalizeKind(raw: unknown): MemoryKind | null {
   if (typeof raw !== "string") return null;
@@ -62,18 +60,20 @@ export async function classifyEntry(content: string, env: Env, config: Readonly<
 async function applyClassification(
   entryId: string,
   env: Env,
-  { importance, canonical, kind }: { importance: number; canonical: boolean; kind: MemoryKind | null },
+  { importance, kind }: { importance: number; kind: MemoryKind | null },
 ): Promise<void> {
   // versioning: exempt: vector bookkeeping — importance is a ranking signal, not undoable content
   await env.DB.prepare(`UPDATE entries SET importance_score = ? WHERE id = ?`).bind(importance, entryId).run();
-  if (!kind && !canonical) return;
+  if (!kind) return;
   // scope-exempt: by-id: the entry this background pass was queued for
   const row = await env.DB.prepare(`SELECT tags FROM entries WHERE id = ?`).bind(entryId).first() as Record<string, any> | null;
   if (!row) return;
   const readTags: string = row.tags ?? "[]";
   let tags: string[] = JSON.parse(readTags);
-  if (kind) tags = withKind(tags, kind);
-  if (canonical && getStatus(tags) === null && !hasCapsuleTag(tags)) tags = withStatus(tags, "canonical");
+  // The classifier's `canonical` verdict is not applied. Canonical protects a memory from being
+  // superseded, so granting it on a guess left a changed fact current beside its correction (or
+  // filed the correction as a draft). It is the user's to grant: set_status, or the tag at capture.
+  tags = withKind(tags, kind);
   // versioning: exempt: hygiene (T-0089.10), compare-and-set on the tags read; a miss is skipped, not overwritten
   await env.DB.prepare(`UPDATE entries SET tags = ? WHERE id = ? AND tags = ?`).bind(JSON.stringify(tags), entryId, readTags).run();
 }
