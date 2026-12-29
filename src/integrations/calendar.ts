@@ -19,7 +19,7 @@ import type {
   MirrorStore,
   SyncOutcome,
 } from "./framework";
-import { ItemMapDeltas, loadIntegration, updateIntegration } from "./framework";
+import { ItemMapDeltas, loadIntegration, mappedItemNeedsSync, restoredSkippedIds, updateIntegration } from "./framework";
 
 // ── Tunable constants ──────────────────────────────────────────────────────
 const DAY_MS = 86_400_000;
@@ -435,13 +435,14 @@ export function computeCalendarPlan(
   itemMap: Record<string, ItemMapEntry>,
   metaByKey: Record<string, CalendarMetaEntry>,
   nowMs: number,
+  liveSkippedIds?: ReadonlySet<string>,
 ): CalendarPlan {
   // Occurrence keys come from feed-supplied UIDs, so guard against inherited names.
   const mirrored = (key: string) => (Object.hasOwn(itemMap, key) ? itemMap[key] : undefined);
 
   const present = new Set(occurrences.map((o) => o.key));
   const changed = occurrences
-    .filter((o) => mirrored(o.key)?.version !== o.version)
+    .filter((o) => mappedItemNeedsSync(mirrored(o.key), o.version, liveSkippedIds))
     .sort((a, b) => a.start - b.start); // oldest first → partial batches converge
 
   const deletedKeys: string[] = [];
@@ -598,7 +599,8 @@ async function runCalendarSync(env: IntegrationEnv, store: MirrorStore, provider
   }
 
   const meta = getMeta(record);
-  const plan = computeCalendarPlan(occurrences, record.itemMap, meta, now);
+  const liveSkipped = await restoredSkippedIds(record.itemMap, store);
+  const plan = computeCalendarPlan(occurrences, record.itemMap, meta, now, liveSkipped);
   // Don't create occurrences that retention would prune this same run (e.g. with
   // RECURRING_RETENTION_MS=0, already-past recurring instances). Otherwise every
   // sync re-creates then immediately re-deletes them — wasting the subrequest
@@ -615,7 +617,7 @@ async function runCalendarSync(env: IntegrationEnv, store: MirrorStore, provider
   // they see this run's earlier work.
   const delta = new ItemMapDeltas(record.itemMap);
 
-  let created = 0, updated = 0, failed = 0;
+  let created = 0, updated = 0, failed = 0, skipped = 0;
   for (const occ of batch) {
     try {
       const content = buildEventContent(occ);
@@ -628,8 +630,11 @@ async function runCalendarSync(env: IntegrationEnv, store: MirrorStore, provider
         // Still live, just lost every compare-and-set: leave the item map untouched so the
         // next sync retries this same occurrence rather than duplicating it (round 2 adversary).
         failed++;
+      } else if (existing) {
+        // Mapped, but the owner deleted the memory: keep the mapping and do not recreate it.
+        delta.put(occ.key, { entryId: existing.entryId, version: occ.version, skipped: true });
+        skipped++;
       } else {
-        // New occurrence — or its mirror was deleted out-of-band; (re-)create it.
         const entryId = await store.createEntry(content, ["calendar", providerId], providerId);
         delta.put(occ.key, { entryId, version: occ.version });
         created++;
@@ -680,6 +685,7 @@ async function runCalendarSync(env: IntegrationEnv, store: MirrorStore, provider
     updated,
     deleted,
     failed,
+    skipped,
     remaining: creatable.length - batch.length,
     total: occurrences.length,
   };

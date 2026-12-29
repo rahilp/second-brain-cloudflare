@@ -280,6 +280,14 @@ export function makeMirrorStore(env: Env, writeCtx: WriteContext = OWNER_WRITE_C
       });
       if (auditBuffer.length >= AUDIT_BATCH_MAX) await flushAudit();
     },
+    async liveEntryIds(entryIds) {
+      if (!entryIds.length) return [];
+      const { results } = await env.DB.prepare(
+        // scope-exempt: by-id: the mirrored rows this connector wrote
+        `SELECT id FROM entries WHERE id IN (SELECT value FROM json_each(?))`,
+      ).bind(JSON.stringify(entryIds)).all() as { results: { id: string }[] };
+      return (results ?? []).map((r) => r.id);
+    },
   };
 }
 
