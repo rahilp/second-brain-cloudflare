@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import vm from "node:vm";
@@ -278,6 +278,21 @@ describe("escAttr", () => {
   it("returns empty string for null input", () => {
     expect(escAttr(null)).toBe("");
   });
+
+  it.each(["&#39;),pwn()//", "&#x27;),pwn()//", "&apos;),pwn()//", "\\&#39;),pwn()//", "a & b's \"q\" &amp;"])(
+    "keeps %s inside an inline handler's string",
+    (text) => {
+      // What the browser does before compiling an onclick: decode character references.
+      const decoded = escAttr(text)
+        .replace(/&(#39|#x27|apos|quot|amp);/g, (_: string, n: string) =>
+          ({ "#39": "'", "#x27": "'", apos: "'", quot: '"', amp: "&" })[n]!);
+      const pwn = vi.fn();
+      const got: string[] = [];
+      new Function("f", "pwn", `f('${decoded}')`)((s: string) => got.push(s), pwn);
+      expect(pwn).not.toHaveBeenCalled();
+      expect(got).toEqual([text]);
+    },
+  );
 });
 
 describe("toDateStr", () => {

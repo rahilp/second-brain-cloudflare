@@ -436,6 +436,15 @@ describe("cross-user isolation, read surfaces", () => {
     expect(tags.tags).not.toContain("task:done");
   });
 
+  it("POST /loops/move cannot move a member's task", async () => {
+    const res = await call("POST", "/loops/move", ALICE, { id: "bob-loop", stage: "done" });
+    expect(res.status).toBe(404);
+
+    const tags = await sqlite.db.prepare(`SELECT tags FROM entries WHERE id = 'bob-loop'`)
+      .first() as { tags: string };
+    expect(tags.tags).not.toContain("task:done");
+  });
+
   it("GET /graph draws only nodes the caller can read", async () => {
     const graph = await jsonOf(await call("GET", "/graph", bobToken));
     const nodeIds = (graph.nodes ?? []).map((n: any) => n.id);

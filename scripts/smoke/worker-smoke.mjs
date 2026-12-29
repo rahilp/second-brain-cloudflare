@@ -120,6 +120,7 @@ const mf = new Miniflare({
       compatibilityFlags: config.compatibility_flags,
       d1Databases: d1,
       kvNamespaces: kv,
+      ratelimits: Object.fromEntries((config.ratelimits ?? []).map((r) => [r.name, { namespace_id: r.namespace_id, simple: r.simple }])),
       bindings: { ...(config.vars ?? {}), AUTH_TOKEN: TOKEN },
       wrappedBindings: wrapped,
       ...(assetsDir && existsSync(assetsDir)

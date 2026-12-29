@@ -13,6 +13,9 @@ window.SB_CREDITS = {
     { name: "vchaindz", github: "vchaindz" },
     { name: "wtfashwin", github: "wtfashwin" },
     { name: "therealfreddied", github: "therealfreddied" },
+    { name: "retinapeg", github: "retinapeg" },
+    { name: "Roberto Vázquez González", github: "robertovg" },
+    { name: "luxiaoyu070", github: "luxiaoyu070" },
   ],
 };
 

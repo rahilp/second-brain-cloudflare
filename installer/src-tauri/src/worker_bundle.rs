@@ -32,6 +32,16 @@ pub struct WorkerManifest {
     pub vectorize_metric: String,
     pub kv_binding: String,
     pub ai_binding: String,
+    /// `ratelimits` entries from wrangler.jsonc, passed through as written.
+    #[serde(default)]
+    pub rate_limits: Vec<RateLimitBinding>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RateLimitBinding {
+    pub name: String,
+    pub namespace_id: String,
+    pub simple: serde_json::Value,
 }
 
 static MANIFEST: LazyLock<WorkerManifest> = LazyLock::new(|| {

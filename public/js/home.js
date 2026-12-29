@@ -144,9 +144,19 @@ const ASK_OPENERS_EN =
 /** Italian interrogatives only — statement starters like ho/sono/devo are excluded. */
 const ASK_OPENERS_IT =
   /^(chi|cosa|quando|dove|perché|perche|come|quale|quali|di chi|può|puoi|posso|possono|dovrei|vorrei|dimmi|mostrami|trova|cerca|elenca)\b/i
+/**
+ * Spanish. An opening "¿" is enough on its own. "cuando", "donde", "como" and
+ * "que" count only with their accent, because without it they also start
+ * statements ("Cuando llegue Ana…"). Ends on a lookahead rather than \b, which
+ * never matches after an accented letter ("qué").
+ */
+const ASK_OPENERS_ES =
+  /^(¿|(qué|quién|quiénes|cuándo|dónde|cómo|cuál|cuáles|cuánto|cuánta|cuántos|cuántas|por qué|por que|puedes|podrías|dime|muéstrame|muestrame|enséñame|enseñame|busca|encuentra)(?=[\s,.:;]|$))/i
+
+const ASK_OPENERS = { en: ASK_OPENERS_EN, it: ASK_OPENERS_IT, es: ASK_OPENERS_ES }
 
 function askOpenersForLocale() {
-  return getLocale() === 'it' ? ASK_OPENERS_IT : ASK_OPENERS_EN
+  return ASK_OPENERS[getLocale()] || ASK_OPENERS_EN
 }
 
 /**
@@ -236,13 +246,10 @@ async function submitHome() {
   field.disabled = true
   const receipts = document.getElementById('home-more')
   try {
+    // The Worker distinguishes hashtags from URL fragments, Markdown links
+    // and code, and keeps any tags over the limit in the text.
     const tags = []
-    const tagRe = /#([a-zA-Z][\w-]*)/g
-    let m
-    while ((m = tagRe.exec(text)) !== null) tags.push(m[1])
-    const content = text.replace(/#[a-zA-Z][\w-]*/g, '').trim() || text
-
-    const result = await apiCapture(content, tags, 'web-ui', homeLayer, selectedComposerProject())
+    const result = await apiCapture(text, tags, 'web-ui', homeLayer, selectedComposerProject())
     // Rejected before anything is cleared: the too-large reply promises "your
     // text is still here", so the field keeps it exactly like a network
     // failure below does, and this is not a receipt (nothing was stored).
@@ -254,6 +261,9 @@ async function submitHome() {
       receipts.innerHTML = `<p class="inline-error">${escHtml(t('home.tooLong'))}</p>`
       return
     }
+    // A duplicate is acknowledged with ok:false. Other refusals (including
+    // daily_limit) must leave the draft in place, just like a network error.
+    if (result?.ok !== true && result?.duplicate !== true) throw new Error('Capture rejected')
     field.value = ''
     autoResize(field)
     if (result.duplicate) {
@@ -261,19 +271,26 @@ async function submitHome() {
     } else {
       receipts.innerHTML = ''
       receipts.appendChild(captureReceipt(result, tags))
-      // A fresh capture has no earlier version, so "Undo" here means forget
-      // rather than the usual POST /undo, and the toast that follows says so.
-      if (result.id && typeof showToast === 'function') {
+      // A merge or replacement returns the existing memory's id. Forgetting
+      // it would trash the original too. Only a new memory has no prior version.
+      if (result.id && (result.action === 'merged' || result.action === 'replaced')) {
+        undoToast(t('undo.saved'), result.id, {
+          onUndone: () => notifyMemoryRestored(result.id),
+          onOpen: openValidityLink,
+        })
+      } else if (result.id && typeof showToast === 'function') {
         showToast(t('undo.saved'), {
           action: t('history.undo'),
           onAction: async () => {
             try {
-              await fetch(`${WORKER_URL}/forget`, {
+              const res = await fetch(`${WORKER_URL}/forget`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${AUTH_TOKEN}` },
                 body: JSON.stringify({ id: result.id }),
               })
-              showToast(t('undo.trashed'))
+              const data = await res.json()
+              if (!res.ok || !data.ok) throw new Error(data.error || t('team.actionFailed'))
+              showToast(data.trash === false ? t('memories.forgetHardDeleted') : t('undo.trashed'))
               refreshAll()
             } catch (e) {
               showToast(e.message || t('team.actionFailed'))

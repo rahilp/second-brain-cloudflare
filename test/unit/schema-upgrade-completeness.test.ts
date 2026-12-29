@@ -57,6 +57,8 @@ const LEGACY_SHAPES: Record<string, string> = {
   // target_user_id and workspace_id a release later.
   admin_events: `CREATE TABLE admin_events (id TEXT PRIMARY KEY, actor_id TEXT NOT NULL DEFAULT '', event TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL)`,
   maintenance_cursor: `CREATE TABLE maintenance_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), workspace_id TEXT NOT NULL DEFAULT '', advanced_at INTEGER NOT NULL DEFAULT 0)`,
+  // OAuth registration cap. Never widened since it shipped.
+  oauth_registration_count: `CREATE TABLE oauth_registration_count (id INTEGER PRIMARY KEY CHECK (id = 1), day TEXT NOT NULL, n INTEGER NOT NULL)`,
   // Projects registry. Never widened since it shipped.
   projects: `CREATE TABLE projects (id TEXT NOT NULL, workspace_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', aliases TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL, updated_at INTEGER, PRIMARY KEY (workspace_id, id))`,
   // Web Push subscriptions. Never widened since it shipped.
@@ -199,7 +201,7 @@ describe("an existing database gains every column db/schema.sql declares", () =>
       await expect(
         d1.db
           .prepare(`INSERT OR REPLACE INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
-          .bind(...columns.map((c, i) => (table === "maintenance_cursor" && c === "id" ? 1 : sampleForColumn(table, c, declared[c], i + 100))))
+          .bind(...columns.map((c, i) => ((table === "maintenance_cursor" || table === "oauth_registration_count") && c === "id" ? 1 : sampleForColumn(table, c, declared[c], i + 100))))
           .run(),
       ).resolves.toMatchObject({ success: true });
     });

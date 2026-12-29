@@ -2,29 +2,52 @@
   <a href="https://www.thesecondbrain.dev"><img src="https://www.thesecondbrain.dev/logos/sb-lockup.svg" alt="Second Brain" width="400"></a>
 </p>
 
-**Private memory for you. Shared memory for your team. Available to every MCP-compatible AI tool you use.**
+<p align="center"><strong>One memory for Claude, ChatGPT, Cursor, Codex CLI, and other MCP tools, running in your own Cloudflare account.</strong></p>
+
+<p align="center">
+  <a href="https://www.producthunt.com/posts/second-brain-for-ai-4-2"><picture><source media="(prefers-color-scheme: light)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1377989&amp;theme=light&amp;period=daily"><img src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1377989&amp;theme=dark&amp;period=daily" alt="Second Brain for AI 4.2 - #2 Product of the Day on Product Hunt" width="250" height="54"></picture></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/rahilp/second-brain-cloudflare/releases/latest"><img src="https://img.shields.io/badge/Download%20for-Mac-1f1f1f?style=for-the-badge" alt="Download for Mac"></a>
+  <a href="https://github.com/rahilp/second-brain-cloudflare/releases/latest"><img src="https://img.shields.io/badge/Download%20for-Windows-0078D4?style=for-the-badge" alt="Download for Windows"></a>
+</p>
+
+<p align="center">
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/rahilp/second-brain-cloudflare"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
+</p>
+
+<p align="center">
+  <a href="#2-deploy-to-cloudflare">Deploy steps</a> · <a href="#3-manual-deployment">Manual install</a> · <a href="https://github.com/rahilp/second-brain-cloudflare/wiki">Documentation</a>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="https://workers.cloudflare.com/"><img src="https://img.shields.io/badge/Built%20with-Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white" alt="Built with Cloudflare Workers"></a>
+  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-Compatible-8B5CF6" alt="MCP Compatible"></a>
+  <a href="https://mcptoplist.com/server/glama%2Frahilp%2Fsecond-brain-cloudflare"><img src="https://mcptoplist.com/badge/glama%2Frahilp%2Fsecond-brain-cloudflare.svg" alt="MCP Toplist"></a>
+  <a href="https://github.com/rahilp/second-brain-cloudflare/stargazers"><img src="https://img.shields.io/github/stars/rahilp/second-brain-cloudflare?style=flat&logo=github" alt="GitHub stars"></a>
+</p>
+
+<p align="center">If Second Brain is useful, a star helps others find it.</p>
+
+The desktop app is the easiest way to start. It builds your Second Brain and connects your AI tools in about two minutes, with no terminal or Cloudflare setup required. Prefer your own deploy? Use the Deploy to Cloudflare button above.
+
+### See it in action
+
+**New in 4.2: Memory Explorer.** In apps that support MCP Apps, such as Claude and ChatGPT, ask "show me my memories" and a panel opens right in the chat. Search your memories, switch between yours and your team's, filter by project, and attach one to your next message. It's read-only, so it can't change or delete anything.
+
+https://github.com/user-attachments/assets/16ffb302-79e4-4075-8dbc-beabd3cc8031
+
+[![Second Brain demo](https://img.youtube.com/vi/h0JqRM0UxHE/hqdefault.jpg)](https://youtu.be/h0JqRM0UxHE)
 
 Now with **Team Edition** — private personal layers plus a shared team layer, in one Worker.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Built with Cloudflare Workers](https://img.shields.io/badge/Built%20with-Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
-[![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-8B5CF6)](https://modelcontextprotocol.io/)
-[![MCP Toplist](https://mcptoplist.com/badge/glama%2Frahilp%2Fsecond-brain-cloudflare.svg)](https://mcptoplist.com/server/glama%2Frahilp%2Fsecond-brain-cloudflare)
-
-Claude, ChatGPT, Cursor, Codex, and the other AI tools you use do not naturally share context. You end up repeating the same projects, decisions, and preferences in every app.
+Claude, ChatGPT, Cursor, Codex CLI, and the other AI tools you use do not naturally share context. You end up repeating the same projects, decisions, and preferences in every app.
 
 Second Brain gives those tools one persistent memory system. It runs in your own Cloudflare account, stays under your control, and retrieves the right context by meaning rather than exact wording.
 
 ---
-
-The desktop app is the easiest way to start. It builds your Second Brain and connects your AI tools in about two minutes—no terminal or Cloudflare setup required.
-
-### [Download for Mac or Windows](https://github.com/rahilp/second-brain-cloudflare/releases/latest)
-
----
-
-[Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/rahilp/second-brain-cloudflare) · [Read the documentation](https://github.com/rahilp/second-brain-cloudflare/wiki)
-
 
 ## What it does
 
@@ -35,14 +58,6 @@ The desktop app is the easiest way to start. It builds your Second Brain and con
 - **Captures from where you already work.** Use MCP clients, the CLI, browser extension, Obsidian, Notion, calendars, email, iOS Shortcuts, or the web dashboard.
 - **Acts on what matters next.** Add dates to memories, review overdue and upcoming commitments, and let the installed PWA proactively push a reminder when something becomes due. See the [Reminders and Push guide](https://github.com/rahilp/second-brain-cloudflare/wiki/Reminders-and-Push).
 - **Stays in your account.** Memories, vectors, credentials, and application resources live in your own Cloudflare account.
-
-### See it in action
-
-**New in 4.2: Memory Explorer.** Ask "show me my memories" in Claude or ChatGPT and a panel opens right in the chat. Search your memories, switch between yours and your team's, filter by project, and attach one to your next message. It's read-only, so it can't change or delete anything.
-
-https://github.com/user-attachments/assets/16ffb302-79e4-4075-8dbc-beabd3cc8031
-
-[![Second Brain demo](https://img.youtube.com/vi/h0JqRM0UxHE/hqdefault.jpg)](https://youtu.be/h0JqRM0UxHE)
 
 ## Team Edition
 
@@ -246,7 +261,7 @@ When Cloudflare shows the configuration form, enter:
 
 | FIELD | VALUE |
 | --- | --- |
-| AUTH_TOKEN | The token you created |
+| AUTH_TOKEN | The token you created. Replace anything already in this field |
 | DIMENSION | `384` |
 | METRIC | `cosine` |
 
@@ -315,7 +330,7 @@ A successful response looks like `{"ok":true,"id":"..."}`.
 - **OpenCode:** a native V2 plugin that recalls project context before the first model call and saves the conversation when a session goes quiet or ends ([`integrations/opencode-plugin/`](integrations/opencode-plugin/))
 - **VS Code Copilot (Local harness):** session-start recall ([`integrations/vscode-copilot-hooks/`](integrations/vscode-copilot-hooks/))
 - **Gemini CLI:** session-start recall ([`integrations/gemini-cli-hooks/`](integrations/gemini-cli-hooks/))
-- **Dashboard:** Capture, recall, browse, graph, share, back up, and restore from the built-in web interface
+- **Dashboard:** Capture, recall, browse, graph, share, back up, and restore from the built-in web interface. An optional Kanban tab shows `#task` memories in To Do, In Progress, In Review, Blocked, and Done, leaving out agent logs such as `claude-response`. Memories shows all tasks by default and can hide completed tasks or every task. Settings can turn the Kanban board and that Memories filter off, which restores the plain list and graph. Settings can also turn on Clickable links, off by default, so `http` and `https` addresses in a memory open in a new tab.
 
 Not yet supported, revisit later: **Windsurf** (the Cascade editor — no documented session-start context injection event, only a post-response hook; this assessment predates and does not apply to the current Devin CLI/Desktop, which is supported above); **Oh My Pi** (a plugin/event-callback API, not stdin/stdout scripts, so it needs its own integration model rather than an adapter like the ones above).
 

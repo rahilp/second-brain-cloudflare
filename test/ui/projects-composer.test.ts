@@ -23,6 +23,7 @@ const SCRIPTS = [
   "public/js/recall.js",
   "public/js/recent.js",
   "public/js/remember.js",
+  "public/js/undo.js",
   "public/js/memory-crud.js",
   "public/js/projects.js",
   "public/js/home.js",
@@ -151,6 +152,43 @@ describe("capturing into a project", () => {
   }
   const post = (h: any) => h.calls.find((c: any) => c.method === "POST" && c.path === "/capture");
 
+  describe("Undo after capture", () => {
+    const clickAction = (h: ReturnType<typeof boot>) => h.appended.at(-1).querySelector(".app-toast-action").onclick();
+
+    it.each(["merged", "replaced"])("uses version history for a %s memory", async (action) => {
+      const h = boot({
+        "POST /capture": { body: { ok: true, id: "existing", action } },
+        "POST /undo": { body: { ok: true, status: "reverted", recreatedIncomingId: action === "merged" ? "incoming" : undefined } },
+        "GET /entry": { body: { ok: true, entry: { id: "incoming" } } },
+      });
+      await capture(h);
+      await clickAction(h);
+      expect(h.calls.map((c) => c.path)).toEqual(["/capture", "/undo"]);
+      expect(h.calls[1].body).toEqual({ id: "existing" });
+      expect(h.toastHtml()).toContain("Undone");
+      if (action === "merged") {
+        let opened: string | undefined;
+        h.ctx.openView = (entry: { id: string }) => { opened = entry.id; };
+        await clickAction(h);
+        await drain();
+        expect(h.calls.at(-1)?.query.get("id")).toBe("incoming");
+        expect(opened).toBe("incoming");
+      }
+    });
+
+    it.each([
+      { status: 200, body: { ok: true, trash: true }, message: "Moved to the trash" },
+      { status: 200, body: { ok: true, trash: false }, message: "Too large for the trash" },
+      { status: 403, body: { ok: false, error: "Cannot forget this memory" }, message: "Cannot forget this memory" },
+    ])("reports the actual result of forgetting a new memory: $message", async ({ status, body, message }) => {
+      const h = boot({ "POST /forget": { status, body } });
+      await capture(h);
+      await clickAction(h);
+      expect(h.calls[1]).toMatchObject({ path: "/forget", body: { id: "e1" } });
+      expect(h.toastHtml()).toContain(message);
+    });
+  });
+
   it("sends the chosen project with the capture", async () => {
     const h = boot();
     await h.ctx.loadComposerProjects();
@@ -159,6 +197,22 @@ describe("capturing into a project", () => {
     await capture(h);
     expect(post(h).body.project).toBe("website");
     expect(post(h).body.content).toBe("Decided to ship on Friday");
+  });
+
+  it("leaves links, non-ASCII words and hashtags intact for the Worker to parse", async () => {
+    const h = boot({ "POST /capture": { body: { ok: true, id: "e1", tags: ["launch"] } } });
+    const text = "See https://example.org/guide#setup and [intro](#start), #café #launch";
+    await capture(h, text);
+    expect(post(h).body.content).toBe(text);
+    expect(post(h).body.tags).toEqual([]);
+    expect(h.els.get("home-more").children[0].innerHTML).toContain("launch");
+  });
+
+  it("lets the Worker keep hashtags past the tag limit in the note", async () => {
+    const h = boot();
+    const text = "Plan " + Array.from({ length: 65 }, (_, i) => "#item" + i).join(" ");
+    await capture(h, text);
+    expect(post(h).body).toMatchObject({ content: text, tags: [] });
   });
 
   it("sends none when none is chosen", async () => {
@@ -195,6 +249,27 @@ describe("capturing into a project", () => {
     h.ctx.onHomeProjectChange("trip-rome");
     await capture(h);
     expect("workspace" in post(h).body).toBe(false);
+  });
+
+  it.each([
+    [400, "Invalid project"],
+    [429, "daily_limit"],
+    [500, "Internal error"],
+  ])("keeps the draft and shows a failed save on HTTP %i", async (status, error) => {
+    const h = boot({ "POST /capture": { status, body: { ok: false, error } } });
+    const draft = "  Decided to ship on Friday\n  with a rollback plan  ";
+    await capture(h, draft);
+    expect(h.els.get("home-field").value).toBe(draft);
+    expect(h.els.get("home-field").disabled).toBe(false);
+    expect(h.els.get("home-more").innerHTML).toContain("could not save");
+    expect(h.appended).toHaveLength(0);
+  });
+
+  it("still clears an acknowledged duplicate and explains why it was skipped", async () => {
+    const h = boot({ "POST /capture": { body: { ok: false, duplicate: true, matchId: "e1" } } });
+    await capture(h);
+    expect(h.els.get("home-field").value).toBe("");
+    expect(h.els.get("home-more").innerHTML).toContain("already kept");
   });
 
   it("says which project the memory went to", async () => {

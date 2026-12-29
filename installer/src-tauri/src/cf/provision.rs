@@ -262,6 +262,14 @@ pub fn slugify_subdomain(name: &str) -> String {
     }
 }
 
+/// Rate limiters need no resource created first, so a fresh deploy and an
+/// update declare them the same way.
+fn rate_limit_bindings(manifest: &WorkerManifest) -> impl Iterator<Item = serde_json::Value> + '_ {
+    manifest.rate_limits.iter().map(|r| {
+        serde_json::json!({ "type": "ratelimit", "name": r.name, "namespace_id": r.namespace_id, "simple": r.simple })
+    })
+}
+
 /// The multipart `metadata` part for the Worker upload — bindings must match
 /// the names the Worker reads (see wrangler.jsonc / worker_bundle manifest).
 pub fn build_worker_metadata(
@@ -281,6 +289,7 @@ pub fn build_worker_metadata(
     for (name, value) in &manifest.vars {
         bindings.push(serde_json::json!({ "type": "plain_text", "name": name, "text": value }));
     }
+    bindings.extend(rate_limit_bindings(manifest));
     serde_json::json!({
         "main_module": "worker.js",
         "compatibility_date": manifest.compatibility_date,
@@ -363,6 +372,7 @@ pub fn build_update_metadata(
     for (name, value) in &manifest.vars {
         bindings.push(serde_json::json!({ "type": "plain_text", "name": name, "text": value }));
     }
+    bindings.extend(rate_limit_bindings(manifest));
     serde_json::json!({
         "main_module": "worker.js",
         "compatibility_date": manifest.compatibility_date,
@@ -963,7 +973,8 @@ mod tests {
             "vectorizeDimensions": 384,
             "vectorizeMetric": "cosine",
             "kvBinding": "OAUTH_KV",
-            "aiBinding": "AI"
+            "aiBinding": "AI",
+            "rateLimits": [{ "name": "AUTH_RATE_LIMITER", "namespace_id": "4250001", "simple": { "limit": 30, "period": 60 } }]
         }))
         .unwrap()
     }
@@ -1252,8 +1263,8 @@ mod tests {
             at("create_metadata_index:second-brain-vectors:workspace_id:string")
                 > at("create_vectorize:second-brain-vectors:384:cosine")
         );
-        // 5 fixed bindings + 1 var
-        assert!(log.contains(&"deploy:second-brain:6".to_string()));
+        // 5 fixed bindings + 1 var + 1 rate limiter
+        assert!(log.contains(&"deploy:second-brain:7".to_string()));
         assert!(log.contains(
             &"set_cron:0 1 * * *,30 * * * *,45 1 * * *,15 2 * * SUN".to_string()
         ));
@@ -1684,6 +1695,10 @@ mod tests {
         assert_eq!(find("ai")["name"], "AI");
         assert_eq!(find("secret_text")["text"], "secret-pw");
         assert_eq!(find("plain_text")["name"], "VECTORIZE_GRACE_MS");
+        assert_eq!(
+            find("ratelimit"),
+            &serde_json::json!({ "type": "ratelimit", "name": "AUTH_RATE_LIMITER", "namespace_id": "4250001", "simple": { "limit": 30, "period": 60 } })
+        );
         assert_eq!(meta["assets"]["jwt"], "jwt-1");
     }
 
@@ -1723,6 +1738,8 @@ mod tests {
         let find = |ty: &str| bindings.iter().find(|b| b["type"] == ty).unwrap();
         assert_eq!(find("d1")["database_id"], "real-d1-id");
         assert_eq!(find("kv_namespace")["namespace_id"], "real-kv-id");
+        // A brain deployed before the limiter existed gains it on update.
+        assert_eq!(find("ratelimit")["name"], "AUTH_RATE_LIMITER");
         // Password preserved, not re-sent.
         assert!(!bindings.iter().any(|b| b["type"] == "secret_text"));
         assert_eq!(meta["keep_bindings"], serde_json::json!(["secret_text", "secret_key"]));

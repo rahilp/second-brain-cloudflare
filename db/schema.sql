@@ -227,6 +227,13 @@ CREATE TABLE IF NOT EXISTS maintenance_cursor (
 INSERT INTO maintenance_cursor (id, workspace_id, advanced_at) VALUES (1, '', 0)
   ON CONFLICT DO NOTHING;
 
+-- Single-row daily counter behind the /oauth/register cap (src/lib/auth-rate-limit.ts).
+CREATE TABLE IF NOT EXISTS oauth_registration_count (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  day TEXT NOT NULL,
+  n INTEGER NOT NULL
+);
+
 -- Capsule-only index: missing project ids never scan ordinary memories.
 CREATE INDEX IF NOT EXISTS idx_entries_capsule ON entries(workspace_id, id)
 WHERE instr(lower(tags), '"capsule:') > 0;

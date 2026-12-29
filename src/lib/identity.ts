@@ -1,5 +1,6 @@
 import type { Env } from "../env";
 import { json } from "./http";
+import { ownerPassword, PASSWORD_NOT_SET_MESSAGE } from "./owner-password";
 import { ensureTenantBootstrap } from "./tenancy";
 
 /** Request identity resolved at the edge and passed into domain code. */
@@ -59,9 +60,16 @@ const IDENTITY_FROM =
   ` LEFT JOIN memberships mc ON mc.user_id = u.id` +
   ` LEFT JOIN workspaces c ON c.id = mc.workspace_id AND c.kind = 'company'`;
 
+/**
+ * The account AUTH_TOKEN opens: the first admin, which tenant bootstrap created.
+ * Suspended and removed rows count, so revoking the owner never hands their
+ * password to the next admin.
+ */
+export const OWNER_ID_SQL = `(SELECT r.id FROM users r WHERE r.role = 'admin' ORDER BY r.created_at, r.rowid LIMIT 1)`;
+
 const IDENTITY_SQL =
   `SELECT u.id AS userId, u.role AS role, u.default_share AS defaultShare,` +
-  ` p.id AS personalWorkspaceId, ${COMPANY_WORKSPACES_SELECT}` +
+  ` p.id AS personalWorkspaceId, u.id = ${OWNER_ID_SQL} AS isOwner, ${COMPANY_WORKSPACES_SELECT}` +
   IDENTITY_FROM +
   ` WHERE u.token_hash = ? AND u.suspended = 0 AND (u.removed_at IS NULL OR u.removed_at = 0)` +
   ` GROUP BY u.id`;
@@ -79,6 +87,18 @@ const LAST_USED_UPDATE_SQL =
   ` AND EXISTS (SELECT 1 FROM memberships mp` +
   ` JOIN workspaces p ON p.id = mp.workspace_id AND p.kind = 'personal'` +
   ` WHERE mp.user_id = users.id)`;
+
+const OWNER_IDENTITY_SQL =
+  `SELECT u.id AS userId, u.role AS role, u.default_share AS defaultShare,` +
+  ` p.id AS personalWorkspaceId, ${COMPANY_WORKSPACES_SELECT}` +
+  IDENTITY_FROM +
+  ` WHERE u.id = ${OWNER_ID_SQL} AND u.suspended = 0 AND (u.removed_at IS NULL OR u.removed_at = 0)` +
+  ` GROUP BY u.id`;
+
+// NOT EXISTS keeps the unique token_hash index satisfied.
+const OWNER_HASH_UPDATE_SQL =
+  `UPDATE users SET token_hash = ?1 WHERE id = ${OWNER_ID_SQL}` +
+  ` AND NOT EXISTS (SELECT 1 FROM users t WHERE t.token_hash = ?1)`;
 
 // Resolve identity after ensuring the v3 schema and tenancy rows exist.
 const IDENTITY_BY_ID_SQL =
@@ -112,6 +132,7 @@ interface IdentityRow {
   defaultShare: string | null;
   personalWorkspaceId: string;
   companyWorkspaces?: string | null;
+  isOwner?: number | null;
 }
 
 function rowToIdentity(row: IdentityRow): Identity {
@@ -130,26 +151,46 @@ async function ensureIdentityReady(env: Env): Promise<void> {
   await ensureTenantBootstrap(env);
 }
 
+/**
+ * AUTH_TOKEN was changed since the owner's row last recorded its hash. The
+ * binding is the authority; the row is brought up to date so later requests
+ * take the ordinary one-query path.
+ */
+async function resolveOwnerAfterPasswordChange(tokenHash: string, env: Env): Promise<Identity | null> {
+  try {
+    await env.DB.prepare(OWNER_HASH_UPDATE_SQL).bind(tokenHash).run();
+  } catch (e) {
+    console.error("Recording the changed password failed (non-fatal):", e);
+  }
+  const row = await env.DB.prepare(OWNER_IDENTITY_SQL).first<IdentityRow>();
+  return row ? rowToIdentity(row) : null;
+}
+
 /** Resolve identity from a bearer token string (no Request wrapper). */
 export async function resolveIdentityFromToken(token: string, env: Env): Promise<Identity | null> {
   if (!token) return null;
   await ensureIdentityReady(env);
   const tokenHash = await hashToken(token);
   const now = Date.now();
+  const isOwnerPassword = token === ownerPassword(env);
+  let row: IdentityRow | null | undefined;
   try {
     // Read and stamp together to stay within the D1 subrequest budget.
     const [read] = await env.DB.batch<IdentityRow>([
       env.DB.prepare(IDENTITY_SQL).bind(tokenHash),
       env.DB.prepare(LAST_USED_UPDATE_SQL).bind(now, tokenHash, now, LAST_USED_THROTTLE_MS),
     ]);
-    const row = read?.results?.[0];
-    return row ? rowToIdentity(row) : null;
+    row = read?.results?.[0];
   } catch (e) {
     // A last-used write must not make authentication fail; retry the read alone.
     console.error("identity batch failed, retrying the read alone (non-fatal):", e);
-    const row = await env.DB.prepare(IDENTITY_SQL).bind(tokenHash).first<IdentityRow>();
-    return row ? rowToIdentity(row) : null;
+    row = await env.DB.prepare(IDENTITY_SQL).bind(tokenHash).first<IdentityRow>();
   }
+  if (!row) return isOwnerPassword ? resolveOwnerAfterPasswordChange(tokenHash, env) : null;
+  // The owner's row can still hold the hash of a password that was since
+  // replaced, or of the example one. Only the current password opens it.
+  if (row.isOwner && !isOwnerPassword) return null;
+  return rowToIdentity(row);
 }
 
 /**
@@ -197,10 +238,11 @@ export async function resolveIdentityForRequest(
 
 /**
  * Why a request failed to authenticate, for a client that has to say something
- * useful about it. `invalid_token` is the only one a caller who is not already
- * holding a real token can ever see — see classifyAuthFailure.
+ * useful about it. A caller who is not already holding a real token can only see
+ * `invalid_token` (see classifyAuthFailure), or `password_not_set`, which
+ * describes the deployment and no account.
  */
-export type AuthFailureCode = "invalid_token" | "suspended" | "removed";
+export type AuthFailureCode = "invalid_token" | "suspended" | "removed" | "password_not_set";
 
 /**
  * `invalid_token` keeps the exact string it has always had. Two suites assert it
@@ -212,6 +254,7 @@ const AUTH_FAILURE_MESSAGE: Record<AuthFailureCode, string> = {
   invalid_token: "Unauthorized",
   suspended: "Your account is suspended. Ask a team admin to restore it.",
   removed: "Your account has been removed from this team.",
+  password_not_set: PASSWORD_NOT_SET_MESSAGE,
 };
 
 const CLASSIFY_FAILURE_SQL = `SELECT suspended, removed_at FROM users WHERE token_hash = ?`;
@@ -277,14 +320,15 @@ async function classifyAuthFailureByUserId(userId: string, env: Env): Promise<Au
  * surfaces (REST, MCP, and the legacy AUTH_TOKEN guard in http.ts) cannot drift
  * into different shapes.
  */
-function authFailureResponse(code: AuthFailureCode): Response {
+function authFailureResponse(failure: AuthFailureCode, env: Env): Response {
+  const code = failure === "invalid_token" && ownerPassword(env) === null ? "password_not_set" : failure;
   return json({ ok: false, error: AUTH_FAILURE_MESSAGE[code], code }, 401);
 }
 
 /** Classify the request's bearer token, skipping the query when there is none. */
 async function unauthorized(request: Request, env: Env): Promise<Response> {
   const token = extractToken(request);
-  return authFailureResponse(token ? await classifyAuthFailure(token, env) : "invalid_token");
+  return authFailureResponse(token ? await classifyAuthFailure(token, env) : "invalid_token", env);
 }
 
 /**
@@ -329,12 +373,12 @@ export async function requireIdentityForMcp(
   const token = extractToken(request);
   if (token) {
     const code = await classifyAuthFailure(token, env);
-    if (code !== "invalid_token") return authFailureResponse(code);
+    if (code !== "invalid_token") return authFailureResponse(code, env);
   }
   // Then the grant. A browser-OAuth client's access token is the provider's own
   // opaque form and is not in `users`, so the hash above finds nothing and this
   // is the only thing that can tell a suspended member why their MCP client
   // stopped working.
-  if (oauthUserId) return authFailureResponse(await classifyAuthFailureByUserId(oauthUserId, env));
-  return authFailureResponse("invalid_token");
+  if (oauthUserId) return authFailureResponse(await classifyAuthFailureByUserId(oauthUserId, env), env);
+  return authFailureResponse("invalid_token", env);
 }

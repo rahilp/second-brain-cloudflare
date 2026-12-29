@@ -22,12 +22,14 @@ import { companyWorkspaceIds, runWeeklyInsights } from "./insight/weekly";
 import { INSIGHT_ACCRUAL_CRON, INSIGHT_TEAM_WEEKLY_CRON, INSIGHT_WEEKLY_CRON } from "./insight/schedule";
 import { resolveConfig } from "./config";
 import { resolveIdentityFromToken } from "./lib/identity";
+import { ownerPassword } from "./lib/owner-password";
 import { apiHandler } from "./mcp/handler";
 import { augmentOAuthRegistrationRequest } from "./oauth/register";
 import { ensureOAuthNoExpiryMigration } from "./oauth/no-expiry-migration";
 import { defaultHandler } from "./routes";
 import { classifyD1DailyLimitError, dailyLimitMcpResponse, dailyLimitRestResponse } from "./lib/daily-limit";
 import { json } from "./lib/http";
+import { blockedResponse, claimRegistration, countAuthFailure } from "./lib/auth-rate-limit";
 import { ScopeWriteError, ScopeReadError } from "./lib/scope";
 
 export type { Env } from "./env";
@@ -45,7 +47,7 @@ export type { Env } from "./env";
  */
 export async function resolveExternalToken({ token, env }: { token: string; request: Request; env: unknown }) {
   const e = env as Env;
-  if (token === e.AUTH_TOKEN) {
+  if (token === ownerPassword(e)) {
     return { props: { userId: "owner", via: "token" as const } };
   }
   const identity = await resolveIdentityFromToken(token, e);
@@ -89,12 +91,18 @@ export default {
     // once instead of 500ing (see src/db/fts-write-guard.ts).
     const env = withFtsWriteGuard(rawEnv);
     const url = new URL(req.url);
+    const blocked = blockedResponse(req);
+    if (blocked) return blocked;
     try {
+      let forwarded = req;
       if (url.pathname === "/oauth/register" && req.method === "POST") {
-        const augmented = await augmentOAuthRegistrationRequest(req);
-        return await oauthProvider.fetch(augmented, env as any, ctx);
+        const refused = await claimRegistration(req, env);
+        if (refused) return refused;
+        forwarded = await augmentOAuthRegistrationRequest(req);
       }
-      return await oauthProvider.fetch(req, env as any, ctx);
+      const response = await oauthProvider.fetch(forwarded, env as any, ctx);
+      await countAuthFailure(req, response, env);
+      return response;
     } catch (e) {
       // R3 (budget audit, MAJOR): once the account's daily D1 cap is spent, D1 hard-fails every
       // query — including identity resolution, which every authenticated route runs first — and

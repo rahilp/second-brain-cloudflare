@@ -16,7 +16,7 @@ import { PENDING_WHERE, indexPendingRow, type PendingRow } from "../vectorize/pe
 import { INDEXABLE_SQL } from "../capture/lifecycle";
 import { PENDING_INSIGHT_SQL } from "../memory/patterns";
 import { STALE_REVIEW_SQL, hasStaleAsOf, withoutStaleAsOf, staleReasonFor } from "../memory/stale";
-import { openLoopSql, withTaskDone, withoutTask } from "../memory/loops";
+import { openLoopSql, TASK_STAGES, withTaskDone, withoutTask, type TaskStage } from "../memory/loops";
 import { openOutboundSql, openInboundSql, directionOf, counterpartyOf, dueKindOf } from "../commitments/direction";
 import { getStatus, withStatus } from "../memory/status";
 import { assertCanEditContent, getReadableEntry } from "../lib/entry-access";
@@ -29,8 +29,9 @@ import { reasonOverPair, restatesRecent } from "../insight/reason";
 import { MAX_INSIGHTS_PER_RUN, RECENT_INSIGHT_WINDOW, rawInsightText } from "../insight/weekly";
 import { runInsightAccrual, isEligiblePair, parseTags } from "../insight/candidates";
 import { adminAuditEvent } from "../lib/admin-audit";
+import { revokeMemberConnections } from "../oauth/revoke";
 import { auditEvent, auditEvents, type AuditEventInput } from "../lib/audit";
-import { resolveEntryAction, applyInsightResolution } from "../memory/actions";
+import { resolveEntryAction, applyInsightResolution, moveTask } from "../memory/actions";
 import { createMember, listMembers, listRoster, listTeamWorkspaces, lookupAuditNames, removeMember, renameTeamWorkspace, rotateMemberToken, setMemberDefaultShare, setMemberProfile, setMemberSuspended, isTeamBrain, TeamAdminError } from "../lib/team-admin";
 import { readNightSummary, type NightSummary } from "../runtime/night-summary";
 import { readWhenCursor, fetchWhenCandidates, judgeCommitment } from "../when/pass";
@@ -131,6 +132,9 @@ export async function handleAdminRoutes(
     if (!body.id?.trim()) return json({ ok: false, error: "id is required" }, 400);
     try {
       const token = await rotateMemberToken(env, body.id.trim());
+      // After the rotation, so the old token can no longer authorize a new
+      // connection while the existing ones are being closed.
+      const { complete } = await revokeMemberConnections(env, body.id.trim());
       // Deliberately an empty payload: that the rotation happened, to whom and by
       // whom is the whole record. The new secret is not part of it.
       adminAuditEvent(env, ctx, {
@@ -138,7 +142,7 @@ export async function handleAdminRoutes(
         targetUserId: body.id.trim(),
         event: "member_token_rotated",
       });
-      return json({ ok: true, id: body.id.trim(), token });
+      return json({ ok: true, id: body.id.trim(), token, connectionsRevoked: complete });
     } catch (e) {
       if (e instanceof TeamAdminError) return json({ ok: false, error: e.message }, e.status);
       throw e;
@@ -1279,6 +1283,24 @@ export async function handleAdminRoutes(
     const result = await resolveEntryAction(env, ctx, auth, body.id.trim(), body.action === "done" ? "done" : "not_a_task", undefined, { actorId: auth.userId, channel: "rest" });
     if (!result.ok) return json({ ok: false, error: result.error }, result.status);
     return json({ ok: true, id: result.id, action: body.action });
+  }
+
+  // POST /loops/move, set a task's workflow tag (the Kanban board's columns). Only that tag
+  // changes, on the row as it is stored now: see moveTask.
+  if (url.pathname === "/loops/move" && request.method === "POST") {
+    const auth = await requireIdentity(request, env);
+    if (auth instanceof Response) return auth;
+
+    let body: { id?: unknown; stage?: unknown };
+    try { body = await request.json(); } catch { return json({ ok: false, error: "Invalid JSON" }, 400); }
+    if (typeof body?.id !== "string" || !body.id.trim()) return json({ ok: false, error: "id is required" }, 400);
+    if (!(TASK_STAGES as readonly unknown[]).includes(body.stage)) {
+      return json({ ok: false, error: `stage must be one of: ${TASK_STAGES.join(", ")}` }, 400);
+    }
+
+    const result = await moveTask(env, ctx, auth, body.id.trim(), body.stage as TaskStage, { actorId: auth.userId, channel: "rest" });
+    if (!result.ok) return json({ ok: false, error: result.error }, result.status);
+    return json(result);
   }
 
   // GET /due, the time-anchored feed: overdue commitments (when_at already

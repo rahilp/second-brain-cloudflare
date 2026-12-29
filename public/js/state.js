@@ -9,6 +9,8 @@ let currentTab = 'home',
   selectedTimeRange = '',
   /** Project slug narrowing the Memories list and recall; '' = every project. */
   selectedProject = ''
+/** 'all' | 'exclude-done' | 'exclude-tasks' — Memories list and graph. */
+let selectedTaskVisibility = 'all'
 /** 'list' | 'graph' — which projection of the corpus the Memories screen shows. */
 let memoryView = 'list'
 let currentCount = 0

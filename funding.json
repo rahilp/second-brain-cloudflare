@@ -8,7 +8,8 @@
     "email": "rahil@piranifam.com",
     "description": "I've been building software since 2009 and I lead data and AI work, helping organizations get their data ready for AI. I build and maintain Second Brain on my own time because the teams I work with keep losing context between AI tools, and that problem needs open infrastructure, not another hosted silo.",
     "webpageUrl": {
-      "url": "https://www.thesecondbrain.dev"
+      "url": "https://www.thesecondbrain.dev",
+      "wellKnown": "https://www.thesecondbrain.dev/.well-known/funding-manifest-urls"
     }
   },
   "projects": [
@@ -17,7 +18,8 @@
       "name": "Second Brain",
       "description": "Second Brain is open source (MIT) memory for AI tools. Save a decision, note or piece of context once, and Claude Code, Codex, Cursor and other MCP clients that support OAuth sign-in or a custom header can recall it. It runs as a Cloudflare Worker in your own Cloudflare account, so your data stays with you rather than in a hosted service. It exposes 20 MCP tools over a /mcp endpoint, runs within Cloudflare's free tier at personal scale, and sets up in a few minutes with the desktop app or the guide at thesecondbrain.dev.",
       "webpageUrl": {
-        "url": "https://www.thesecondbrain.dev"
+        "url": "https://www.thesecondbrain.dev",
+        "wellKnown": "https://www.thesecondbrain.dev/.well-known/funding-manifest-urls"
       },
       "repositoryUrl": {
         "url": "https://github.com/rahilp/second-brain-cloudflare"

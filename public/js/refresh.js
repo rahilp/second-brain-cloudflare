@@ -52,6 +52,12 @@ async function refreshAll({ list = true } = {}) {
     // A project's own memories are a list too, and a card edited there has just
     // changed under it. Not on `list: false`: that caller animates a row out.
     if (list && typeof refreshProjectDetail === 'function') jobs.push(refreshProjectDetail())
+    // The Kanban tab pages GET /list?tag=task on its own. Refresh it only while
+    // it is the screen on show, so a memories-list mutation does not also pull
+    // every task on a window that is not looking at the board.
+    if (typeof currentTab !== 'undefined' && currentTab === 'kanban' && typeof loadKanbanBoard === 'function' && (typeof isKanbanEnabled !== 'function' || isKanbanEnabled())) {
+      jobs.push(loadKanbanBoard())
+    }
     // Only when it is open. The sheet reloads itself on open, so this covers the
     // one case that leaves: pressing refresh, or finishing a chore, while
     // looking at the numbers the chore just changed.

@@ -41,3 +41,21 @@ export function withTaskDone(tags: string[]): string[] {
 export function withoutTask(tags: string[]): string[] {
   return tags.filter(t => t !== "task");
 }
+
+/** The Kanban board's columns (public/js/kanban.js), stored as one `task:<stage>` tag. */
+export const TASK_STAGES = ["open", "in-progress", "in-review", "blocked", "done"] as const;
+export type TaskStage = (typeof TASK_STAGES)[number];
+
+const normalizeTag = (tag: string) => tag.trim().toLowerCase();
+const STAGE_TAGS = new Set<string>(TASK_STAGES.map(stage => `task:${stage}`));
+
+export const isTask = (tags: string[]): boolean => tags.some(t => normalizeTag(t) === "task");
+
+/**
+ * Swap the workflow tag and leave every other tag exactly as stored. "open" is written out
+ * rather than implied: a row may also carry a `status:in-progress` the board reads as a
+ * fallback, and only an explicit `task:` tag outranks it.
+ */
+export function withTaskStage(tags: string[], stage: TaskStage): string[] {
+  return [...tags.filter(t => !STAGE_TAGS.has(normalizeTag(t))), `task:${stage}`];
+}

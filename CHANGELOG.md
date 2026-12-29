@@ -4,6 +4,56 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+## [4.2.7] - 2026-12-27
+
+**New**
+
+- The dashboard is available in Spanish. It is picked automatically when the browser is in Spanish, and Settings has it next to English and Italian. The desktop app itself is still in English and Italian. Thanks to @robertovg (#486).
+
+**Fixes**
+
+- A reminder set for a date or time that doesn't exist, such as `2026-02-30` or `25:00`, is now refused with an error. Before, it moved to a later day without telling you. A date that includes its own time zone is not checked this way yet. Thanks to @luxiaoyu070 (#483).
+- Some long memories no longer get an extra search entry that only repeats the end of the previous one. It used an additional embedding each time and could show up in recall by itself. Memories already saved keep theirs until they are next edited. Thanks to @wtfashwin (#487).
+- Rolling memories up into a digest reads far fewer database rows. It used to check every memory in the workspace, so on a brain with a few thousand memories a day of rollups could use up the daily row reads on Cloudflare's free plan. Thanks to @Nightwing-Rb for the report (#484).
+
+## [4.2.6] - 2026-12-25
+
+**Security**
+
+- A brain no longer opens with the example password published in this repository. Cloudflare's Deploy button could fill it in, so a brain set up that way may have been open to anyone. If yours is affected, signing in now tells you to set your own `AUTH_TOKEN` in the Cloudflare dashboard. Your memories are kept. Then disconnect every AI tool with `POST /oauth/revoke-all`, because anyone who signed one in with the example password would still be connected.
+- Changing your password now turns the old one off. Before, the dashboard and API kept accepting the old password and refused the new one, and the old one could still sign in new AI tools. AI tools that are already signed in stay connected, as before; to disconnect them, use `POST /oauth/revoke-all`.
+
+**New**
+
+- The dashboard has a Kanban tab for `#task` memories. Columns follow To Do, In Progress, In Review, Blocked, and Done. Cards can be dragged on a desktop or moved with the control on each card on a phone. Project, tag, and text filters sit above the board. Moving a card changes only its workflow tag, so it cannot overwrite text or tags edited elsewhere since the board loaded. Cards show when a task is held out of search or shared with the team. As in the open loops queue, tasks tagged as agent logs (`claude-response`, `codex-response`, `devin-response`, `build-log`, or `resume-playbook`) are left off the board.
+- Memories has a Task visibility control. It includes all tasks by default, so the current view does not change. It can also exclude done tasks or exclude every task, and the same choice applies to both the list and the graph. Choosing `task:done` or `task` in the tag filter switches the control so those rows still appear.
+- Settings has a Kanban board switch, on by default. Turning it off hides the Kanban tab, skips Kanban fetches, and returns Memories to the unfiltered list and graph.
+
+**Other**
+
+- The Team page no longer issues a token for the brain's owner, who signs in with the brain's password. If you replaced the owner's token there before, sign in with the password instead.
+
+## [4.2.5] - 2026-12-24
+
+**Security**
+
+- Text in a memory or tag can no longer run as script when you click a button on it in the dashboard.
+- Resetting a team member's token now also disconnects the AI tools they connected by signing in. Before, those stayed connected until every connection on the brain was revoked.
+- Repeated failed sign-ins from one address are paused for a minute, and a brain accepts at most 100 new AI tool registrations a day. Before, anyone could use up a free plan's daily storage writes by registering tools, which stopped connected tools from refreshing their sign-in. Tools already connected are not affected by either limit.
+
+**New**
+
+- Settings has a Clickable links switch, off by default. Turning it on makes `http` and `https` addresses in memory cards and the detail sheet open in a new tab. Other schemes stay plain text.
+
+## [4.2.4] - 2026-12-22
+
+**Fixes**
+
+- Undo after saving from the dashboard's Home no longer trashes an existing memory. When the new note had been merged into a memory or had replaced one, Undo sent that memory to the trash. It now restores the earlier version. Undo on a brand-new note also reports what actually happened: moved to the trash, deleted for good because it was too large, or refused. Thanks to @retinapeg (#461).
+- Home keeps what you typed when a save fails, for example at the daily limit or on a server error. Before, only a lost connection or an oversized note kept the text. Thanks to @retinapeg (#460).
+- Saving from Home no longer cuts `#setup` out of a link such as `guide#setup`, or part of a word such as `#café`. Home now sends the text as typed and the Worker finds the hashtags, by the same rules as `remember`. Thanks to @retinapeg (#462).
+- A long session capture from the Codex CLI, Cursor, Devin or OpenCode integration keeps your latest messages. Before, one long earlier message could use up the 2,000 characters and push out the final decision. Thanks to @retinapeg (#463).
+
 **Other**
 
 - An `installer-vX.Y.Z` release also publishes that version to the MCP Registry (`io.github.rahilp/second-brain`). The registry publish does not block the desktop installer.

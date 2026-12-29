@@ -1,5 +1,6 @@
 import type { Env } from "../env";
 import { resolveIdentityFromToken } from "../lib/identity";
+import { ownerPassword, PASSWORD_NOT_SET_MESSAGE } from "../lib/owner-password";
 import { authorizeErrorHint, authorizeErrorHtml, loginHtml } from "./pages";
 
 export async function handleOAuthAuthorize(request: Request, env: Env): Promise<Response> {
@@ -21,10 +22,10 @@ export async function handleOAuthAuthorize(request: Request, env: Env): Promise<
     const password = String(form.get("password") ?? "").trim();
     let grantUserId = "owner";
     let propsUserId = "owner";
-    if (password !== env.AUTH_TOKEN) {
+    if (password !== ownerPassword(env)) {
       const identity = await resolveIdentityFromToken(password, env);
       if (!identity) {
-        return new Response(loginHtml("Invalid token"), {
+        return new Response(loginHtml(ownerPassword(env) === null ? PASSWORD_NOT_SET_MESSAGE : "Invalid token"), {
           status: 401, headers: { "Content-Type": "text/html" },
         });
       }

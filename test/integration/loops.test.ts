@@ -248,3 +248,104 @@ describe("POST /loops/resolve", () => {
     });
   });
 });
+
+describe("POST /loops/move", () => {
+  const move = (body: unknown, token?: null) =>
+    worker.fetch(req("POST", "/loops/move", token === null ? { token, body } : { body }), envOf(sq!), ctx);
+  const stored = async (id: string) => {
+    const row = (await sq!.db.prepare(`SELECT content, tags FROM entries WHERE id = ?`).bind(id).first()) as any;
+    return { content: row.content as string, tags: JSON.parse(row.tags) as string[] };
+  };
+
+  it("requires auth", async () => {
+    sq = await migrated();
+    expect((await move({ id: "x", stage: "done" }, null)).status).toBe(401);
+  });
+
+  it.each([[{ stage: "done" }], [{ id: 5, stage: "done" }], [{ id: "open-1" }], [{ id: "open-1", stage: "nope" }]])(
+    "rejects %j",
+    async (body) => {
+      sq = await migrated();
+      seedLoop(sq, "open-1", "A task");
+      expect((await move(body)).status).toBe(400);
+      expect((await stored("open-1")).tags).toEqual(["task"]);
+    },
+  );
+
+  it("404s for an id the caller cannot see", async () => {
+    sq = await migrated();
+    expect((await move({ id: "missing", stage: "done" })).status).toBe(404);
+  });
+
+  it("refuses a memory that is no longer a task", async () => {
+    sq = await migrated();
+    sq.seed({ id: "note", content: "Just a note", createdAt: 1000, tags: ["work"] });
+    expect((await move({ id: "note", stage: "done" })).status).toBe(400);
+    expect((await stored("note")).tags).toEqual(["work"]);
+  });
+
+  it.each(["open", "in-progress", "in-review", "blocked", "done"])("replaces the workflow tag with task:%s", async (stage) => {
+    sq = await migrated();
+    const from = stage === "blocked" ? "task:done" : "task:blocked";
+    seedLoop(sq, "open-1", "A task", [from, "work"]);
+    const data = await (await move({ id: "open-1", stage })).json() as any;
+    expect(data).toEqual({ ok: true, id: "open-1", tags: ["task", "work", `task:${stage}`], changed: true });
+    expect((await stored("open-1")).tags).toEqual(data.tags);
+  });
+
+  it("keeps newer content and tags written after the board loaded", async () => {
+    sq = await migrated();
+    seedLoop(sq, "open-1", "Old text");
+    const edit = await worker.fetch(req("POST", "/update", { body: { id: "open-1", content: "New text", tags: ["task", "added"] } }), envOf(sq), ctx);
+    expect(edit.status).toBe(200);
+
+    expect((await move({ id: "open-1", stage: "in-review" })).status).toBe(200);
+    const row = await stored("open-1");
+    expect(row.content).toBe("New text");
+    expect(row.tags).toEqual(expect.arrayContaining(["task", "added", "task:in-review"]));
+  });
+
+  it("retries onto an edit that lands between its read and its write", async () => {
+    sq = await migrated();
+    seedLoop(sq, "open-1", "Old text");
+    const db = dbOf(sq) as any;
+    const batch = db.batch;
+    let raced = false;
+    db.batch = async (stmts: any) => {
+      if (!raced) {
+        raced = true;
+        await sq!.db.prepare(`UPDATE entries SET content = 'New text', tags = '["task","added"]' WHERE id = 'open-1'`).run();
+      }
+      return batch(stmts);
+    };
+    const res = await worker.fetch(req("POST", "/loops/move", { body: { id: "open-1", stage: "blocked" } }), makeTestEnv(db), ctx);
+    expect(res.status).toBe(200);
+    expect(await stored("open-1")).toEqual({ content: "New text", tags: ["task", "added", "task:blocked"] });
+  });
+
+  it("keeps user tags that only look like system tags, and real system tags", async () => {
+    sq = await migrated();
+    const others = ["outcome:won", "confidence:high", "quarantine:review", "status:in-progress", "quarantine:burst", "project:sb"];
+    seedLoop(sq, "open-1", "A task", others);
+    await move({ id: "open-1", stage: "open" });
+    expect((await stored("open-1")).tags).toEqual(["task", ...others, "task:open"]);
+  });
+
+  it("writes no version when the task is already there", async () => {
+    sq = await migrated();
+    seedLoop(sq, "open-1", "A task", ["task:blocked"]);
+    const data = await (await move({ id: "open-1", stage: "blocked" })).json() as any;
+    expect(data.changed).toBe(false);
+    const versions = (await sq.db.prepare(`SELECT COUNT(*) AS n FROM entry_versions WHERE entry_id = 'open-1'`).first()) as any;
+    expect(versions.n).toBe(0);
+  });
+
+  it("can be undone", async () => {
+    sq = await migrated();
+    seedLoop(sq, "open-1", "A task", ["task:blocked", "work"]);
+    await move({ id: "open-1", stage: "done" });
+    const res = await worker.fetch(req("POST", "/undo", { body: { id: "open-1" } }), envOf(sq), ctx);
+    expect(res.status).toBe(200);
+    expect([...(await stored("open-1")).tags].sort()).toEqual(["task", "task:blocked", "work"]);
+  });
+});

@@ -108,6 +108,7 @@ describe("switching projection", () => {
     ctx.setMemoryView("graph");
     expect(ctx.__els.get("mem-filters").hidden).toBe(true);
     expect(ctx.__els.get("mem-legend").hidden).toBe(false);
+    expect(ctx.__els.get("task-visibility-recent").hidden).toBe(false);
 
     ctx.setMemoryView("list");
     expect(ctx.__els.get("mem-filters").hidden).toBe(false);

@@ -26,6 +26,15 @@
 			"binding": "OAUTH_KV"
 		}
 	],
+	// Failed sign-ins and client registrations per address (src/lib/auth-rate-limit.ts).
+	// The desktop app deploys this same binding from its bundled manifest.
+	"ratelimits": [
+		{
+			"name": "AUTH_RATE_LIMITER",
+			"namespace_id": "4250001",
+			"simple": { "limit": 30, "period": 60 }
+		}
+	],
 	"vars": {
 		"VECTORIZE_GRACE_MS": "300000"
 	},
