@@ -13,7 +13,7 @@ import { TAG_LIKE_ESCAPE, tagLikePattern } from "../memory/tag-sql";
 import { projectFilterSql } from "../projects/filter";
 import type { ProjectRow } from "../projects/registry";
 import { rememberTags } from "../tags/vocabulary";
-import { CONFLICT_HELD_TAG, isCapsuleTag, stripNewReservedTags, SYSTEM_JOB_TAGS, USER_EDITED_TAG, withUserEditMarker } from "../tags/system";
+import { CONFLICT_HELD_TAG, isCapsuleTag, stripCallerDigestRetired, stripNewReservedTags, SYSTEM_JOB_TAGS, USER_EDITED_TAG, withUserEditMarker } from "../tags/system";
 import { OWNER_WRITE_CONTEXT, type WriteContext } from "../lib/scope";
 import { STANDING_MAX_CHARS, SYSTEM_SOURCE, TRANSCRIPT_SOURCES, VERSION_ROW_BUDGET_BYTES } from "../constants";
 import { buildCasGuard, changesOf, Params, pruneStatement, snapshotStatement } from "../memory/versions";
@@ -110,10 +110,11 @@ export type CaptureResult = (
 export function normalizeCaptureInput(rawContent: string, tags: string[]): { content: string; tags: string[] } {
   const raw = rawContent.trim();
   const { kept } = stripNewReservedTags(tags.map(tag => tag.trim().toLowerCase()).filter(Boolean));
-  const { cleanContent, hashtags } = extractHashtags(raw, { existingTags: kept }); // kept + hashtags stay within MAX_INPUT_TAGS
+  const callerTags = stripCallerDigestRetired(kept);
+  const { cleanContent, hashtags } = extractHashtags(raw, { existingTags: callerTags }); // kept + hashtags stay within MAX_INPUT_TAGS
   return {
     content: cleanContent || raw,
-    tags: [...new Set([...kept, ...hashtags])],
+    tags: [...new Set([...callerTags, ...hashtags])],
   };
 }
 

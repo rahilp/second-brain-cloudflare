@@ -1,6 +1,6 @@
 import { withoutVolatility } from "./volatility";
 import { currentValidityAt, SQL_NOW_MS } from "./validity";
-import { RETRACTED_SOURCE_TAG, USER_EDITED_TAG } from "../tags/system";
+import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG, USER_EDITED_TAG } from "../tags/system";
 import { SYSTEM_SOURCE } from "../constants";
 
 export const STALE_AS_OF = "stale:as-of";
@@ -22,7 +22,7 @@ export const STALE_AS_OF = "stale:as-of";
  * second look the same as an aged fact is.
  */
 export const STALE_REVIEW_SQL =
-  `(tags LIKE '%"${STALE_AS_OF}"%' OR tags LIKE '%"${RETRACTED_SOURCE_TAG}"%') AND tags NOT LIKE '%"status:deprecated"%' AND ${currentValidityAt("", SQL_NOW_MS)}`;
+  `(tags LIKE '%"${STALE_AS_OF}"%' OR tags LIKE '%"${RETRACTED_SOURCE_TAG}"%') AND tags NOT LIKE '%"status:deprecated"%' AND tags NOT LIKE '%"${DIGEST_RETIRED_TAG}"%' AND ${currentValidityAt("", SQL_NOW_MS)}`;
 
 export type StaleReason = "not_confirmed" | "date_passed" | "retracted_source";
 
@@ -47,15 +47,17 @@ export function staleReasonFor(tags: readonly string[], whenAt: number | null, n
  */
 export function visibleUnlessHiddenRetractedSql(columnPrefix = ""): string {
   const p = columnPrefix;
-  return `(${p}tags NOT LIKE '%"${RETRACTED_SOURCE_TAG}"%'
+  return `(${p}tags NOT LIKE '%"${DIGEST_RETIRED_TAG}"%'
+    AND (${p}tags NOT LIKE '%"${RETRACTED_SOURCE_TAG}"%'
     OR ${p}source <> '${SYSTEM_SOURCE}'
     OR (${p}tags NOT LIKE '%"synthesized"%' AND ${p}tags NOT LIKE '%"auto-insight"%')
     OR ${p}tags LIKE '%"${USER_EDITED_TAG}"%'
-    OR ${p}tags LIKE '%"status:canonical"%')`;
+    OR ${p}tags LIKE '%"status:canonical"%'))`;
 }
 
 /** JS twin of visibleUnlessHiddenRetractedSql, for rows already hydrated. */
 export function isHiddenRetractedSystemEntry(tags: readonly string[], source: unknown): boolean {
+  if (tags.includes(DIGEST_RETIRED_TAG)) return true;
   return source === SYSTEM_SOURCE
     && tags.includes(RETRACTED_SOURCE_TAG)
     && (tags.includes("synthesized") || tags.includes("auto-insight"))

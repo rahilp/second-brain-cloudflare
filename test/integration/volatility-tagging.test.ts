@@ -71,6 +71,12 @@ describe("volatility supplied by the calling model", () => {
       expect(out).not.toContain(STALE_AS_OF);
       expect(out).toContain("work");
     });
+
+    it("tagsAfterWrite keeps digest-retired", () => {
+      const out = tagsAfterWrite(["synthesized", "digest-retired", "volatility:durable", STALE_AS_OF]);
+      expect(out).toContain("digest-retired");
+      expect(out).toContain("synthesized");
+    });
   });
 
   describe("POST /capture", () => {

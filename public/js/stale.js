@@ -171,7 +171,7 @@ async function keepStale(id, btn) {
  * Take a memory out of the queue once it has been acted on.
  *
  * Forget removes the memory outright, and Keep clears the review flag. Edit and
- * append leave `retracted-source` in place, so those rows stay in the queue.
+ * append clear `stale:as-of` and drop ordinary rows; `retracted-source` stays until Keep or Forget.
  *
  * Called by memory-crud rather than reached for by it: this module knows what
  * its own queue holds, and an id it is not showing must leave it untouched, or

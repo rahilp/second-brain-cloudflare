@@ -7,7 +7,7 @@ import { SB_VERSION, type Env } from "../env";
 import { RECALL_MAX_TOP_K, SEMANTIC_UNAVAILABLE_DETAIL, VECTORIZE_FIX_HINT } from "../constants";
 import { buildEntryFilterQuery, captureEntry } from "../capture/entry";
 import { COUNTERPARTY_NAME_MAX_CHARS, partitionIgnoredTags, t7ReplyText, validateT7Capture, type T7CaptureInput } from "../capture/t7-capture";
-import { appendToEntry, EntryGoneError, updateEntryContent, WriteConflictError } from "../capture/store";
+import { appendToEntry, EntryGoneError, RetiredDigestError, updateEntryContent, WriteConflictError } from "../capture/store";
 import { applyStatus, forgetEntry } from "../capture/lifecycle";
 import { getTrashedEntry } from "../memory/trash";
 import { revertEntry, undoGroup, undoGroupMcpReply, goneMessage, prunedMessage, restoredMessage, revertedMessage, unreadableMessage } from "../memory/undo";
@@ -939,6 +939,7 @@ export function buildMcpServer(
       } catch (e) {
         if (e instanceof WriteConflictError) return { content: [{ type: "text", text: `Entry ${id} changed while saving, so nothing was appended. Please try again.` }] };
         if (e instanceof EntryGoneError) return { content: [{ type: "text", text: e.message }] };
+        if (e instanceof RetiredDigestError) return { content: [{ type: "text", text: e.message }] };
         console.error("Append failed:", e);
         return {
           content: [{ type: "text", text: `Append failed: ${(e as Error).message}` }],
@@ -1070,6 +1071,10 @@ export function buildMcpServer(
         return { content: [{ type: "text", text: `Entry ${id} changed while saving, so nothing was written. Please try again.` }] };
       }
 
+      if (result.status === "retired") {
+        return { content: [{ type: "text", text: result.error }] };
+      }
+
       if (identity && result.status === "updated") {
         auditEvent(env, ctx, {
           id: result.eventId,
@@ -1142,6 +1147,9 @@ export function buildMcpServer(
       if (result.status === "not_found") return { content: [{ type: "text", text: `No memory found with ID: ${id}` }] };
       if (result.status === "reembed_failed") {
         return { content: [{ type: "text", text: "Could not change the status: re-indexing failed. Nothing changed. Try again." }] };
+      }
+      if (result.status === "retired") {
+        return { content: [{ type: "text", text: result.error }] };
       }
       if (identity) {
         auditEvent(env, ctx, { id: result.eventId, entryId: id, actorId: identity.userId, event: "status_changed", payload: { status, channel: "mcp", ...(client ? { client } : {}) } });

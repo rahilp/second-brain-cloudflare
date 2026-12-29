@@ -12,9 +12,9 @@ import type { Config } from "../config";
 import type { MemoryStatus } from "./status";
 import { zonedTimeMs } from "../when/timezone";
 import { edgeEndpointsReadableSql } from "../graph/edges";
-import { RETRACTED_SOURCE_TAG } from "../tags/system";
+import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG } from "../tags/system";
 
-export { RETRACTED_SOURCE_TAG };
+export { RETRACTED_SOURCE_TAG, DIGEST_RETIRED_TAG };
 import { buildDerivedSnapshot, buildDerivedSnapshotFull, changesOf, Params, pruneStatement, snapshotStatement } from "./versions";
 import { buildStandingCache, standingTouched } from "../standing/cache";
 // This used to hand-roll its own quarantine:-prefix LIKE check instead of the shared exact-match
@@ -274,11 +274,11 @@ function readDependents(results: D1Result[], index: number): DependentChange[] {
   return rows.map(r => {
     let tags: string[] = [];
     try { tags = JSON.parse(r.tags ?? "[]"); } catch { /* unparsable tags cannot hide the row */ }
-    const hidden = (r.source ?? "") === "system"
+    const hidden = tags.includes(DIGEST_RETIRED_TAG) || ((r.source ?? "") === "system"
       && tags.includes(RETRACTED_SOURCE_TAG)
       && (tags.includes("synthesized") || tags.includes("auto-insight"))
       && !tags.includes("user-edited")
-      && !tags.includes("status:canonical");
+      && !tags.includes("status:canonical"));
     return { id: r.id, by: r.by_id ?? "", demoted: r.demoted === 1, hidden };
   });
 }
@@ -381,14 +381,22 @@ function flagStatements(env: Env, pairsJson: string, landed: LandedGuard, change
   const up = new Params();
   const pairs = up.add(pairsJson);
   const flagged = `json_insert(e.tags, '$[#]', '${RETRACTED_SOURCE_TAG}')`;
-  const drafted = `(SELECT json_group_array(value) FROM (SELECT value FROM json_each(e.tags) WHERE value NOT LIKE 'status:%' AND value <> '${RETRACTED_SOURCE_TAG}'
-                      UNION ALL SELECT 'status:draft' UNION ALL SELECT '${RETRACTED_SOURCE_TAG}'))`;
+  const hideableNow = (d: string) =>
+    `${d}.source = 'system' AND ${d}.tags LIKE '%"synthesized"%'
+     AND ${d}.tags NOT LIKE '%"status:canonical"%' AND ${d}.tags NOT LIKE '%"user-edited"%'`;
+  const drafted = `(SELECT json_group_array(value) FROM (SELECT value FROM json_each(e.tags) WHERE value NOT LIKE 'status:%' AND value <> '${RETRACTED_SOURCE_TAG}' AND value <> '${DIGEST_RETIRED_TAG}'
+                      UNION ALL SELECT 'status:draft' UNION ALL SELECT '${RETRACTED_SOURCE_TAG}'
+                      UNION ALL SELECT '${DIGEST_RETIRED_TAG}' WHERE ${hideableNow("e")}))`;
+  const nextTags = `CASE
+         WHEN json_extract(${NEWEST_META("e")}, '$.demoted') = 1 THEN ${drafted}
+         WHEN e.tags LIKE '%"${RETRACTED_SOURCE_TAG}"%' THEN e.tags
+         ELSE ${flagged} END`;
   // versioning: snapshot
   // scope-checked: only rows whose newest version is this cascade's own (nonce), found through the authorized pairs
   const updateSql = `UPDATE entries AS e SET tags = CASE
-         WHEN json_extract(${NEWEST_META("e")}, '$.demoted') = 1 THEN ${drafted}
-         WHEN e.tags LIKE '%"${RETRACTED_SOURCE_TAG}"%' THEN e.tags
-         ELSE ${flagged} END
+         WHEN ${hideableNow("e")} AND (${nextTags}) NOT LIKE '%"${DIGEST_RETIRED_TAG}"%'
+           THEN json_insert(${nextTags}, '$[#]', '${DIGEST_RETIRED_TAG}')
+         ELSE ${nextTags} END
      WHERE e.id IN ${dependentsOf(pairs)} AND json_extract(${NEWEST_META("e")}, '$.nonce') = ${up.add(nonce)}
      RETURNING id, json_extract(${NEWEST_META("entries")}, '$.retracted') AS by_id, json_extract(${NEWEST_META("entries")}, '$.demoted') AS demoted, tags, source`;
   return [
@@ -402,7 +410,7 @@ function flagStatements(env: Env, pairsJson: string, landed: LandedGuard, change
 /** Untrusted system digest the cascade just tagged: hide it and release its sources. */
 const hideableDigest = (d: string) =>
   `${d}.source = 'system' AND ${d}.tags LIKE '%"synthesized"%'
-   AND ${d}.tags LIKE '%"${RETRACTED_SOURCE_TAG}"%' AND ${d}.tags NOT LIKE '%"status:canonical"%'
+   AND ${d}.tags LIKE '%"${DIGEST_RETIRED_TAG}"%' AND ${d}.tags NOT LIKE '%"status:canonical"%'
    AND ${d}.tags NOT LIKE '%"user-edited"%'`;
 
 /**
@@ -458,103 +466,6 @@ function releaseHiddenDigestSources(
     env.DB.prepare(updateSql).bind(...up.values()),
     pruneByNonce(env, nonce, cfg),
   ];
-}
-
-/** A released source later rolled into a different digest: the old digest stays retired. */
-const replacementExists = (digest: string) =>
-  // scope-checked: sources released from this digest, found through its own release versions
-  `EXISTS (SELECT 1 FROM entries s JOIN entry_versions v ON v.entry_id = s.id
-            WHERE json_extract(v.meta, '$.cause') = 'digest-release'
-              AND json_extract(v.meta, '$.digest') = ${digest}.id
-              AND s.tags LIKE '%"rolled-up"%'
-              AND instr(s.content, '[Digest: ') > 0
-              AND ${digestOf("s")} <> ${digest}.id)`;
-
-/**
- * Re-attach sources that this digest released and that are still free. Full-content
- * snapshot, because restoring the `[Digest: <id>]` line changes the body.
- */
-function reattachDigestSources(
-  env: Env, digestWhere: (p: Params) => string, change: ChangeContext, cfg: Readonly<Config>, now: number,
-): D1PreparedStatement[] {
-  const nonce = crypto.randomUUID();
-  const freeSources = (digestAlias: string) =>
-    // scope-checked: versions of the source row the enclosing statement already pinned
-    `e.workspace_id = ${digestAlias}.workspace_id
-     AND e.tags NOT LIKE '%"rolled-up"%' AND e.tags NOT LIKE ${DEPRECATED}
-     AND EXISTS (SELECT 1 FROM entry_versions v WHERE v.entry_id = e.id
-                  AND json_extract(v.meta, '$.cause') = 'digest-release'
-                  AND json_extract(v.meta, '$.digest') = ${digestAlias}.id)`;
-  const snapshot = buildDerivedSnapshotFull({
-    reason: "rollup", change, now,
-    meta: p => {
-      // scope-checked: digest d is the revived row digestWhere names, same workspace as source e
-      return `json_object('cause', 'digest-reattach', 'nonce', ${p.add(nonce)}, 'digest',
-      (SELECT d.id FROM entries d WHERE ${digestWhere(p)} AND ${freeSources("d")} LIMIT 1))`;
-    },
-    where: p =>
-      // scope-checked: free sources previously released from a digest this revive just restored
-      `WHERE EXISTS (SELECT 1 FROM entries d WHERE ${digestWhere(p)} AND ${freeSources("d")})`,
-  });
-  const up = new Params();
-  // scope-checked: digest d is the revived row digestWhere names, same workspace as source e
-  const digestId = `(SELECT d.id FROM entries d WHERE ${digestWhere(up)} AND e.workspace_id = d.workspace_id
-                     AND EXISTS (SELECT 1 FROM entry_versions v WHERE v.entry_id = e.id
-                                  AND json_extract(v.meta, '$.cause') = 'digest-release'
-                                  AND json_extract(v.meta, '$.digest') = d.id) LIMIT 1)`;
-  // versioning: snapshot
-  // scope-checked: only rows whose newest version is this reattach's own (nonce)
-  const updateSql = `UPDATE entries AS e SET
-       updated_at = ${up.add(now)},
-       tags = json_insert(e.tags, '$[#]', 'rolled-up'),
-       content = e.content || char(10) || char(10) || '[Digest: ' || ${digestId} || ']'
-     WHERE json_extract(${NEWEST_META("e")}, '$.nonce') = ${up.add(nonce)}`;
-  return [
-    env.DB.prepare(snapshot.sql).bind(...snapshot.bindings),
-    env.DB.prepare(updateSql).bind(...up.values()),
-    pruneByNonce(env, nonce, cfg),
-  ];
-}
-
-/** After Keep clears retracted-source on a digest, re-attach free sources unless a replacement exists. */
-export async function reattachAfterKeep(env: Env, digestId: string, workspaceId: string, change: ChangeContext, cfg: Readonly<Config>): Promise<void> {
-  const row = await env.DB.prepare(
-    // scope-exempt: by-id: the digest Keep just wrote, already authorized by the caller
-    `SELECT id, tags, source FROM entries WHERE id = ? AND workspace_id = ?`,
-  ).bind(digestId, workspaceId).first<{ id: string; tags: string; source: string }>();
-  if (!row) return;
-  let tags: string[] = [];
-  try { tags = JSON.parse(row.tags ?? "[]"); } catch { return; }
-  if (row.source !== "system" || !tags.includes("synthesized") || tags.includes("user-edited") || tags.includes(RETRACTED_SOURCE_TAG)) return;
-  const replacement = await env.DB.prepare(
-    // scope-checked: sources released from this digest, same workspace
-    `SELECT 1 AS n FROM entries s JOIN entry_versions v ON v.entry_id = s.id
-      WHERE s.workspace_id = ? AND json_extract(v.meta, '$.cause') = 'digest-release'
-        AND json_extract(v.meta, '$.digest') = ? AND s.tags LIKE '%"rolled-up"%'
-        AND instr(s.content, '[Digest: ') > 0
-        AND CASE WHEN instr(s.content, '[Digest: ') > 0 THEN substr(s.content, instr(s.content, '[Digest: ') + 9, instr(substr(s.content, instr(s.content, '[Digest: ') + 9), ']') - 1) END <> ?
-      LIMIT 1`,
-  ).bind(workspaceId, digestId, digestId).first();
-  if (replacement) {
-    // Keep asked to revive it, but a replacement already owns the sources: put the flag back so it stays hidden.
-    const now = Date.now();
-    const nextTags = [...tags, RETRACTED_SOURCE_TAG];
-    await env.DB.batch([
-      snapshotStatement(env, {
-        entryId: digestId, reason: "status", change, content: { kind: "unchanged" }, nextTags, meta: { cause: "digest-retired" }, now,
-      }),
-      (() => {
-        // versioning: snapshot
-        // scope-exempt: by-id: the digest Keep just wrote, already authorized by the caller
-        return env.DB.prepare(`UPDATE entries SET tags = ? WHERE id = ? AND workspace_id = ? AND tags NOT LIKE '%"${RETRACTED_SOURCE_TAG}"%'`)
-          .bind(JSON.stringify(nextTags), digestId, workspaceId);
-      })(),
-      pruneStatement(env, digestId, cfg.VERSION_KEEP),
-    ]);
-    return;
-  }
-  const now = Date.now();
-  await env.DB.batch(reattachDigestSources(env, p => `d.id = ${p.add(digestId)} AND d.workspace_id = ${p.add(workspaceId)}`, change, cfg, now));
 }
 
 /**
@@ -621,8 +532,7 @@ function unflagStatements(env: Env, pairsJson: string, landed: LandedGuard, chan
          AND EXISTS (SELECT 1 FROM entry_versions v WHERE v.entry_id = e.id AND ${CASCADE_VERSION("v")})
          AND NOT EXISTS (SELECT 1 FROM entry_versions v WHERE v.entry_id = e.id AND ${CASCADE_VERSION("v")}
                           AND NOT EXISTS (SELECT 1 FROM entries c WHERE c.id = json_extract(v.meta, '$.retracted') AND c.workspace_id = e.workspace_id AND c.tags NOT LIKE ${DEPRECATED}))
-         AND (SELECT MIN(v.seq) FROM entry_versions v WHERE v.entry_id = e.id) = 1
-         AND NOT (${hideableDigest("e")} AND ${replacementExists("e")})`;
+         AND (SELECT MIN(v.seq) FROM entry_versions v WHERE v.entry_id = e.id) = 1`;
     },
   });
   const up = new Params();
@@ -641,17 +551,10 @@ function unflagStatements(env: Env, pairsJson: string, landed: LandedGuard, chan
     env.DB.prepare(snapshot.sql).bind(...snapshot.bindings),
     env.DB.prepare(updateSql).bind(...up.values()),
     hookPrune(env, (_p, pairs) => dependentsOf(pairs), pairsJson, nonce, cfg),
-    ...reattachDigestSources(
-      env,
-      p => `d.id IN ${dependentsOf(p.add(pairsJson))} AND json_extract(${NEWEST_META("d")}, '$.nonce') = ${p.add(nonce)}
-            AND d.source = 'system' AND d.tags LIKE '%"synthesized"%' AND d.tags NOT LIKE '%"user-edited"%'
-            AND d.tags NOT LIKE '%"${RETRACTED_SOURCE_TAG}"%' AND NOT (${replacementExists("d")})`,
-      change, cfg, now,
-    ),
   ];
 }
 
-/** Prune versions this release or reattach just wrote, keyed only by its nonce. */
+/** Prune versions this release just wrote, keyed only by its nonce. */
 function pruneByNonce(env: Env, nonce: string, cfg: Readonly<Config>): D1PreparedStatement {
   const p = new Params();
   // scope-exempt: by-id: rows this hook's own versions name (nonce)
@@ -717,7 +620,7 @@ export function validityReplySuffix(v: ValidityOutcome, subject: string, kind: "
   else if (v.reclosed.length > 1) text += ` Memories ${v.reclosed.map(r => r.id).join(", ")} are replaced by ${subject} again.`;
   if (v.flagged === 1) text += " 1 memory built on it was flagged for a check.";
   else if (v.flagged > 1) text += ` ${v.flagged} memories built on it were flagged for a check.`;
-  if (v.hidden > 0) text += " System digests built on it are hidden and will be rebuilt. System insights built on it are hidden.";
+  if (v.hidden > 0) text += " System digests built on it are hidden and will be rebuilt when enough related memories remain. System insights built on it are hidden.";
   return text;
 }
 

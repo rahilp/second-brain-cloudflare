@@ -5,7 +5,7 @@ import { writeAuditEvents } from "../lib/audit";
 import { assertCanMutateEntry, getReadableEntry } from "../lib/entry-access";
 import { ensureTenantBootstrap } from "../lib/tenancy";
 import { getStatus, withStatus } from "./status";
-import { withUserEditMarker } from "../tags/system";
+import { DIGEST_RETIRED_TAG, withUserEditMarker } from "../tags/system";
 import { isHeld, isRecognizedHoldTag, QUARANTINE_TAG_PREFIX, type HoldReason } from "../quarantine/tags";
 import { heldTagsFor } from "../quarantine/hold";
 import { deleteEntryVectors } from "../vectorize/batch";
@@ -377,7 +377,12 @@ export async function revertEntry(
   const restoredTagsRaw: string[] = targetHoldMeta
     ? heldTagsFor(JSON.parse(target.tags), targetHoldMeta.reasons)
     : JSON.parse(target.tags);
-  const restoredTags = isPerson ? withUserEditMarker(restoredTagsRaw) : restoredTagsRaw;
+  const currentTags: string[] = JSON.parse(row.tags ?? "[]");
+  const retired = currentTags.includes(DIGEST_RETIRED_TAG);
+  const restoredTagsBase = retired || !isPerson ? restoredTagsRaw : withUserEditMarker(restoredTagsRaw);
+  const restoredTags = retired && !restoredTagsBase.includes(DIGEST_RETIRED_TAG)
+    ? [...restoredTagsBase, DIGEST_RETIRED_TAG]
+    : restoredTagsBase;
 
   const targetState = JSON.parse(target.state || "{}") as StateChange;
   const targetMeta = JSON.parse(target.meta || "{}") as Record<string, unknown>;

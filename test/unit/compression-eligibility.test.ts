@@ -62,9 +62,11 @@ describe("compressionEligibilitySql", () => {
 
   it("keeps hidden untrusted system rows out of new digests", () => {
     expect(compressionEligibilitySql()).toContain(`tags NOT LIKE '%"retracted-source"%'`);
+    expect(compressionEligibilitySql()).toContain(`tags NOT LIKE '%"digest-retired"%'`);
     expect(compressionEligibilitySql()).toContain(`source <> 'system'`);
     const sql = compressionEligibilitySql("entries.");
     expect(sql).toContain(`entries.tags NOT LIKE '%"retracted-source"%'`);
+    expect(sql).toContain(`entries.tags NOT LIKE '%"digest-retired"%'`);
     expect(sql).toContain(`entries.source <> 'system'`);
   });
 });
@@ -148,7 +150,7 @@ describe("reserved tags", () => {
   });
 
   it("treats compression bookkeeping tags as non-topics without calling them reserved", () => {
-    for (const tag of ["synthesized", "auto-pattern", "duplicate-candidate", "contradiction-resolved", "rolled-up"]) {
+    for (const tag of ["synthesized", "auto-pattern", "duplicate-candidate", "contradiction-resolved", "rolled-up", "digest-retired"]) {
       expect(isTopicTag(tag)).toBe(false);
       expect(isReservedTag(tag)).toBe(false); // compressTag's guard is about namespaces only
       expect(isTopicTagSql()).toContain(`'${tag}'`);

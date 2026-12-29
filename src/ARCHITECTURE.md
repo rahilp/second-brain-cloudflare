@@ -29,7 +29,7 @@ Incremental split of the former monolithic `index.ts`. Entry point remains `src/
 | tag vocabulary cache | `tags/vocabulary.ts` |
 | compression eligibility | `compression/eligibility.ts` |
 
-Untrusted system digests and pending insights tagged `retracted-source` stay out of recall, MCP lists, connections, digest, the agent brief, resurfacing, and new derived writes. Trusted and user-written rows keep the warning. When such a digest is hidden, its remaining sources lose `rolled-up` so a later run can rebuild without the retracted memory.
+Untrusted system digests and pending insights tagged `retracted-source` stay out of recall, MCP lists, connections, digest, the agent brief, resurfacing, and new derived writes. Trusted and user-written rows keep the warning. When such a digest is hidden, it is tagged `digest-retired` and its remaining sources lose `rolled-up` so a later run can rebuild without the retracted memory. A retired digest stays hidden after restore, leaving Wrong, undo, or Keep, and it cannot be edited or marked Trusted.
 | chunk, hashtags, temporal, tokenize | `text/*` |
 | cosineSim, rerank, mmr | `recall/math.ts` |
 | rrfFuse | `recall/rrf.ts` |
