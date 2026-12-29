@@ -63,7 +63,7 @@ describe("every life-end marker insert shares its delete's guard", () => {
       "src/lib/team-admin.ts:610",
       "src/memory/trash.ts:277",
       "src/memory/trash.ts:531",
-      "src/memory/trash.ts:863",
+      "src/memory/trash.ts:866",
     ].sort());
   });
 

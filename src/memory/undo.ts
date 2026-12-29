@@ -79,6 +79,21 @@ function isHoldVersion(v: Pick<VersionRow, "reason" | "meta">): boolean {
   if (v.reason !== "status") return false;
   try { return !!(JSON.parse(v.meta || "{}") as Record<string, unknown>).hold; } catch { return false; }
 }
+function versionCause(v: Pick<VersionRow, "meta">): string | undefined {
+  try { return (JSON.parse(v.meta || "{}") as { cause?: string }).cause; } catch { return undefined; }
+}
+function isWrongChange(v: Pick<VersionRow, "reason" | "meta">): boolean {
+  if (v.reason !== "status") return false;
+  try { return (JSON.parse(v.meta || "{}") as { status?: string }).status === "deprecated"; } catch { return false; }
+}
+function retiredUndo(row: { tags: string }): UndoResult | null {
+  try {
+    if ((JSON.parse(row.tags ?? "[]") as string[]).includes(DIGEST_RETIRED_TAG)) {
+      return { status: "retired", error: DIGEST_RETIRED_UNDO_ERROR };
+    }
+  } catch { /* unparsable tags cannot mark the row retired */ }
+  return null;
+}
 const whenEqual = (a: WhenChange, b: WhenChange) =>
   (a.when_at ?? null) === (b.when_at ?? null)
   && (a.when_kind ?? null) === (b.when_kind ?? null)
@@ -279,13 +294,6 @@ export async function revertEntry(
 ): Promise<UndoResult> {
   const row = await getReadableEntry(env, identity, id, ENTRY_COLUMNS) as EntryRow | null;
   if (row && trashNonce !== undefined) return { status: "not_found" };
-  if (row) {
-    try {
-      if ((JSON.parse(row.tags ?? "[]") as string[]).includes(DIGEST_RETIRED_TAG)) {
-        return { status: "retired", error: DIGEST_RETIRED_UNDO_ERROR };
-      }
-    } catch { /* unparsable tags cannot mark the row retired */ }
-  }
   if (!row) {
     // No live row: undo of a forget, if the trash row is readable (author or admin, same as forget itself).
     const found = await getTrashedEntry(env, identity, id);
@@ -353,16 +361,17 @@ export async function revertEntry(
     const ownerUserId = newest.workspace_id === "" ? (await ensureTenantBootstrap(env)).ownerUserId : undefined;
     const verdict = canRevert(identity, { workspace_id: row.workspace_id, actor_id: row.actor_id }, newest, newest.seq, chain.rows.map(r => r.seq), { ownerUserId });
     if (!verdict.ok) return { status: verdict.code };
+    const retired = retiredUndo(row);
+    if (retired) return retired;
     return releaseHeldAfterEdit(env, id, row, currentTagsList, chain, change, config, authorizedWorkspaceId);
   }
   // A digest-release version is system bookkeeping written after Wrong. Implicit undo skips it
-  // so one undo still leaves Wrong, and the strip below keeps rolled-up from coming back.
+  // only when the version under it is that Wrong change, so one undo leaves Wrong and never
+  // also reverts an earlier append or Trusted mark. The strip below keeps rolled-up from coming back.
   let implicitTarget = newest;
-  if (toVersion === undefined) {
-    const releaseSkip = chain.rows.findIndex(v => {
-      try { return (JSON.parse(v.meta || "{}") as { cause?: string }).cause !== "digest-release"; } catch { return true; }
-    });
-    if (releaseSkip > 0) implicitTarget = chain.rows[releaseSkip];
+  if (toVersion === undefined && versionCause(newest) === "digest-release") {
+    const earlier = chain.rows[1];
+    if (earlier && isWrongChange(earlier)) implicitTarget = earlier;
   }
   const target: VersionRow | undefined = toVersion === undefined ? implicitTarget : chain.rows.find(r => r.seq === toVersion);
   if (!target) {
@@ -379,6 +388,8 @@ export async function revertEntry(
   const ownerUserId = target.workspace_id === "" ? (await ensureTenantBootstrap(env)).ownerUserId : undefined;
   const verdict = canRevert(identity, { workspace_id: row.workspace_id, actor_id: row.actor_id }, target, newest.seq, chain.rows.map(r => r.seq), { ownerUserId });
   if (!verdict.ok) return { status: verdict.code };
+  const retired = retiredUndo(row);
+  if (retired) return retired;
 
   const isPerson = change.channel === "rest" || change.channel === "mcp";
   let restoredContent = chain.text(target.seq);

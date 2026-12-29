@@ -18,7 +18,7 @@ import { isHeld } from "../quarantine/tags";
 import { normalizeTagList } from "../tags/system";
 import { Params } from "./params";
 import { chunkText } from "../text/chunk";
-import { auditValidity, outcomeOf, retractionHook, unretractionHook, withoutRetiredDigestMembership, type ValidityOutcome } from "./validity";
+import { auditValidity, outcomeOf, retractionHook, snapshotTrashedDigestRelease, unretractionHook, withoutRetiredDigestMembership, type ValidityOutcome } from "./validity";
 import { standingTouched } from "../standing/cache";
 
 export type TrashReason = "forget" | "mirror" | "disconnect";
@@ -662,6 +662,9 @@ export async function restoreEntry(
   const storedTags: string[] = normalizeTagList((() => { try { return JSON.parse(String(row.tags ?? "[]")); } catch { return []; } })());
   const released = await withoutRetiredDigestMembership(env, trashed.workspace_id, trashed.content, storedTags);
   const tags = released.tags;
+  if (released.content !== trashed.content) {
+    await snapshotTrashedDigestRelease(env, trashed, change);
+  }
   if (released.content !== trashed.content || released.tags !== storedTags) {
     trashed = { ...trashed, content: released.content };
   }

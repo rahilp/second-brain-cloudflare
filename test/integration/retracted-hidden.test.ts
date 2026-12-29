@@ -21,7 +21,8 @@ import { restoreEntry, getTrashedEntry } from "../../src/memory/trash";
 import { revertEntry } from "../../src/memory/undo";
 import { readAgentBrief } from "../../src/brief/compute";
 import { captureEntry } from "../../src/capture/entry";
-import { updateEntryContent } from "../../src/capture/store";
+import { appendToEntry, updateEntryContent } from "../../src/capture/store";
+import { createMember } from "../../src/lib/team-admin";
 import { runWeeklyInsights } from "../../src/insight/weekly";
 import { DEFAULTS, resolveConfig } from "../../src/config";
 import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG } from "../../src/memory/validity";
@@ -585,11 +586,69 @@ describe("hidden retracted system entries", () => {
 
     await envReady();
     const digest4 = await buildDigest(12);
+    const rolled = await contentOf("src1");
+    const appended = await appendToEntry(
+      t.env, "src1", rolled, "payroll appendix after the rollup", [TAG, "rolled-up"], "api",
+      DEFAULTS, undefined, { workspaceId: ws(), actorId: t.roots.ownerUserId }, change(), undefined, ws(),
+    );
+    expect(appended.eventId).toBeTruthy();
     await forget("src1");
     await forget("src0");
     const trashed1 = (await getTrashedEntry(t.env, undefined, "src1"))!;
     await restoreEntry(t.env, trashed1, change(), DEFAULTS);
     await expectOrdinary("src1", digest4);
+    expect(await contentOf("src1")).toContain("payroll appendix after the rollup");
+    const shown = await worker.fetch(req("GET", "/entry?id=src1"), t.env, ctx);
+    expect(shown.status).toBe(200);
+    expect(await shown.json()).toMatchObject({ ok: true });
+    const restoredUndo = await revertEntry(t.env, owner(), "src1", change(), DEFAULTS, undefined, ws());
+    expect(["reverted", "no_change"]).toContain(restoredUndo.status);
+    const again = await worker.fetch(req("GET", "/entry?id=src1"), t.env, ctx);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ ok: true });
+  });
+
+  it("undoes Wrong without also reverting an earlier append or Trusted mark", async () => {
+    await envReady();
+    await buildDigest(12);
+    const rolled = await contentOf("src0");
+    const appended = await appendToEntry(
+      t.env, "src0", rolled, "kept after leaving Wrong", [TAG, "rolled-up"], "api",
+      DEFAULTS, undefined, { workspaceId: ws(), actorId: t.roots.ownerUserId }, change(), undefined, ws(),
+    );
+    expect(appended.eventId).toBeTruthy();
+    expect((await applyStatus("src0", "canonical", t.env, change(), DEFAULTS, ws())).status).toBe("ok");
+    await wrong("src0");
+    const undone = await revertEntry(t.env, owner(), "src0", change(), DEFAULTS, undefined, ws());
+    expect(undone.status).toBe("reverted");
+    expect(await tagsOf("src0")).not.toContain("status:deprecated");
+    expect(await tagsOf("src0")).toContain("status:canonical");
+    expect(await contentOf("src0")).toContain("kept after leaving Wrong");
+  });
+
+  it("returns forbidden before retired when the caller cannot undo", async () => {
+    await envReady();
+    const { member } = await createMember(t.env, { name: "Bob" });
+    const bob: Identity = {
+      userId: member.userId, role: "member", personalWorkspaceId: member.personalWorkspaceId,
+      companyWorkspaceIds: [t.roots.companyWorkspaceId], defaultShare: "",
+    };
+    t.seed("retd", {
+      content: "Company digest built on a retracted ledger note.",
+      tags: JSON.stringify(["synthesized", TAG, DIGEST_RETIRED_TAG, "status:draft"]),
+      source: "system",
+      workspace_id: t.roots.companyWorkspaceId,
+      actor_id: t.roots.ownerUserId,
+    });
+    t.version("retd", 1, {
+      workspace_id: t.roots.companyWorkspaceId,
+      content: "Company digest before the flag.",
+      tags: JSON.stringify(["synthesized", TAG, "status:draft"]),
+    });
+    const denied = await revertEntry(t.env, bob, "retd", { actorId: member.userId, channel: "rest" }, DEFAULTS, undefined, t.roots.companyWorkspaceId);
+    expect(denied.status).toBe("forbidden");
+    const ownerUndo = await revertEntry(t.env, owner(), "retd", change(), DEFAULTS, undefined, t.roots.companyWorkspaceId);
+    expect(ownerUndo.status).toBe("retired");
   });
 
   it("does not put rolled-up or a retired digest link back when a released source is undone", async () => {

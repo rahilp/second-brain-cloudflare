@@ -460,6 +460,34 @@ function releaseHiddenDigestSources(
        tags = (SELECT json_group_array(value) FROM json_each(e.tags) WHERE value <> 'rolled-up'),
        content = replace(e.content, char(10) || char(10) || '[Digest: ' || ${digestId} || ']', '')
      WHERE ${remainingOfHidden("e", pairs)} AND json_extract(${NEWEST_META("e")}, '$.nonce') = ${up.add(nonce)}`;
+  const trashSnap = new Params();
+  const trashSnapPairs = trashSnap.add(pairsJson);
+  // scope-checked: trash rows of sources of a digest this cascade just retired, same workspace as the digest
+  const trashSnapDigest = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(trashSnapPairs)} AND d.workspace_id = t.workspace_id
+                     AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
+  // Full prior content: stripping the digest line is not a delta, and a later append's
+  // prior_length describes the pre-strip text. Written before the trash UPDATE below.
+  // scope-checked: trash sources of a digest this cascade just retired, pinned to that digest's workspace
+  const trashSnapSql = `INSERT INTO entry_versions (entry_id, workspace_id, seq, content, prior_length, prior_length_utf16, tags, state, actor_id, channel, reason, meta, valid_from, created_at)
+     SELECT t.id, t.workspace_id,
+            COALESCE((SELECT MAX(v.seq) FROM entry_versions v WHERE v.entry_id = t.id), 0) + 1,
+            t.content, NULL, NULL,
+            json_extract(t.row_json, '$.tags'),
+            json_object('when_at', json_extract(t.row_json, '$.when_at'), 'when_kind', json_extract(t.row_json, '$.when_kind'),
+                        'when_source', json_extract(t.row_json, '$.when_source'), 'when_label', json_extract(t.row_json, '$.when_label'),
+                        'valid_from', json_extract(t.row_json, '$.valid_from'), 'valid_until', json_extract(t.row_json, '$.valid_until')),
+            ${trashSnap.add(change.actorId)}, ${trashSnap.add(change.channel)}, 'rollup',
+            json_object('cause', 'digest-release', 'nonce', ${trashSnap.add(nonce)}, 'digest', ${trashSnapDigest}),
+            COALESCE((SELECT v.created_at FROM entry_versions v WHERE v.entry_id = t.id AND v.seq = (SELECT MAX(x.seq) FROM entry_versions x WHERE x.entry_id = t.id)),
+                     json_extract(t.row_json, '$.created_at')),
+            MAX(${trashSnap.add(now)}, COALESCE((SELECT v.created_at FROM entry_versions v WHERE v.entry_id = t.id AND v.seq = (SELECT MAX(x.seq) FROM entry_versions x WHERE x.entry_id = t.id)),
+                     json_extract(t.row_json, '$.created_at')))
+       FROM entries_trash t
+      WHERE t.id IN (
+        SELECT src.id FROM entries_trash src, entries d
+         WHERE d.id IN ${hiddenDigestIds(trashSnapPairs)} AND src.workspace_id = d.workspace_id
+           AND instr(src.content, '[Digest: ' || d.id || ']') > 0
+           AND json_extract(src.row_json, '$.tags') LIKE '%"rolled-up"%')`;
   const trash = new Params();
   const trashPairs = trash.add(pairsJson);
   // scope-checked: trash rows of sources of a digest this cascade just retired, same workspace as the digest
@@ -477,9 +505,45 @@ function releaseHiddenDigestSources(
   return [
     env.DB.prepare(snapshot.sql).bind(...snapshot.bindings),
     env.DB.prepare(updateSql).bind(...up.values()),
+    env.DB.prepare(trashSnapSql).bind(...trashSnap.values()),
     env.DB.prepare(trashSql).bind(...trash.values()),
     pruneByNonce(env, nonce, cfg),
   ];
+}
+
+/**
+ * Restore still strips a retired digest line when the trash row was not released in place.
+ * The surviving versions describe the pre-strip text, so record that text before restore
+ * writes the shorter content back.
+ */
+export async function snapshotTrashedDigestRelease(
+  env: Env,
+  trashed: { id: string; workspace_id: string; content: string; row_json: string },
+  change: ChangeContext,
+): Promise<void> {
+  let row: Record<string, unknown> = {};
+  try { row = JSON.parse(trashed.row_json) as Record<string, unknown>; } catch { row = {}; }
+  const newest = await env.DB.prepare(
+    // scope-exempt: by-id: versions of the trash row the caller authorized
+    `SELECT seq, created_at FROM entry_versions WHERE entry_id = ? ORDER BY seq DESC LIMIT 1`,
+  ).bind(trashed.id).first<{ seq: number; created_at: number }>();
+  const floor = newest?.created_at ?? Number(row.updated_at ?? row.created_at ?? Date.now());
+  const now = Date.now();
+  const created = Math.max(now, floor);
+  const tags = typeof row.tags === "string" ? row.tags : JSON.stringify(row.tags ?? []);
+  await env.DB.prepare(
+    // scope-exempt: by-id: the trash row the caller authorized, snapshotted before its digest line is stripped
+    `INSERT INTO entry_versions (entry_id, workspace_id, seq, content, prior_length, prior_length_utf16, tags, state, actor_id, channel, reason, meta, valid_from, created_at)
+     VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, 'rollup', ?, ?, ?)`,
+  ).bind(
+    trashed.id, trashed.workspace_id, (newest?.seq ?? 0) + 1, trashed.content, tags,
+    JSON.stringify({
+      when_at: row.when_at ?? null, when_kind: row.when_kind ?? null, when_source: row.when_source ?? null,
+      when_label: row.when_label ?? null, valid_from: row.valid_from ?? null, valid_until: row.valid_until ?? null,
+    }),
+    change.actorId, change.channel, JSON.stringify({ cause: "digest-release", digest: digestMarkerId(trashed.content) }),
+    floor, created,
+  ).run();
 }
 
 /** Drop rolled-up and a retired digest's marker so a returning source is an ordinary memory. */
