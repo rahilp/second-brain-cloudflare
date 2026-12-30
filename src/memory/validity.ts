@@ -497,10 +497,10 @@ function releaseHiddenDigestSources(
   // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
   const trashDigestId = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(trashPairs)} AND +d.workspace_id = t.workspace_id
                      AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
-  // scope-checked: trash sources of a digest this cascade just retired, pinned to that digest's workspace
+  // scope-checked: trash sources of a digest this cascade just retired, pinned to that digest's workspace. '' || keeps tags a string: D1 would store an array, which restore reads as no tags
   const trashSql = `UPDATE entries_trash AS t SET
        content = replace(t.content, char(10) || char(10) || '[Digest: ' || ${trashDigestId} || ']', ''),
-       row_json = json_set(t.row_json, '$.tags', (SELECT json_group_array(value) FROM json_each(json_extract(t.row_json, '$.tags')) WHERE value <> 'rolled-up'))
+       row_json = json_set(t.row_json, '$.tags', '' || (SELECT json_group_array(value) FROM json_each(json_extract(t.row_json, '$.tags')) WHERE value <> 'rolled-up'))
      WHERE t.id IN (
        SELECT src.id FROM entries_trash src, entries d
         WHERE d.id IN ${hiddenDigestIds(trashPairs)} AND src.workspace_id = d.workspace_id
@@ -633,10 +633,10 @@ export async function retireLegacyHiddenDigests(
   // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
   const trashDigestId = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", trashIds)} AND +d.workspace_id = t.workspace_id
                      AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
-  // scope-checked: trash sources of a digest this cleanup just retired, pinned to that digest's workspace
+  // scope-checked: trash sources of a digest this cleanup just retired, pinned to that digest's workspace. '' || keeps tags a string: D1 would store an array, which restore reads as no tags
   const trashSql = `UPDATE entries_trash AS t SET
        content = replace(t.content, char(10) || char(10) || '[Digest: ' || ${trashDigestId} || ']', ''),
-       row_json = json_set(t.row_json, '$.tags', (SELECT json_group_array(value) FROM json_each(json_extract(t.row_json, '$.tags')) WHERE value <> 'rolled-up'))
+       row_json = json_set(t.row_json, '$.tags', '' || (SELECT json_group_array(value) FROM json_each(json_extract(t.row_json, '$.tags')) WHERE value <> 'rolled-up'))
      WHERE t.id IN (
        SELECT src.id FROM entries_trash src, entries d
         WHERE ${retired("d").replace("?", trashIds)} AND src.workspace_id = d.workspace_id

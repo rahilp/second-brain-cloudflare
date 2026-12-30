@@ -15,7 +15,8 @@
 //   - the OAuth flow Claude, ChatGPT and Cursor use: register, authorize,
 //     approve, token, an MCP call with that token, refresh;
 //   - the REST endpoints and the discovery documents;
-//   - every cron in wrangler.jsonc.
+//   - every cron in wrangler.jsonc;
+//   - a trashed memory whose digest the nightly cron retires, then restored.
 //
 // Workers AI and Vectorize exist only on Cloudflare, so those two bindings are
 // stand-ins (scripts/smoke/stubs). Everything else is the real thing.
@@ -48,6 +49,7 @@ const outFile = opt("--out");
 const TOKEN = "smoke-token";
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
 const STEP_TIMEOUT_MS = 30_000;
+const SOURCE_TAGS = ["smoke-trash", "my-own-tag"]; // the trash check, below
 
 const checks = []; // { section, name, ok, detail, output }
 function check(section, name, ok, detail, output) {
@@ -171,7 +173,9 @@ async function runChecks(origin) {
   await mcpSession(origin);
   await oauthFlow(origin);
   await restSurface(origin);
+  const trashed = await seedTrashedDigestSource(origin);
   await crons(origin);
+  await restoredSourceKeepsTags(origin, trashed);
 }
 
 function textOf(result) {
@@ -431,5 +435,64 @@ async function crons(origin) {
     } catch (error) {
       check("cron", cron, false, String(error?.message ?? error));
     }
+  }
+}
+
+// A memory in the trash whose digest was flagged before `digest-retired` existed. The nightly
+// cron rewrites that trash row's tags. This has to run in workerd: D1's SQLite stored them as a
+// JSON array, which restore reads as no tags, while Node's SQLite stored the string restore needs.
+async function seedTrashedDigestSource(origin) {
+  const post = async (path, body) => {
+    const response = await fetch(`${origin}${path}`, {
+      method: "POST",
+      headers: { ...AUTH, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return response.json();
+  };
+  try {
+    const db = await mf.getD1Database(d1[0]);
+    const { id } = await post("/capture", { content: "Greenhouse irrigation runs at dawn on weekdays", tags: SOURCE_TAGS, source: "cli" });
+    const digest = "smoke-legacy-digest";
+    await db
+      .prepare("UPDATE entries SET content = content || ?, tags = ? WHERE id = ?")
+      .bind(`\n\n[Digest: ${digest}]`, JSON.stringify([...SOURCE_TAGS, "rolled-up"]), id)
+      .run();
+    const { workspace_id } = await db.prepare("SELECT workspace_id FROM entries WHERE id = ?").bind(id).first();
+    await post("/forget", { id });
+    // Added after the forget, so only the nightly clean-up can retire it.
+    await db
+      .prepare("INSERT INTO entries (id, content, tags, source, created_at, vector_ids, workspace_id) VALUES (?, ?, ?, 'system', ?, '[]', ?)")
+      .bind(digest, "Summary of greenhouse notes", JSON.stringify(["synthesized", "smoke-trash", "status:draft", "retracted-source"]), Date.now(), workspace_id)
+      .run();
+    // The nightly job handles one workspace per run, the one after its cursor. Make that this one.
+    await db
+      .prepare("UPDATE maintenance_cursor SET workspace_id = COALESCE((SELECT MAX(workspace_id) FROM entries WHERE workspace_id < ?), '') WHERE id = 1")
+      .bind(workspace_id)
+      .run();
+    return { id, db, post };
+  } catch (error) {
+    check("trash", "seed a trashed digest source", false, String(error?.message ?? error));
+    return undefined;
+  }
+}
+
+async function restoredSourceKeepsTags(origin, seeded) {
+  if (!seeded) return;
+  const { id, db, post } = seeded;
+  const label = "a trashed memory keeps its tags after the nightly digest clean-up";
+  try {
+    // The cron finishes its work in the background. A base without the clean-up never changes the row.
+    for (let i = 0; i < 20; i++) {
+      const row = await db.prepare("SELECT row_json FROM entries_trash WHERE id = ?").bind(id).first();
+      if (!row?.row_json.includes("rolled-up")) break;
+      await new Promise((done) => setTimeout(done, 500));
+    }
+    const restored = await post("/restore", { id });
+    const row = await db.prepare("SELECT tags FROM entries WHERE id = ?").bind(id).first();
+    const tags = JSON.parse(row?.tags ?? "[]");
+    check("trash", label, SOURCE_TAGS.every((tag) => tags.includes(tag)), `restore ${JSON.stringify(restored)}, tags ${JSON.stringify(tags)}`);
+  } catch (error) {
+    check("trash", label, false, String(error?.message ?? error));
   }
 }

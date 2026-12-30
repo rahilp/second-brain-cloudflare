@@ -740,6 +740,42 @@ describe("hidden retracted system entries", () => {
     expect(await recallIds(DIGEST_TEXT)).not.toContain("digest");
   });
 
+  it.each(["nightly cleanup", "live cascade"])("keeps the tags of a trashed source when the %s retires its digest", async (path) => {
+    await envReady();
+    const digestId = await buildDigest(12);
+    const own = [TAG, "work", "my-own-tag"];
+    for (const id of ["src1", "src2"]) {
+      await t.env.DB.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(JSON.stringify([...own, "rolled-up"]), id).run();
+    }
+    const setDigestTags = (tags: string[]) =>
+      t.env.DB.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(JSON.stringify(tags), digestId).run();
+    // A Trusted digest is not retired, so both sources reach Trash still marked as rolled up.
+    await setDigestTags(["synthesized", TAG, "status:canonical"]);
+    await forget("src1");
+    await forget("src2");
+    if (path === "nightly cleanup") {
+      await setDigestTags(["synthesized", TAG, "status:draft", RETRACTED_SOURCE_TAG]);
+      expect(await retireLegacyHiddenDigests(t.env, change(), DEFAULTS, ws())).toBe(1);
+      const stored = await t.one<{ type: string; tags: string }>(
+        `SELECT json_type(row_json, '$.tags') AS type, json_extract(row_json, '$.tags') AS tags FROM entries_trash WHERE id = 'src1'`,
+      );
+      // Restore parses this as a string. A JSON array here comes back as no tags at all. Node's
+      // SQLite stores the string either way, so the smoke check covers this in workerd too.
+      expect(stored).toEqual({ type: "text", tags: JSON.stringify(own) });
+    } else {
+      await setDigestTags(["synthesized", TAG]);
+      await forget("src0");
+    }
+    expect(await tagsOf(digestId)).toContain(DIGEST_RETIRED_TAG);
+
+    await restoreEntry(t.env, (await getTrashedEntry(t.env, undefined, "src1"))!, change(), DEFAULTS);
+    expect(await tagsOf("src1")).toEqual(own);
+    expect(await contentOf("src1")).not.toContain("[Digest:");
+    const undone = await worker.fetch(req("POST", "/undo", { body: { id: "src2" } }), t.env, ctx);
+    expect(undone.status).toBe(200);
+    expect(await tagsOf("src2")).toEqual(own);
+  });
+
   it("looks up a cleaned-up digest by id rather than scanning the workspace", async () => {
     await envReady();
     t.seed("flagged-src", {
