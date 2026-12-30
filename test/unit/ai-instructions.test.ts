@@ -92,7 +92,13 @@ describe("AI instruction files — team workspace coverage", () => {
     describe(label, () => {
       const text = ALL_FILES[label];
 
-      it("documents v3.0.0 single-team default", () => {
+      it("documents the single-team default", () => {
+        if (label === "CODEX") {
+          expect(text).toMatch(/one shared team/i);
+          expect(text).not.toMatch(/v3\.0\.0/);
+          expect(text).not.toMatch(/Team Edition/);
+          return;
+        }
         expect(text).toMatch(/v3\.0\.0.*one shared team/i);
       });
 
@@ -125,18 +131,29 @@ describe("AI instruction files — team workspace coverage", () => {
 
   for (const label of FULL_PROVIDERS) {
     it(`${label}: has a dedicated Team workspaces section`, () => {
+      if (label === "CODEX") {
+        expect(ALL_FILES[label]).toMatch(/Team workspaces:/);
+        expect(ALL_FILES[label]).not.toMatch(/Team Edition/);
+        return;
+      }
       expect(ALL_FILES[label]).toMatch(/Team workspaces \(Team Edition\)/);
     });
   }
 
   it("keeps full-provider team guidance aligned on core rules", () => {
     const teamRules = [
-      /v3\.0\.0.*one shared team/i,
       /Call \*\*list_teams\*\* before writing to company/i,
       /never the display name/i,
       /\[primary\]/i,
       /Author or admin only for un-sharing/i,
     ];
+    for (const label of FULL_PROVIDERS) {
+      if (label === "CODEX") {
+        expect(ALL_FILES[label]).toMatch(/one shared team/i);
+      } else {
+        expect(ALL_FILES[label]).toMatch(/v3\.0\.0.*one shared team/i);
+      }
+    }
     for (const rule of teamRules) {
       for (const label of FULL_PROVIDERS) {
         expect(ALL_FILES[label]).toMatch(rule);
