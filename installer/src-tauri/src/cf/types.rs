@@ -52,6 +52,13 @@ pub struct D1Database {
     pub name: String,
 }
 
+/// One result batch from `POST /d1/database/{id}/query`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct D1QueryResult {
+    #[serde(default)]
+    pub results: Vec<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct KvNamespace {
     pub id: String,

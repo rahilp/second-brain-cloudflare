@@ -2,17 +2,20 @@
 //! Tokens and passwords flow IN through here (user input / OS keychain) but
 //! never back out to the webview; the UI only ever receives URLs, booleans,
 //! account names, and progress events.
+use crate::app_menus::AppMenus;
 use crate::cf::api::CfClient;
 use crate::cf::backend::{DryRunBackend, LiveBackend};
 use crate::cf::discover;
 use crate::cf::oauth::{self, Tokens};
 use crate::cf::provision::{self, ProvisionError, ProvisionOutcome};
 use crate::cf::types::{Account, CfApiError};
-use crate::app_menus::AppMenus;
 use crate::i18n::{self, AppLocale, Key, Locale};
 use crate::rotate::{self, RotateOutcome};
 use crate::worker_url::subdomain_of;
-use crate::{cli_config, cli_install, hook_install, mcp_config, node_launcher, node_runtime, password_check, secure_store, windows, worker_bundle};
+use crate::{
+    cli_config, cli_install, hook_install, mcp_config, node_launcher, node_runtime, password_check,
+    secure_store, windows, worker_bundle,
+};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -43,10 +46,9 @@ pub struct SetupSession {
     /// a brain is actually connected. Non-secret, but pointless — and possibly
     /// wrong — to persist for a scan the user abandoned.
     cf_hints: Mutex<Option<(String, String)>>,
-    /// Fixed-name resources created by this process, scoped to their Cloudflare
-    /// account. This is the in-session retry bridge for a provision that failed
-    /// after creating storage but before deploying the Worker; it is never
-    /// persisted and cannot authorize residue from another app session.
+    /// Fixed-name resources created by this install, scoped to their Cloudflare
+    /// account. Loaded from the setup journal after a restart so a retry can
+    /// reuse them. The journal stores identifiers only.
     created_resources: Mutex<HashMap<String, provision::CreatedResources>>,
     /// Demo mode's stand-in for the outstanding-index note. Dry-run must never
     /// reach the keychain — every read there can raise an OS password prompt,
@@ -81,6 +83,9 @@ impl SetupSession {
         *self.pending_rotation.lock().unwrap() = false;
         *self.stale_password.lock().unwrap() = false;
         *self.cf_hints.lock().unwrap() = None;
+        // Keep the on-disk journal: a logout during an unfinished setup must
+        // not forget the identifiers a later retry needs. Successful setup
+        // clears the journal itself.
         self.created_resources.lock().unwrap().clear();
         *self.demo_previous_index.lock().unwrap() = None;
     }
@@ -165,6 +170,16 @@ pub enum ProvisioningErrorPayload {
         #[serde(rename = "resourceKind")]
         resource_kind: provision::ResourceKind,
     },
+    UnfinishedSetup {
+        #[serde(rename = "errorKey")]
+        error_key: &'static str,
+        message: String,
+    },
+    TeamStorage {
+        #[serde(rename = "errorKey")]
+        error_key: &'static str,
+        message: String,
+    },
     ProvisioningFailed {
         #[serde(rename = "errorKey")]
         error_key: &'static str,
@@ -198,6 +213,20 @@ fn resource_conflict_error(
         error_key: "GuardNameConflict",
         message,
         resource_kind,
+    })
+}
+
+fn unfinished_setup_error(locale: Locale) -> StartProvisioningError {
+    StartProvisioningError::Structured(ProvisioningErrorPayload::UnfinishedSetup {
+        error_key: "GuardUnfinishedSetup",
+        message: user_err(locale, Key::GuardUnfinishedSetup),
+    })
+}
+
+fn team_storage_error(locale: Locale) -> StartProvisioningError {
+    StartProvisioningError::Structured(ProvisioningErrorPayload::TeamStorage {
+        error_key: "GuardTeamStorage",
+        message: user_err(locale, Key::GuardTeamStorage),
     })
 }
 
@@ -339,19 +368,29 @@ pub async fn connect_cloudflare(
 /// picked an address. An empty list is a normal outcome, not an error: it means
 /// the account holds no recognisable brain, and the UI falls back to manual
 /// entry.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverOutcome {
+    pub brains: Vec<discover::Candidate>,
+    pub unfinished_setup: Option<provision::UnfinishedSetup>,
+}
+
 #[tauri::command]
 pub async fn discover_brains(
     account_id: String,
     app: AppHandle,
     session: State<'_, SetupSession>,
-) -> Result<Vec<discover::Candidate>, String> {
+) -> Result<DiscoverOutcome, String> {
     let locale = locale_of(&app);
 
     if session.dry_run {
-        return Ok(vec![discover::Candidate {
-            name: "second-brain".into(),
-            url: "https://second-brain.demo.workers.dev".into(),
-        }]);
+        return Ok(DiscoverOutcome {
+            brains: vec![discover::Candidate {
+                name: "second-brain".into(),
+                url: "https://second-brain.demo.workers.dev".into(),
+            }],
+            unfinished_setup: None,
+        });
     }
 
     // Guards against a UI that forgot to sign in, and against an account id the
@@ -384,30 +423,68 @@ pub async fn discover_brains(
 
     let manifest = worker_bundle::manifest();
     let known_brain_indexes = brain_index_names();
-    let found = discover::discover_in_account(
-        &client,
-        &manifest.script_name,
-        &known_brain_indexes,
-    )
-    .await
-    .map_err(|e| match e {
-        // No workers.dev subdomain means no address to construct, which is a
-        // different problem from "found nothing" and gets its own message.
-        discover::DiscoverFailure::NoSubdomain => user_err(locale, Key::ErrorCfNoSubdomain),
-        discover::DiscoverFailure::Api(err) => {
-            log::warn!("brain discovery failed: {err}");
-            user_err(locale, Key::ErrorCfDiscoverFailed)
-        }
-    })?;
+    let found = discover::discover_in_account(&client, &manifest.script_name, &known_brain_indexes)
+        .await
+        .map_err(|e| match e {
+            // No workers.dev subdomain means no address to construct, which is a
+            // different problem from "found nothing" and gets its own message.
+            discover::DiscoverFailure::NoSubdomain => user_err(locale, Key::ErrorCfNoSubdomain),
+            discover::DiscoverFailure::Api(err) => {
+                log::warn!("brain discovery failed: {err}");
+                user_err(locale, Key::ErrorCfDiscoverFailed)
+            }
+        })?;
 
     // Held in memory, not written yet. Persisting at scan time would leave a
     // Cloudflare account id in the keychain for someone who signed in, saw
     // nothing, and quit — and would record *this* account even if the user went
     // on to connect a brain living in a different one. connect_existing writes
     // it once a brain is actually connected.
-    *session.cf_hints.lock().unwrap() = Some((account_id, found.subdomain.clone()));
+    *session.cf_hints.lock().unwrap() = Some((account_id.clone(), found.subdomain.clone()));
 
-    Ok(found.brains)
+    let unfinished_setup = if found.brains.is_empty() {
+        let created = load_created_resources(&session, &account_id);
+        provision::inspect_unfinished_setup(
+            &LiveBackend {
+                client: CfClient::new(tokens.access_token.clone(), account_id),
+            },
+            &manifest,
+            &created,
+        )
+        .await
+        .map_err(|e| {
+            log::warn!("unfinished setup inspection failed: {e}");
+            user_err(locale, Key::ErrorCfDiscoverFailed)
+        })?
+    } else {
+        None
+    };
+
+    Ok(DiscoverOutcome {
+        brains: found.brains,
+        unfinished_setup,
+    })
+}
+
+fn load_created_resources(session: &SetupSession, account_id: &str) -> provision::CreatedResources {
+    let from_session = session
+        .created_resources
+        .lock()
+        .unwrap()
+        .get(account_id)
+        .cloned()
+        .unwrap_or_default();
+    if from_session.is_empty() {
+        crate::setup_journal::load(account_id)
+    } else {
+        from_session
+    }
+}
+
+fn persist_created_resources(account_id: &str, created: &provision::CreatedResources) {
+    if let Err(e) = crate::setup_journal::save(account_id, created) {
+        log::warn!("could not persist setup journal: {e}");
+    }
 }
 
 #[tauri::command]
@@ -416,6 +493,9 @@ pub async fn start_provisioning(
     // The wizard's personal/team fork. Provisioning is identical either way;
     // this only decides what gets recorded alongside the credentials.
     team_mode: Option<bool>,
+    // Explicit confirmation to finish setup with leftover storage this install
+    // did not record creating. Ignored when a journal record already matches.
+    adopt_existing: Option<bool>,
     app: AppHandle,
     session: State<'_, SetupSession>,
 ) -> Result<ProvisionOutcome, StartProvisioningError> {
@@ -467,17 +547,11 @@ pub async fn start_provisioning(
         }
 
         // One transparent refresh+retry on auth expiry. A successful create is
-        // recorded before the pipeline can fail, so the next preflight may
-        // admit only this session's exact residue; unrecorded same-name objects
-        // remain conflicts.
+        // recorded and persisted before the pipeline can fail, so a retry,
+        // including after a restart, may reuse this install's exact residue.
+        // Unrecorded leftovers need an explicit confirmation before reuse.
         let known_brain_indexes = brain_index_names();
-        let mut created = session
-            .created_resources
-            .lock()
-            .unwrap()
-            .get(&account_id)
-            .cloned()
-            .unwrap_or_default();
+        let mut created = load_created_resources(&session, &account_id);
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -518,12 +592,28 @@ pub async fn start_provisioning(
                 provision::ProvisionPreflight::NameConflict { kind } => {
                     return Err(resource_conflict_error(locale, kind));
                 }
+                provision::ProvisionPreflight::UnfinishedSetup => {
+                    if adopt_existing != Some(true) {
+                        return Err(unfinished_setup_error(locale));
+                    }
+                    provision::record_live_resources(&backend, manifest, &mut created)
+                        .await
+                        .map_err(|e| {
+                            log::warn!("could not record leftover storage for adoption: {e}");
+                            provisioning_failed_error(locale)
+                        })?;
+                    persist_created_resources(&account_id, &created);
+                }
+                provision::ProvisionPreflight::TeamStorage => {
+                    return Err(team_storage_error(locale));
+                }
             }
 
             let progress_app = app.clone();
             let progress = move |event: provision::StepEvent| {
                 let _ = progress_app.emit("setup-progress", &event);
             };
+            let persist_account = account_id.clone();
             let result = provision::provision_recording(
                 &backend,
                 manifest,
@@ -531,6 +621,7 @@ pub async fn start_provisioning(
                 &password,
                 &mut created,
                 progress,
+                |created| persist_created_resources(&persist_account, created),
             )
             .await;
             session
@@ -538,6 +629,7 @@ pub async fn start_provisioning(
                 .lock()
                 .unwrap()
                 .insert(account_id.clone(), created.clone());
+            persist_created_resources(&account_id, &created);
             match result {
                 Ok(outcome) => break outcome,
                 Err(ProvisionError::Api(CfApiError::Unauthorized)) if attempt == 1 => {
@@ -573,6 +665,12 @@ pub async fn start_provisioning(
             log::error!("secure store save failed: {e}");
             user_err(locale, Key::ErrorSecureStoreSetup)
         })?;
+        crate::setup_journal::clear(&account_id);
+        session
+            .created_resources
+            .lock()
+            .unwrap()
+            .remove(&account_id);
     }
     *session.outcome.lock().unwrap() = Some(outcome.clone());
     Ok(outcome)
@@ -791,7 +889,11 @@ fn demo_hooks_outcome(dry_run: bool) -> Option<HooksOutcome> {
 }
 
 /// The download note is only worth showing when Connect would download.
-fn download_mb_if_needed(system_usable: bool, private_installed: bool, blocked: bool) -> Option<u64> {
+fn download_mb_if_needed(
+    system_usable: bool,
+    private_installed: bool,
+    blocked: bool,
+) -> Option<u64> {
     if system_usable || private_installed || blocked {
         None
     } else {
@@ -806,15 +908,20 @@ pub async fn detect_tools(session: State<'_, SetupSession>) -> Result<ToolStatus
     // Resolving `node` goes through a login shell; keep it off the main thread.
     Ok(tauri::async_runtime::spawn_blocking(move || {
         let home = dirs::home_dir().unwrap_or_default();
-        let node_available = !hide_node && node_runtime::system_is_usable(node_runtime::system_node_major());
+        let node_available =
+            !hide_node && node_runtime::system_is_usable(node_runtime::system_node_major());
         let root = node_runtime::runtime_root();
-        let private_installed = !hide_node && root.as_deref().is_some_and(|r| node_runtime::installed(r).is_some());
+        let private_installed = !hide_node
+            && root
+                .as_deref()
+                .is_some_and(|r| node_runtime::installed(r).is_some());
         let blocked = if node_available || private_installed {
             None
         } else if old_mac {
             Some(node_runtime::CantRun::MacTooOld)
         } else {
-            root.as_deref().and_then(|r| node_runtime::cant_run_here(&node_runtime::Machine::current(), r))
+            root.as_deref()
+                .and_then(|r| node_runtime::cant_run_here(&node_runtime::Machine::current(), r))
         };
         ToolStatus {
             claude_code: mcp_config::detect(mcp_config::Tool::ClaudeCode, &home),
@@ -823,7 +930,11 @@ pub async fn detect_tools(session: State<'_, SetupSession>) -> Result<ToolStatus
             codex: mcp_config::detect(mcp_config::Tool::Codex, &home),
             opencode: mcp_config::detect(mcp_config::Tool::OpenCode, &home),
             node_available,
-            node_download_mb: download_mb_if_needed(node_available, private_installed, blocked.is_some()),
+            node_download_mb: download_mb_if_needed(
+                node_available,
+                private_installed,
+                blocked.is_some(),
+            ),
             node_blocked: blocked,
         }
     })
@@ -922,7 +1033,11 @@ fn progress_emitter(app: AppHandle, tool: String) -> impl FnMut(u64, u64) + Send
             last_percent = percent;
             let _ = app.emit(
                 RUNTIME_PROGRESS_EVENT,
-                RuntimeProgress { tool: tool.clone(), received, total },
+                RuntimeProgress {
+                    tool: tool.clone(),
+                    received,
+                    total,
+                },
             );
         }
     }
@@ -961,7 +1076,10 @@ fn connect_codex(home: &std::path::Path, mcp_url: &str) -> Result<(), mcp_config
         if !cli_config::resolves("codex") {
             return;
         }
-        match cli_config::login_shell_output_timeout(&mcp_config::codex_add_script(mcp_url), CODEX_ADD_TIMEOUT) {
+        match cli_config::login_shell_output_timeout(
+            &mcp_config::codex_add_script(mcp_url),
+            CODEX_ADD_TIMEOUT,
+        ) {
             Ok(Some(out)) if out.status.success() => {}
             Ok(Some(out)) => log::warn!(
                 "codex mcp add exited with {}: {}",
@@ -1012,8 +1130,13 @@ impl NodeChoice {
 /// Which node the hooks should run with: the person's own when it is new
 /// enough, else the private runtime, downloaded on first use (and refused,
 /// without downloading, where it cannot run: see [`node_runtime::ensure_at`]).
-async fn hooks_node(app: &AppHandle, tool_id: &str) -> Result<NodeChoice, node_runtime::RuntimeError> {
-    let system = tauri::async_runtime::spawn_blocking(node_runtime::system_node).await.unwrap_or(None);
+async fn hooks_node(
+    app: &AppHandle,
+    tool_id: &str,
+) -> Result<NodeChoice, node_runtime::RuntimeError> {
+    let system = tauri::async_runtime::spawn_blocking(node_runtime::system_node)
+        .await
+        .unwrap_or(None);
     if let Some(node) = system.filter(|n| node_runtime::system_is_usable(Some(n.major))) {
         return Ok(NodeChoice::System(node.path));
     }
@@ -1037,7 +1160,12 @@ fn should_clean_up_runtime(outcome: HooksOutcome, recorded: bool) -> bool {
 ///
 /// The download happens here, before [`hook_install::install`] takes its
 /// lock, so another tool's Connect is never stuck behind it.
-async fn install_hooks(app: &AppHandle, tool: mcp_config::Tool, tool_id: &str, home: std::path::PathBuf) -> HooksOutcome {
+async fn install_hooks(
+    app: &AppHandle,
+    tool: mcp_config::Tool,
+    tool_id: &str,
+    home: std::path::PathBuf,
+) -> HooksOutcome {
     // The stored connection (keychain) and the shared file, read off the
     // async runtime. The file is checked before any download: a computer that
     // saves to another brain gets no hooks from this Connect, so it downloads
@@ -1091,13 +1219,22 @@ async fn install_hooks(app: &AppHandle, tool: mcp_config::Tool, tool_id: &str, h
                 return (HooksOutcome::from_config_error(&e), false);
             }
         }
-        if let Err(e) = hook_install::install(tool, &info.auth_token, node.registered().as_deref()) {
+        if let Err(e) = hook_install::install(tool, &info.auth_token, node.registered().as_deref())
+        {
             log::warn!("hook install for {tool:?} failed: {e}");
-            let outcome = if e.needs_attention() { HooksOutcome::NeedsAttention } else { HooksOutcome::Failed };
+            let outcome = if e.needs_attention() {
+                HooksOutcome::NeedsAttention
+            } else {
+                HooksOutcome::Failed
+            };
             return (outcome, false);
         }
         let recorded = match node_runtime::runtime_root() {
-            Some(root) => match node_runtime::record_hooks(&root, hook_install::folder_for(tool), node.private()) {
+            Some(root) => match node_runtime::record_hooks(
+                &root,
+                hook_install::folder_for(tool),
+                node.private(),
+            ) {
                 Ok(()) => true,
                 Err(e) => {
                     log::warn!("could not record which Node.js the hooks use: {e}");
@@ -1136,7 +1273,8 @@ pub async fn connect_tool(
 ) -> Result<ConnectToolResult, String> {
     let locale = locale_of(&app);
     let tool_id = tool;
-    let tool = mcp_config::Tool::from_id(&tool_id).ok_or_else(|| user_err(locale, Key::ErrorUnknownTool))?;
+    let tool = mcp_config::Tool::from_id(&tool_id)
+        .ok_or_else(|| user_err(locale, Key::ErrorUnknownTool))?;
     let outcome = details_from_anywhere(&session)
         .ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
     let home = dirs::home_dir().ok_or_else(|| user_err(locale, Key::ErrorNoHomeFolder))?;
@@ -1182,8 +1320,12 @@ pub async fn connect_tool(
         user_err(
             locale,
             match e {
-                mcp_config::McpConfigError::DevinConfigNotPlainJson => Key::ErrorDevinConfigNotPlainJson,
-                mcp_config::McpConfigError::OpenCodeConfigNotPlainJson => Key::ErrorOpenCodeConfigNotPlainJson,
+                mcp_config::McpConfigError::DevinConfigNotPlainJson => {
+                    Key::ErrorDevinConfigNotPlainJson
+                }
+                mcp_config::McpConfigError::OpenCodeConfigNotPlainJson => {
+                    Key::ErrorOpenCodeConfigNotPlainJson
+                }
                 mcp_config::McpConfigError::CodexConfigNotToml => Key::ErrorCodexConfigNotToml,
                 _ => Key::ErrorMcpConfigFailed,
             },
@@ -1226,13 +1368,20 @@ fn demo_cli_outcome(name: Option<&str>) -> cli_install::Outcome {
         Some("needsNewerLinux") => Outcome::NeedsNewerLinux,
         Some("cantRun") => Outcome::CantRun,
         Some("failed") => Outcome::Failed,
-        _ => Outcome::Installed { location: "~/.local/bin/brain".into(), reachable: true },
+        _ => Outcome::Installed {
+            location: "~/.local/bin/brain".into(),
+            reachable: true,
+        },
     }
 }
 
 /// A dry run answers with the demo outcome and never calls `real`: no
 /// download, no npm, no file written. Otherwise `real` is the install.
-async fn install_cli_or_demo<F, Fut>(dry_run: bool, demo: Option<String>, real: F) -> cli_install::Outcome
+async fn install_cli_or_demo<F, Fut>(
+    dry_run: bool,
+    demo: Option<String>,
+    real: F,
+) -> cli_install::Outcome
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = cli_install::Outcome>,
@@ -1248,11 +1397,15 @@ where
 #[tauri::command]
 pub async fn detect_cli(session: State<'_, SetupSession>) -> Result<CliStatus, String> {
     if session.dry_run {
-        return Ok(CliStatus { installed: false, app_location: None });
+        return Ok(CliStatus {
+            installed: false,
+            app_location: None,
+        });
     }
     // Shelling out can take a beat; keep it off the main thread.
     Ok(tauri::async_runtime::spawn_blocking(|| {
-        let own = cli_install::Layout::current().and_then(|layout| cli_install::app_launcher(&layout));
+        let own =
+            cli_install::Layout::current().and_then(|layout| cli_install::app_launcher(&layout));
         let on_path = cli_config::cli_installed();
         CliStatus {
             installed: on_path || own.is_some(),
@@ -1260,7 +1413,10 @@ pub async fn detect_cli(session: State<'_, SetupSession>) -> Result<CliStatus, S
         }
     })
     .await
-    .unwrap_or(CliStatus { installed: false, app_location: None }))
+    .unwrap_or(CliStatus {
+        installed: false,
+        app_location: None,
+    }))
 }
 
 /// What the CLI row's setup did with the shared config file.
@@ -1287,23 +1443,36 @@ fn demo_cli_other_brain(dry_run: bool) -> bool {
 /// written and `OtherBrain` comes back, unless `force` says the person chose to
 /// switch (the session hooks read the same file, so they switch too).
 #[tauri::command]
-pub fn connect_cli(app: AppHandle, session: State<'_, SetupSession>, force: Option<bool>) -> Result<CliConnect, String> {
+pub fn connect_cli(
+    app: AppHandle,
+    session: State<'_, SetupSession>,
+    force: Option<bool>,
+) -> Result<CliConnect, String> {
     let locale = locale_of(&app);
     let force = force.unwrap_or(false);
     if session.dry_run {
         if !force && demo_cli_other_brain(true) {
-            return Ok(CliConnect::OtherBrain { host: "second-brain.example.workers.dev".into() });
+            return Ok(CliConnect::OtherBrain {
+                host: "second-brain.example.workers.dev".into(),
+            });
         }
-        return Ok(CliConnect::Written { path: "(demo) no changes written".into() });
+        return Ok(CliConnect::Written {
+            path: "(demo) no changes written".into(),
+        });
     }
-    let info = secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
+    let info =
+        secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
     let home = dirs::home_dir().ok_or_else(|| user_err(locale, Key::ErrorNoHomeFolder))?;
-    let written = cli_config::write_config_for_cli(&home, &info.worker_url, &info.auth_token, force).map_err(|e| {
-        log::warn!("cli config write failed: {e}");
-        user_err(locale, Key::ErrorCliConfigFailed)
-    })?;
+    let written =
+        cli_config::write_config_for_cli(&home, &info.worker_url, &info.auth_token, force)
+            .map_err(|e| {
+                log::warn!("cli config write failed: {e}");
+                user_err(locale, Key::ErrorCliConfigFailed)
+            })?;
     Ok(match written {
-        cli_config::CliWrite::Written(path) => CliConnect::Written { path: path.display().to_string() },
+        cli_config::CliWrite::Written(path) => CliConnect::Written {
+            path: path.display().to_string(),
+        },
         cli_config::CliWrite::OtherBrain { host } => {
             log::info!("cli setup paused: config.json points at a different Second Brain");
             CliConnect::OtherBrain { host }
@@ -1320,12 +1489,18 @@ pub fn connect_cli(app: AppHandle, session: State<'_, SetupSession>, force: Opti
 pub async fn install_cli(app: AppHandle) -> cli_install::Outcome {
     let dry_run = app.state::<SetupSession>().dry_run;
     let demo = std::env::var("SECOND_BRAIN_DEMO_CLI").ok();
-    if dry_run && std::env::var_os("SECOND_BRAIN_DEMO_NO_NODE").is_some() && demo_cli_outcome(demo.as_deref()).is_installed() {
+    if dry_run
+        && std::env::var_os("SECOND_BRAIN_DEMO_NO_NODE").is_some()
+        && demo_cli_outcome(demo.as_deref()).is_installed()
+    {
         simulate_runtime_download(&app, "cli").await;
     }
     install_cli_or_demo(dry_run, demo, || async {
         let emit = progress_emitter(app.clone(), "cli".to_string());
-        let setup = tauri::async_runtime::spawn_blocking(cli_setup).await.ok().flatten();
+        let setup = tauri::async_runtime::spawn_blocking(cli_setup)
+            .await
+            .ok()
+            .flatten();
         match setup {
             Some(setup) => cli_install::install(&setup, emit).await,
             None => cli_install::Outcome::Failed,
@@ -1422,15 +1597,16 @@ pub struct IntegrationStatus {
 #[tauri::command]
 pub async fn integration_status(app: AppHandle) -> Result<Vec<IntegrationStatus>, String> {
     if app.state::<SetupSession>().dry_run {
-        let demo = |provider: &str, name: &str, category: &str, connected: bool| IntegrationStatus {
-            provider: provider.into(),
-            name: name.into(),
-            connected,
-            category: Some(category.into()),
-            workspace_name: None,
-            last_synced_at: None,
-            item_count: None,
-        };
+        let demo =
+            |provider: &str, name: &str, category: &str, connected: bool| IntegrationStatus {
+                provider: provider.into(),
+                name: name.into(),
+                connected,
+                category: Some(category.into()),
+                workspace_name: None,
+                last_synced_at: None,
+                item_count: None,
+            };
         return Ok(vec![
             demo("notion", "Notion", "knowledge", false),
             demo("calendar-google", "Google Calendar", "calendar", true),
@@ -1441,7 +1617,8 @@ pub async fn integration_status(app: AppHandle) -> Result<Vec<IntegrationStatus>
         ]);
     }
     let locale = locale_of(&app);
-    let info = secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
+    let info =
+        secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
     let worker = info.worker_url.trim_end_matches('/');
     let resp = reqwest::Client::new()
         .get(format!("{worker}/integrations"))
@@ -1527,7 +1704,8 @@ pub async fn sync_notion(app: AppHandle) -> Result<String, String> {
     if app.state::<SetupSession>().dry_run {
         return Ok(user_err(locale, Key::ErrorNotionUpToDate));
     }
-    let info = secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
+    let info =
+        secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
     notion_sync(&info.worker_url, &info.auth_token, locale).await
 }
 
@@ -1550,7 +1728,8 @@ pub async fn open_dashboard_integrations(
             .ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
         (outcome.worker_url, "demo".to_string())
     } else {
-        let info = secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
+        let info = secure_store::load_setup()
+            .ok_or_else(|| user_err(locale, Key::ErrorSetupNotFinished))?;
         (info.worker_url, info.auth_token)
     };
     windows::open_wrapper_window_integrations(&app, &worker_url, &token)
@@ -1587,7 +1766,10 @@ fn dashboard_credentials(
         // every settings and dashboard window 401s for the rest of the run the
         // moment a demo rotation happens — which is the whole flow this is meant
         // to make demonstrable.
-        Ok((crate::demo_brain::base_url(), crate::demo_brain::auth_token()))
+        Ok((
+            crate::demo_brain::base_url(),
+            crate::demo_brain::auth_token(),
+        ))
     } else {
         let info = secure_store::load_setup()
             .ok_or_else(|| user_err(locale, Key::OpenDashboardNotSetup))?;
@@ -1918,7 +2100,10 @@ pub fn check_brain_at_launch(app: &AppHandle) {
                 let _ = tx.send(accepted);
             });
         if rx.await.unwrap_or(false) {
-            *app.state::<SetupSession>().pending_worker_update.lock().unwrap() = true;
+            *app.state::<SetupSession>()
+                .pending_worker_update
+                .lock()
+                .unwrap() = true;
             let _ = windows::open_setup_window(&app);
         }
     });
@@ -1989,16 +2174,17 @@ pub async fn start_worker_update(
             provision::VectorizeTarget::shipped(manifest),
             progress,
         )
-            .await
-            .map_err(|e| {
-                log::warn!("dry-run worker update failed: {e}");
-                user_err(locale, Key::ErrorFriendlyRetry)
-            })?;
+        .await
+        .map_err(|e| {
+            log::warn!("dry-run worker update failed: {e}");
+            user_err(locale, Key::ErrorFriendlyRetry)
+        })?;
         *session.pending_worker_update.lock().unwrap() = false;
         return Ok(outcome);
     }
 
-    let info = secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorComputerNotSetup))?;
+    let info =
+        secure_store::load_setup().ok_or_else(|| user_err(locale, Key::ErrorComputerNotSetup))?;
 
     // Resolving which Cloudflare account holds this brain used to be written out
     // here as well as in `cloudflare_client_for_brain`. It now has a third caller
@@ -2017,24 +2203,22 @@ pub async fn start_worker_update(
         provision::VectorizeTarget::shipped(manifest),
         progress,
     )
-        .await
-        .map_err(|e| {
-            log::warn!("worker update failed: {e}");
-            match e {
-                // Permanent, so "try again" would be a lie. Reachable only if the
-                // subdomain check above is ever removed — the message is right
-                // either way.
-                ProvisionError::NotAWorkersDevAddress => user_err(locale, Key::ErrorCustomDomain),
-                // The updated brain refused the password this computer kept.
-                // "Nothing is lost, try again" would be the one thing worse than
-                // silence here: the likeliest cause is a password changed on
-                // another device, and retrying an update cannot fix that.
-                ProvisionError::WorkerAuthRejected => {
-                    user_err(locale, Key::ErrorBrainRefusedPassword)
-                }
-                _ => user_err(locale, Key::ErrorFriendlyRetry),
-            }
-        })?;
+    .await
+    .map_err(|e| {
+        log::warn!("worker update failed: {e}");
+        match e {
+            // Permanent, so "try again" would be a lie. Reachable only if the
+            // subdomain check above is ever removed — the message is right
+            // either way.
+            ProvisionError::NotAWorkersDevAddress => user_err(locale, Key::ErrorCustomDomain),
+            // The updated brain refused the password this computer kept.
+            // "Nothing is lost, try again" would be the one thing worse than
+            // silence here: the likeliest cause is a password changed on
+            // another device, and retrying an update cannot fix that.
+            ProvisionError::WorkerAuthRejected => user_err(locale, Key::ErrorBrainRefusedPassword),
+            _ => user_err(locale, Key::ErrorFriendlyRetry),
+        }
+    })?;
 
     *session.pending_worker_update.lock().unwrap() = false;
     Ok(ProvisionOutcome {
@@ -2075,10 +2259,16 @@ pub struct RotateError {
 
 impl RotateError {
     fn not_sent(detail: String) -> Self {
-        Self { stage: "notSent", detail }
+        Self {
+            stage: "notSent",
+            detail,
+        }
     }
     fn unconfirmed(detail: String) -> Self {
-        Self { stage: "unconfirmed", detail }
+        Self {
+            stage: "unconfirmed",
+            detail,
+        }
     }
     /// A refusal this app made on purpose, with a route out of it.
     ///
@@ -2089,10 +2279,16 @@ impl RotateError {
     /// Settings) arrives as a footnote under a button that will not work, and an
     /// abandoned ledger blocks rotation permanently with no escape offered at all.
     fn blocked(detail: String) -> Self {
-        Self { stage: "blocked", detail }
+        Self {
+            stage: "blocked",
+            detail,
+        }
     }
     fn local(detail: String) -> Self {
-        Self { stage: "local", detail }
+        Self {
+            stage: "local",
+            detail,
+        }
     }
 }
 
@@ -2383,7 +2579,10 @@ async fn revoke_all_tools(
     locale: Locale,
 ) -> Result<serde_json::Value, String> {
     let resp = reqwest::Client::new()
-        .post(format!("{}/oauth/revoke-all", worker_url.trim_end_matches('/')))
+        .post(format!(
+            "{}/oauth/revoke-all",
+            worker_url.trim_end_matches('/')
+        ))
         .bearer_auth(token)
         .timeout(std::time::Duration::from_secs(30))
         .send()
@@ -2680,7 +2879,10 @@ pub async fn rotate_password(
     let emit_local = |status: provision::StepStatus| {
         let _ = app.emit(
             "setup-progress",
-            provision::StepEvent { step: provision::Step::Local, status },
+            provision::StepEvent {
+                step: provision::Step::Local,
+                status,
+            },
         );
     };
     emit_local(provision::StepStatus::Running);
@@ -2698,7 +2900,10 @@ pub async fn rotate_password(
     // the outcome instead — see below.
     let Some(home) = dirs::home_dir() else {
         emit_local(provision::StepStatus::Error);
-        return Err(RotateError::local(user_err(locale, Key::ErrorRotateSecureStore)));
+        return Err(RotateError::local(user_err(
+            locale,
+            Key::ErrorRotateSecureStore,
+        )));
     };
     let refresh_app = app.clone();
     let refresh_url = worker_url.clone();
@@ -2981,7 +3186,11 @@ pub async fn begin_embedding_migration(
             // dry-run branch: the health poll is authenticated, and a demo
             // rotation has already moved this.
             &auth_token,
-            provision::VectorizeTarget { name: &target_index, dimensions, keep_live_index: false },
+            provision::VectorizeTarget {
+                name: &target_index,
+                dimensions,
+                keep_live_index: false,
+            },
             progress,
         )
         .await
@@ -3035,7 +3244,11 @@ pub async fn begin_embedding_migration(
         manifest,
         &worker_url,
         &auth_token,
-        provision::VectorizeTarget { name: &target_index, dimensions, keep_live_index: false },
+        provision::VectorizeTarget {
+            name: &target_index,
+            dimensions,
+            keep_live_index: false,
+        },
         progress,
     )
     .await
@@ -3267,7 +3480,10 @@ pub async fn fetch_connection_role(worker_url: &str, auth_token: &str) -> Connec
     {
         Ok(r) if r.status().is_success() => r,
         Ok(r) => {
-            log::warn!("/team/me answered {} — claiming nothing about this token", r.status());
+            log::warn!(
+                "/team/me answered {} — claiming nothing about this token",
+                r.status()
+            );
             return none;
         }
         Err(e) => {
@@ -3304,8 +3520,7 @@ fn role_probe_from_body(body: &serde_json::Value) -> ConnectionRoleProbe {
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
     ConnectionRoleProbe {
-        legacy_worker: role.is_some()
-            && profile.is_some_and(|p| p.get("owner").is_none()),
+        legacy_worker: role.is_some() && profile.is_some_and(|p| p.get("owner").is_none()),
         owner: body["profile"]["owner"].as_bool() == Some(true),
         role,
     }
@@ -3345,7 +3560,8 @@ pub async fn save_brain_settings(
     insight_model: Option<String>,
 ) -> Result<crate::settings::SettingsView, String> {
     let (url, token, locale) = settings_target(&app)?;
-    crate::settings::apply_settings(&url, &token, &levels, &resets, model, insight_model, locale).await?;
+    crate::settings::apply_settings(&url, &token, &levels, &resets, model, insight_model, locale)
+        .await?;
     crate::settings::fetch_settings(&url, &token, locale).await
 }
 
@@ -3363,14 +3579,13 @@ mod tests {
         app_mode, bindings_are_a_brains, blocked_by_migration, brain_index_names,
         clear_pending_rotation, cloudflare_client_for_brain, confirm_target_is_a_brain,
         credential_error, dashboard_credentials, existing_brain_error, fetch_connection_role,
-        for_log, normalize_worker_url, provisioning_failed_error, resource_conflict_error,
-        role_probe_from_body, update_prompt_is_offerable,
-        password_opens_brain, ConnectionRoleProbe,
-        previous_index_for, previous_index_to_record, rebuild_blocks_rotation, revoke_all_tools, rotate_demo_password,
-        rotation_address, rotation_block, rotation_failure, rotation_target,
-        ConnectExistingError, ProvisioningErrorPayload, RotateError, SetupSession,
-        StartProvisioningError,
-        LOG_DETAIL_MAX,
+        for_log, normalize_worker_url, password_opens_brain, previous_index_for,
+        previous_index_to_record, provisioning_failed_error, rebuild_blocks_rotation,
+        resource_conflict_error, revoke_all_tools, role_probe_from_body, rotate_demo_password,
+        rotation_address, rotation_block, rotation_failure, rotation_target, team_storage_error,
+        unfinished_setup_error, update_prompt_is_offerable, ConnectExistingError,
+        ConnectionRoleProbe, ProvisioningErrorPayload, RotateError, SetupSession,
+        StartProvisioningError, LOG_DETAIL_MAX,
     };
     use crate::cf::oauth::Tokens;
     use crate::cf::provision::{ProvisionError, ProvisionOutcome};
@@ -3468,7 +3683,10 @@ mod tests {
     #[test]
     fn rejects_garbage_urls() {
         for input in ["", "not a url", "ftp://bad.scheme"] {
-            assert!(normalize_worker_url(input, Locale::En).is_err(), "input: {input:?}");
+            assert!(
+                normalize_worker_url(input, Locale::En).is_err(),
+                "input: {input:?}"
+            );
         }
     }
 
@@ -3496,10 +3714,7 @@ mod tests {
         .unwrap();
         assert_eq!(existing["kind"], "existingBrainFound");
         assert_eq!(existing["errorKey"], "GuardExistingBrain");
-        assert_eq!(
-            existing["url"],
-            "https://second-brain.example.workers.dev"
-        );
+        assert_eq!(existing["url"], "https://second-brain.example.workers.dev");
         assert!(existing["message"].is_string());
 
         let conflict = serde_json::to_value(resource_conflict_error(
@@ -3517,6 +3732,16 @@ mod tests {
         assert_eq!(failed["errorKey"], "ErrorProvisioningDetail");
         assert!(failed["message"].is_string());
         assert!(failed.get("detail").is_none());
+
+        let unfinished = serde_json::to_value(unfinished_setup_error(Locale::En)).unwrap();
+        assert_eq!(unfinished["kind"], "unfinishedSetup");
+        assert_eq!(unfinished["errorKey"], "GuardUnfinishedSetup");
+        assert!(unfinished["message"].is_string());
+
+        let team = serde_json::to_value(team_storage_error(Locale::En)).unwrap();
+        assert_eq!(team["kind"], "teamStorage");
+        assert_eq!(team["errorKey"], "GuardTeamStorage");
+        assert!(team["message"].is_string());
 
         // Precondition/auth failures retain the command's pre-existing string
         // payload, so introducing the structured variants is not a global break.
@@ -3538,7 +3763,11 @@ mod tests {
         ] {
             let value = serde_json::to_value(credential_error(locale, key)).unwrap();
             let object = value.as_object().expect("credential error is an object");
-            assert_eq!(object.len(), 2, "the credential wire shape changed: {value}");
+            assert_eq!(
+                object.len(),
+                2,
+                "the credential wire shape changed: {value}"
+            );
             assert_eq!(value["errorKey"], expected_error_key);
             assert_eq!(value["message"], i18n::t(locale, key));
         }
@@ -3604,6 +3833,23 @@ mod tests {
             preflight < at(body, "provision::provision_recording("),
             "the ownership preflight must run before the first mutating pipeline"
         );
+        assert!(
+            body.contains("load_created_resources"),
+            "a retry after restart must reload the persisted resource identifiers"
+        );
+        let loader = fn_body(src, "fn load_created_resources(");
+        assert!(
+            loader.contains("setup_journal::load"),
+            "the persisted identifiers must come from the setup journal"
+        );
+        assert!(
+            body.contains("adopt_existing"),
+            "adopting leftover storage requires an explicit confirmation flag"
+        );
+        assert!(
+            body.contains("setup_journal::clear"),
+            "the journal must be cleared after setup succeeds"
+        );
     }
 
     #[test]
@@ -3622,7 +3868,13 @@ mod tests {
 
     #[test]
     fn rejects_junk() {
-        for input in ["", "   ", "not a url at all!", "ftp://x.dev", "mailto:a@b.c"] {
+        for input in [
+            "",
+            "   ",
+            "not a url at all!",
+            "ftp://x.dev",
+            "mailto:a@b.c",
+        ] {
             assert!(
                 normalize_worker_url(input, Locale::En).is_err(),
                 "input: {input:?}"
@@ -3682,7 +3934,10 @@ mod tests {
             let _ = dashboard_credentials(&session, Locale::En);
         });
         let (url, token) = dashboard_credentials(&session, Locale::En).expect("demo credentials");
-        assert!(url.starts_with("http://127.0.0.1:"), "demo must use the local brain: {url}");
+        assert!(
+            url.starts_with("http://127.0.0.1:"),
+            "demo must use the local brain: {url}"
+        );
         assert_eq!(token, "demo");
 
         // The outstanding-index note is the other path that reached the keychain.
@@ -3962,16 +4217,13 @@ mod tests {
     /// has to be localised rather than a Rust error's `Display`.
     #[test]
     fn the_failure_detail_is_localised_and_not_a_rust_error_string() {
-        let english = rotation_failure(
-            ProvisionError::Api(CfApiError::Unauthorized),
-            Locale::En,
+        let english = rotation_failure(ProvisionError::Api(CfApiError::Unauthorized), Locale::En);
+        assert_eq!(
+            english.detail,
+            i18n::t(Locale::En, Key::ErrorCfSignInExpired)
         );
-        assert_eq!(english.detail, i18n::t(Locale::En, Key::ErrorCfSignInExpired));
 
-        let italian = rotation_failure(
-            ProvisionError::Api(CfApiError::Unauthorized),
-            Locale::It,
-        );
+        let italian = rotation_failure(ProvisionError::Api(CfApiError::Unauthorized), Locale::It);
         assert_ne!(
             italian.detail, english.detail,
             "the detail must follow the app's locale"
@@ -4062,7 +4314,11 @@ mod tests {
         crate::demo_brain::rotate_to(PASSWORD);
 
         let probe = fetch_connection_role(brain.base_url(), PASSWORD).await;
-        assert_eq!(probe.role.as_deref(), Some("admin"), "the profile role is read");
+        assert_eq!(
+            probe.role.as_deref(),
+            Some("admin"),
+            "the profile role is read"
+        );
         assert!(probe.owner, "the AUTH_TOKEN holder owns the deployment");
         assert!(
             !probe.legacy_worker,
@@ -4084,7 +4340,11 @@ mod tests {
         // A 401: the wrong token, which is what a member holding a token this
         // brain has revoked would get.
         let refused = fetch_connection_role(brain.base_url(), "not-the-password").await;
-        assert_eq!(refused, ConnectionRoleProbe::default(), "a 401 must not claim ownership");
+        assert_eq!(
+            refused,
+            ConnectionRoleProbe::default(),
+            "a 401 must not claim ownership"
+        );
 
         // Nothing listening at all. Port 1 is reserved and never bound.
         let unreachable = fetch_connection_role("http://127.0.0.1:1", PASSWORD).await;
@@ -4112,15 +4372,30 @@ mod tests {
     /// Cloudflare account than a member does.
     #[test]
     fn the_worker_update_prompt_is_the_owners_alone() {
-        let member =
-            ConnectionRoleProbe { role: Some("member".into()), owner: false, legacy_worker: false };
-        let promoted =
-            ConnectionRoleProbe { role: Some("admin".into()), owner: false, legacy_worker: false };
-        let owner =
-            ConnectionRoleProbe { role: Some("admin".into()), owner: true, legacy_worker: false };
+        let member = ConnectionRoleProbe {
+            role: Some("member".into()),
+            owner: false,
+            legacy_worker: false,
+        };
+        let promoted = ConnectionRoleProbe {
+            role: Some("admin".into()),
+            owner: false,
+            legacy_worker: false,
+        };
+        let owner = ConnectionRoleProbe {
+            role: Some("admin".into()),
+            owner: true,
+            legacy_worker: false,
+        };
 
-        assert!(update_prompt_is_offerable(true, &owner), "the owner still gets asked");
-        assert!(!update_prompt_is_offerable(true, &member), "a member must not be nagged");
+        assert!(
+            update_prompt_is_offerable(true, &owner),
+            "the owner still gets asked"
+        );
+        assert!(
+            !update_prompt_is_offerable(true, &member),
+            "a member must not be nagged"
+        );
         assert!(
             !update_prompt_is_offerable(true, &promoted),
             "a promoted admin has no Cloudflare account here either"
@@ -4139,8 +4414,15 @@ mod tests {
         // unanswerable one. There is nobody on it to mislead, its owner is
         // whoever holds the token by construction, and a Worker too old to
         // answer /team/me is exactly the Worker most likely to be behind.
-        for probe in [ConnectionRoleProbe::default(), member.clone(), owner.clone()] {
-            assert!(update_prompt_is_offerable(false, &probe), "a solo install must not change");
+        for probe in [
+            ConnectionRoleProbe::default(),
+            member.clone(),
+            owner.clone(),
+        ] {
+            assert!(
+                update_prompt_is_offerable(false, &probe),
+                "a solo install must not change"
+            );
         }
     }
 
@@ -4176,10 +4458,17 @@ mod tests {
         // And the exception is exactly one state wide. A probe that failed
         // leaves `legacy_worker` false and is still suppressed — an absent
         // answer is not an old answer.
-        assert!(!update_prompt_is_offerable(true, &ConnectionRoleProbe::default()));
         assert!(!update_prompt_is_offerable(
             true,
-            &ConnectionRoleProbe { role: Some("member".into()), owner: false, legacy_worker: false }
+            &ConnectionRoleProbe::default()
+        ));
+        assert!(!update_prompt_is_offerable(
+            true,
+            &ConnectionRoleProbe {
+                role: Some("member".into()),
+                owner: false,
+                legacy_worker: false
+            }
         ));
     }
 
@@ -4231,7 +4520,10 @@ mod tests {
             json!({ "ok": true, "profile": { "userId": "usr-2", "role": "member" } }),
         ] {
             let probe = role_probe_from_body(&body);
-            assert!(probe.legacy_worker, "{body} is a Worker from before the owner key");
+            assert!(
+                probe.legacy_worker,
+                "{body} is a Worker from before the owner key"
+            );
             assert!(!probe.owner, "and it still claims no ownership");
             assert!(update_prompt_is_offerable(true, &probe));
         }
@@ -4272,12 +4564,16 @@ mod tests {
         let code = &src[..src
             .find("\n#[cfg(test)]\nmod tests {")
             .expect("the test module is the boundary of the scannable source")];
-        let start = code.find("pub fn check_brain_at_launch").expect("check_brain_at_launch");
+        let start = code
+            .find("pub fn check_brain_at_launch")
+            .expect("check_brain_at_launch");
         let body = &code[start..];
         let body = &body[..body.find("\n}\n").expect("end of fn")];
 
         let stale = body.find("StalePassword").expect("the stale-password arm");
-        let gate = body.find("worker_update_is_offerable").expect("the update gate");
+        let gate = body
+            .find("worker_update_is_offerable")
+            .expect("the update gate");
         assert!(
             stale < gate,
             "the stale-password arm must return before the ownership gate — a member \
@@ -4318,7 +4614,10 @@ mod tests {
         }
 
         // A role that is not a string is no role at all, rather than a stringified one.
-        assert_eq!(role_probe_from_body(&json!({ "profile": { "role": 42 } })).role, None);
+        assert_eq!(
+            role_probe_from_body(&json!({ "profile": { "role": 42 } })).role,
+            None
+        );
 
         // And the shape src/routes/admin.ts actually sends still reads.
         let real = role_probe_from_body(&json!({
@@ -4327,7 +4626,10 @@ mod tests {
         }));
         assert_eq!(real.role.as_deref(), Some("admin"));
         assert!(real.owner);
-        assert!(!real.legacy_worker, "a body carrying the key is not a legacy Worker");
+        assert!(
+            !real.legacy_worker,
+            "a body carrying the key is not a legacy Worker"
+        );
     }
 
     /// A rebuild that could not be asked about is not a rebuild in progress.
@@ -4370,8 +4672,12 @@ mod tests {
         // back as an error, and this computer holding a stale password is a
         // reason to change it rather than grounds to forbid changing it.
         assert!(
-            !rebuild_blocks_rotation(brain.base_url(), Some("not-this-brains-password"), Locale::En)
-                .await,
+            !rebuild_blocks_rotation(
+                brain.base_url(),
+                Some("not-this-brains-password"),
+                Locale::En
+            )
+            .await,
             "a 401 from the rebuild check locked the user out of the flow that \
              fixes exactly that"
         );
@@ -4556,7 +4862,10 @@ mod tests {
             Some(NEW),
             "the open dashboard window was never handed the new password"
         );
-        assert!(outcome.dashboard, "…and the result is reported, not assumed");
+        assert!(
+            outcome.dashboard,
+            "…and the result is reported, not assumed"
+        );
         assert!(
             !*session.pending_rotation.lock().unwrap(),
             "a finished rotation must leave the flow"
@@ -4642,9 +4951,12 @@ mod tests {
         let session = SetupSession::new(true);
 
         // Door B: the address is typed, so there is no current password…
-        let (url, current) =
-            rotation_target(&session, Locale::En, Some("second-brain.acme.workers.dev".into()))
-                .expect("a typed https address resolves");
+        let (url, current) = rotation_target(
+            &session,
+            Locale::En,
+            Some("second-brain.acme.workers.dev".into()),
+        )
+        .expect("a typed https address resolves");
         assert_eq!(url, "https://second-brain.acme.workers.dev");
         assert_eq!(
             current, None,
@@ -4653,10 +4965,12 @@ mod tests {
         );
 
         // …and cleartext is refused here too, not only in the screen's validator.
-        assert!(
-            rotation_target(&session, Locale::En, Some("http://second-brain.acme.workers.dev".into()))
-                .is_err()
-        );
+        assert!(rotation_target(
+            &session,
+            Locale::En,
+            Some("http://second-brain.acme.workers.dev".into())
+        )
+        .is_err());
 
         // Door A: resolved from the session, with the password this computer holds.
         let (url, current) =
@@ -4715,9 +5029,13 @@ mod tests {
         );
 
         // A real workers.dev address goes on to read the account's bindings.
-        confirm_target_is_a_brain("https://second-brain.demo.workers.dev", &session, Locale::En)
-            .await
-            .expect("the demo account's bindings look like a brain");
+        confirm_target_is_a_brain(
+            "https://second-brain.demo.workers.dev",
+            &session,
+            Locale::En,
+        )
+        .await
+        .expect("the demo account's bindings look like a brain");
     }
 
     /// …and a Worker that is not a brain is refused, however right its account is.
@@ -4742,9 +5060,7 @@ mod tests {
     /// two is asserted at the bottom.
     #[test]
     fn a_worker_that_is_not_a_brain_is_refused_however_right_its_account_is() {
-        let vectorize = |index: &str| {
-            serde_json::json!({ "type": "vectorize", "name": "VECTORIZE", "index_name": index })
-        };
+        let vectorize = |index: &str| serde_json::json!({ "type": "vectorize", "name": "VECTORIZE", "index_name": index });
         let d1 = || serde_json::json!({ "type": "d1", "name": "DB", "database_id": "abc" });
         let kv = || serde_json::json!({ "type": "kv_namespace", "name": "OAUTH_KV" });
         let a_brains_index = brain_index_names()
@@ -4754,7 +5070,10 @@ mod tests {
 
         for (what, bindings) in [
             ("a Worker with no bindings at all", vec![]),
-            ("their own API, with a database and no vector index", vec![d1(), kv()]),
+            (
+                "their own API, with a database and no vector index",
+                vec![d1(), kv()],
+            ),
             (
                 "their own search Worker, on an index of its own",
                 vec![d1(), vectorize("acme-docs-vectors")],
@@ -4914,8 +5233,10 @@ mod tests {
         // The same channel as every other step. A different event name drops the
         // row silently — the window is listening on one name and nothing errors.
         assert!(
-            body[..running].contains(r#"app.emit(
-            "setup-progress","#),
+            body[..running].contains(
+                r#"app.emit(
+            "setup-progress","#
+            ),
             "the local step is emitted on a channel the rotation screen is not \
              listening to"
         );
@@ -5042,10 +5363,7 @@ mod tests {
     fn ipc_window_openers_are_async_to_avoid_webview2_deadlock() {
         let src = include_str!("commands.rs");
         for (signature, must_call) in [
-            (
-                "pub async fn open_dashboard(",
-                "open_dashboard_impl",
-            ),
+            ("pub async fn open_dashboard(", "open_dashboard_impl"),
             (
                 "pub async fn open_dashboard_integrations(",
                 "windows::open_wrapper_window_integrations",
@@ -5066,10 +5384,7 @@ mod tests {
                 "pub async fn begin_password_change(",
                 "windows::open_setup_window",
             ),
-            (
-                "pub async fn logout(",
-                "perform_logout",
-            ),
+            ("pub async fn logout(", "perform_logout"),
         ] {
             let body = fn_body(src, signature);
             assert!(
@@ -5237,7 +5552,9 @@ mod tests {
     #[test]
     fn the_worker_update_resolves_its_account_through_the_shared_helper() {
         let src = include_str!("commands.rs");
-        let start = src.find("pub async fn start_worker_update").expect("the command");
+        let start = src
+            .find("pub async fn start_worker_update")
+            .expect("the command");
         let body = &src[start..];
         let body = &body[..body.find("\n}\n").expect("end of fn")];
 
@@ -5309,8 +5626,12 @@ mod tests {
         // index is the case that matters and no demo brain here can be made to
         // report one, so this is the reachable half of it.
         assert_eq!(
-            password_opens_brain(&format!("{}/not-a-route", brain.base_url()), PASSWORD, Locale::En)
-                .await,
+            password_opens_brain(
+                &format!("{}/not-a-route", brain.base_url()),
+                PASSWORD,
+                Locale::En
+            )
+            .await,
             Ok(true),
             "the re-check answered \"your password does not work\" about a brain \
              that had just accepted it, because it asked whether the brain was \
@@ -5381,7 +5702,10 @@ mod tests {
             i18n::t(Locale::En, Key::ErrorBrainHttpStatus),
             "a backend status is logged internally; the UI receives only its stable localized key"
         );
-        assert!(!refused.contains("401"), "leaked a raw status code: {refused}");
+        assert!(
+            !refused.contains("401"),
+            "leaked a raw status code: {refused}"
+        );
 
         // …and a brain that could not be reached at all says something else
         // again, because the two send the user to different places.
@@ -5428,20 +5752,37 @@ mod hooks_tests {
             (Some("something unknown"), true),
         ] {
             let ran = std::sync::atomic::AtomicBool::new(false);
-            let outcome = tauri::async_runtime::block_on(install_cli_or_demo(true, name.map(String::from), || async {
-                ran.store(true, std::sync::atomic::Ordering::SeqCst);
-                Outcome::Failed
-            }));
-            assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "{name:?}: the install ran in a dry run");
+            let outcome = tauri::async_runtime::block_on(install_cli_or_demo(
+                true,
+                name.map(String::from),
+                || async {
+                    ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Outcome::Failed
+                },
+            ));
+            assert!(
+                !ran.load(std::sync::atomic::Ordering::SeqCst),
+                "{name:?}: the install ran in a dry run"
+            );
             assert_eq!(outcome.is_installed(), expected, "{name:?}");
         }
         assert_eq!(demo_cli_outcome(Some("offline")), Outcome::Offline);
-        assert_eq!(demo_cli_outcome(Some("needsNewerMac")), Outcome::NeedsNewerMac);
-        assert_eq!(demo_cli_outcome(Some("needsNewerLinux")), Outcome::NeedsNewerLinux);
+        assert_eq!(
+            demo_cli_outcome(Some("needsNewerMac")),
+            Outcome::NeedsNewerMac
+        );
+        assert_eq!(
+            demo_cli_outcome(Some("needsNewerLinux")),
+            Outcome::NeedsNewerLinux
+        );
         assert_eq!(demo_cli_outcome(Some("cantRun")), Outcome::CantRun);
         assert_eq!(demo_cli_outcome(Some("failed")), Outcome::Failed);
         // Outside a dry run the real install is what answers.
-        let real = tauri::async_runtime::block_on(install_cli_or_demo(false, Some("offline".into()), || async { Outcome::Failed }));
+        let real = tauri::async_runtime::block_on(install_cli_or_demo(
+            false,
+            Some("offline".into()),
+            || async { Outcome::Failed },
+        ));
         assert_eq!(real, Outcome::Failed);
     }
 
@@ -5450,10 +5791,19 @@ mod hooks_tests {
     fn cli_outcomes_cross_to_the_webview_as_tagged_camel_case() {
         use cli_install::Outcome;
         let json = |o: &Outcome| serde_json::to_value(o).unwrap();
-        assert_eq!(json(&Outcome::NeedsNewerMac), serde_json::json!({"status": "needsNewerMac"}));
-        assert_eq!(json(&Outcome::CantRun), serde_json::json!({"status": "cantRun"}));
         assert_eq!(
-            json(&Outcome::Installed { location: "/x/brain".into(), reachable: true }),
+            json(&Outcome::NeedsNewerMac),
+            serde_json::json!({"status": "needsNewerMac"})
+        );
+        assert_eq!(
+            json(&Outcome::CantRun),
+            serde_json::json!({"status": "cantRun"})
+        );
+        assert_eq!(
+            json(&Outcome::Installed {
+                location: "/x/brain".into(),
+                reachable: true
+            }),
             serde_json::json!({"status": "installed", "location": "/x/brain", "reachable": true})
         );
     }
@@ -5462,8 +5812,14 @@ mod hooks_tests {
     fn hooks_outcomes_say_whether_trying_again_helps() {
         use node_runtime::{CantRun, Failure};
         // Worth another click: offline, or a failure that was not about this computer.
-        assert_eq!(HooksOutcome::from_runtime_failure(Failure::Offline), HooksOutcome::RuntimeOffline);
-        assert_eq!(HooksOutcome::from_runtime_failure(Failure::Other), HooksOutcome::Failed);
+        assert_eq!(
+            HooksOutcome::from_runtime_failure(Failure::Offline),
+            HooksOutcome::RuntimeOffline
+        );
+        assert_eq!(
+            HooksOutcome::from_runtime_failure(Failure::Other),
+            HooksOutcome::Failed
+        );
         // Not worth it: each says what is true instead.
         assert_eq!(
             HooksOutcome::from_runtime_failure(Failure::CantRun(CantRun::MacTooOld)),
@@ -5479,13 +5835,19 @@ mod hooks_tests {
         );
         // A damaged or unreadable credentials file is permanent; a failed write is not.
         let unreadable = cli_config::CliConfigError::Unreadable(std::io::Error::other("x"));
-        assert_eq!(HooksOutcome::from_config_error(&unreadable), HooksOutcome::NeedsAttention);
+        assert_eq!(
+            HooksOutcome::from_config_error(&unreadable),
+            HooksOutcome::NeedsAttention
+        );
         assert_eq!(
             HooksOutcome::from_config_error(&cli_config::CliConfigError::Malformed),
             HooksOutcome::NeedsAttention
         );
         let write = cli_config::CliConfigError::Io(std::io::Error::other("disk full"));
-        assert_eq!(HooksOutcome::from_config_error(&write), HooksOutcome::Failed);
+        assert_eq!(
+            HooksOutcome::from_config_error(&write),
+            HooksOutcome::Failed
+        );
     }
 
     /// The names the webview switches on (installer/src/shared.ts).
@@ -5503,7 +5865,13 @@ mod hooks_tests {
             HooksOutcome::OtherBrain,
         ]
         .iter()
-        .map(|o| serde_json::to_value(o).unwrap().as_str().unwrap().to_string())
+        .map(|o| {
+            serde_json::to_value(o)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect();
         assert_eq!(
             names,
@@ -5519,9 +5887,18 @@ mod hooks_tests {
                 "otherBrain",
             ]
         );
-        assert_eq!(serde_json::to_value(node_runtime::CantRun::MacTooOld).unwrap(), "macTooOld");
-        assert_eq!(serde_json::to_value(node_runtime::CantRun::LinuxTooOld).unwrap(), "linuxTooOld");
-        assert_eq!(serde_json::to_value(node_runtime::CantRun::Other).unwrap(), "other");
+        assert_eq!(
+            serde_json::to_value(node_runtime::CantRun::MacTooOld).unwrap(),
+            "macTooOld"
+        );
+        assert_eq!(
+            serde_json::to_value(node_runtime::CantRun::LinuxTooOld).unwrap(),
+            "linuxTooOld"
+        );
+        assert_eq!(
+            serde_json::to_value(node_runtime::CantRun::Other).unwrap(),
+            "other"
+        );
     }
 
     /// Old runtime versions are only deleted by a Connect that finished and
@@ -5545,7 +5922,11 @@ mod hooks_tests {
     fn the_download_note_is_only_for_a_download_that_will_happen() {
         assert_eq!(download_mb_if_needed(true, false, false), None);
         assert_eq!(download_mb_if_needed(false, true, false), None);
-        assert_eq!(download_mb_if_needed(false, false, true), None, "blocked computers download nothing");
+        assert_eq!(
+            download_mb_if_needed(false, false, true),
+            None,
+            "blocked computers download nothing"
+        );
     }
 
     #[test]
@@ -5553,7 +5934,10 @@ mod hooks_tests {
         let system = NodeChoice::System(Some("/usr/local/bin/node".into()));
         assert_eq!(system.private(), None);
         let private = NodeChoice::Private("/data/runtime/node-v1/bin/node".into());
-        assert_eq!(private.private(), Some(std::path::Path::new("/data/runtime/node-v1/bin/node")));
+        assert_eq!(
+            private.private(),
+            Some(std::path::Path::new("/data/runtime/node-v1/bin/node"))
+        );
     }
 
     /// What the installers are told to register. Off Windows nothing changes:
@@ -5564,9 +5948,15 @@ mod hooks_tests {
     #[test]
     fn the_registered_node_is_unchanged_off_windows() {
         let system = NodeChoice::System(Some("/usr/local/bin/node".into()));
-        assert_eq!(system.registered(), Some(std::path::PathBuf::from("/usr/local/bin/node")));
+        assert_eq!(
+            system.registered(),
+            Some(std::path::PathBuf::from("/usr/local/bin/node"))
+        );
         assert_eq!(NodeChoice::System(None).registered(), None);
         let private = NodeChoice::Private("/data/runtime/node-v1/bin/node".into());
-        assert_eq!(private.registered(), Some(std::path::PathBuf::from("/data/runtime/node-v1/bin/node")));
+        assert_eq!(
+            private.registered(),
+            Some(std::path::PathBuf::from("/data/runtime/node-v1/bin/node"))
+        );
     }
 }

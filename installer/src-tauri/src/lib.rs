@@ -25,6 +25,7 @@ mod password_check;
 mod rotate;
 mod secure_store;
 mod settings;
+mod setup_journal;
 mod version;
 mod windows;
 mod worker_bundle;

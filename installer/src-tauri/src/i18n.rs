@@ -52,7 +52,7 @@ fn windows_ui_language() -> Option<Locale> {
     extern "system" {
         fn GetUserDefaultUILanguage() -> u16;
     }
-  // Italian primary language id is 0x10 (it-IT 0x0410, it-CH 0x0810).
+    // Italian primary language id is 0x10 (it-IT 0x0410, it-CH 0x0810).
     let lang = unsafe { GetUserDefaultUILanguage() };
     if lang & 0x3FF == 0x10 {
         Some(Locale::It)
@@ -170,6 +170,8 @@ pub enum Key {
     ErrorNeedsHttps,
     GuardExistingBrain,
     GuardNameConflict,
+    GuardUnfinishedSetup,
+    GuardTeamStorage,
     ErrorInvalidLocale,
     ResourceKindMemoryStorage,
     ResourceKindSmartSearch,
@@ -377,6 +379,12 @@ would send your new password unprotected."
         (Locale::En, Key::GuardExistingBrain) => "We found your existing Second Brain. Connect to it with its password or a team sign-in token.",
         (Locale::En, Key::GuardNameConflict) => {
             "This Cloudflare account already contains {kind} with the name this installer needs. Nothing was changed. Choose another account or go back."
+        }
+        (Locale::En, Key::GuardUnfinishedSetup) => {
+            "Setup didn't finish. This account still has storage from that attempt."
+        }
+        (Locale::En, Key::GuardTeamStorage) => {
+            "This storage looks like a team Second Brain. Finishing setup from here is not offered, so team access stays as it is."
         }
         (Locale::En, Key::ErrorInvalidLocale) => {
             "We couldn't change the app language. Try again."
@@ -590,6 +598,12 @@ sicuro del dispositivo."
         (Locale::It, Key::GuardNameConflict) => {
             "Questo account Cloudflare contiene già {kind} con il nome richiesto dall'installer. Non è stato modificato nulla. Scegli un altro account oppure torna indietro."
         }
+        (Locale::It, Key::GuardUnfinishedSetup) => {
+            "La configurazione non è terminata. Questo account ha ancora lo spazio di memoria di quel tentativo."
+        }
+        (Locale::It, Key::GuardTeamStorage) => {
+            "Questo spazio sembra appartenere a un Second Brain di team. Da qui non è possibile completare la configurazione, così l'accesso del team resta invariato."
+        }
         (Locale::It, Key::ErrorInvalidLocale) => {
             "Non è stato possibile cambiare la lingua dell'app. Riprova."
         }
@@ -724,7 +738,7 @@ mod tests {
             ErrorOpenCodeConfigNotPlainJson,
             ErrorCodexConfigNotToml,
             ErrorCliConfigFailed,
-                    ErrorClipboardFailed,
+            ErrorClipboardFailed,
             ErrorOpenWindowFailed,
             ErrorCfNoAccount,
             ErrorCfSignInFirst,
@@ -758,6 +772,8 @@ mod tests {
             ErrorNeedsHttps,
             GuardExistingBrain,
             GuardNameConflict,
+            GuardUnfinishedSetup,
+            GuardTeamStorage,
             ErrorInvalidLocale,
             ResourceKindMemoryStorage,
             ResourceKindSmartSearch,
@@ -782,7 +798,11 @@ mod tests {
     fn t_fmt_replaces_placeholders() {
         let s = t_fmt(Locale::En, Key::ErrorPasswordTooShort, &[("min", "12")]);
         assert!(s.contains("12"));
-        let s = t_fmt(Locale::It, Key::WorkerUpdateMessage, &[("version", "1.2.3")]);
+        let s = t_fmt(
+            Locale::It,
+            Key::WorkerUpdateMessage,
+            &[("version", "1.2.3")],
+        );
         assert!(s.contains("1.2.3"));
     }
 
