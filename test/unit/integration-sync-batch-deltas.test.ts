@@ -86,7 +86,7 @@ describe("Notion sync: in-batch reads see earlier deltas", () => {
     expect((await loadIntegration({ OAUTH_KV: kv }, "notion"))!.itemMap).toEqual({});
   });
 
-  it("a page re-created earlier in the run is deleted by its NEW entry id, not the obsolete one", async () => {
+  it("a missing mirror is skipped rather than re-created, then an archive in the same listing deletes the mapped id", async () => {
     const kv = makeMemoryKV();
     await kv.put("integrations:notion", JSON.stringify(seed("notion", { p: { entryId: "old", version: "v0" } })));
     // Listed live (changed) and archived (delete signal) in one listing.
@@ -97,14 +97,42 @@ describe("Notion sync: in-batch reads see earlier deltas", () => {
         : { results: [], has_more: false },
     })));
     const s = store();
-    s.updateEntry.mockResolvedValue("not_found"); // mirror gone out-of-band: re-create
+    s.updateEntry.mockResolvedValue("not_found"); // owner deleted the memory
 
     const out = await notionProvider.sync({ OAUTH_KV: kv }, s);
 
-    expect(out).toMatchObject({ ok: true, created: 1, deleted: 1 });
+    expect(out).toMatchObject({ ok: true, created: 0, skipped: 1, deleted: 1 });
+    expect(s.createEntry).not.toHaveBeenCalled();
     expect(s.deleteEntry).toHaveBeenCalledTimes(1);
-    expect(s.deleteEntry).toHaveBeenCalledWith("e-1");
+    expect(s.deleteEntry).toHaveBeenCalledWith("old");
     expect((await loadIntegration({ OAUTH_KV: kv }, "notion"))!.itemMap).toEqual({});
+  });
+
+  it("a failed restored-id lookup does not abort the sync", async () => {
+    const kv = makeMemoryKV();
+    await kv.put("integrations:notion", JSON.stringify(seed("notion", {
+      p1: { entryId: "gone", version: "v1", skipped: true },
+    })));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => url.endsWith("/search")
+        ? { results: [page("p1", "v1"), page("p2", "v1")], has_more: false }
+        : { results: [], has_more: false },
+    })));
+    const s = store();
+    (s as { liveEntryIds?: (ids: string[]) => Promise<string[]> }).liveEntryIds = vi.fn(async () => {
+      throw new Error("d1 unavailable");
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const out = await notionProvider.sync({ OAUTH_KV: kv }, s);
+
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+    expect(out).toMatchObject({ ok: true, created: 1, updated: 0, skipped: 0 });
+    expect(s.createEntry).toHaveBeenCalledTimes(1);
+    expect((await loadIntegration({ OAUTH_KV: kv }, "notion"))!.itemMap.p1).toMatchObject({ entryId: "gone", skipped: true });
+    expect((await loadIntegration({ OAUTH_KV: kv }, "notion"))!.itemMap.p2).toMatchObject({ entryId: "e-1" });
   });
 });
 
@@ -212,5 +240,40 @@ describe("calendar sync: an event whose UID is an inherited object name", () => 
     expect(out).toMatchObject({ ok: true, created: 0, updated: 1 });
     expect(s.updateEntry).toHaveBeenCalledWith("old", expect.any(String)); // not undefined
     expect(s.createEntry).not.toHaveBeenCalled();
+  });
+});
+
+describe("calendar sync: a failed restored-id lookup", () => {
+  it("does not abort the sync", async () => {
+    const kv = makeMemoryKV();
+    const now = Date.now();
+    const fmt = (t: number) => new Date(t).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+    const ics = [
+      "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
+      "BEGIN:VEVENT", "UID:kept@test", `DTSTAMP:${fmt(now)}`, `DTSTART:${fmt(now + 3 * DAY_MS)}`,
+      `DTEND:${fmt(now + 3 * DAY_MS + 3600_000)}`, "SUMMARY:Kept", "END:VEVENT",
+      "BEGIN:VEVENT", "UID:fresh@test", `DTSTAMP:${fmt(now)}`, `DTSTART:${fmt(now + 4 * DAY_MS)}`,
+      `DTEND:${fmt(now + 4 * DAY_MS + 3600_000)}`, "SUMMARY:Fresh", "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    await kv.put("integrations:calendar-google", JSON.stringify(seed("calendar-google", {
+      "kept@test": { entryId: "gone", version: "stale", skipped: true },
+    })));
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => ics })));
+    const s = store();
+    s.updateEntry.mockResolvedValue("not_found");
+    (s as { liveEntryIds?: (ids: string[]) => Promise<string[]> }).liveEntryIds = vi.fn(async () => {
+      throw new Error("d1 unavailable");
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const provider = makeCalendarProvider({ id: "calendar-google", name: "Google Calendar", connectLabel: "", connectPlaceholder: "", connectHint: "" });
+
+    const out = await provider.sync({ OAUTH_KV: kv }, s);
+
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+    expect(out).toMatchObject({ ok: true, created: 1, skipped: 1 });
+    expect(s.createEntry).toHaveBeenCalledTimes(1);
+    expect((await loadIntegration({ OAUTH_KV: kv }, "calendar-google"))!.itemMap["kept@test"]).toMatchObject({ entryId: "gone", skipped: true });
   });
 });

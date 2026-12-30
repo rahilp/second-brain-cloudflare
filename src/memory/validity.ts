@@ -12,10 +12,10 @@ import type { Config } from "../config";
 import type { MemoryStatus } from "./status";
 import { zonedTimeMs } from "../when/timezone";
 import { edgeEndpointsReadableSql } from "../graph/edges";
-import { RETRACTED_SOURCE_TAG } from "../tags/system";
+import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG, digestMarkerId, stripDigestMarker } from "../tags/system";
 
-export { RETRACTED_SOURCE_TAG };
-import { buildDerivedSnapshot, changesOf, Params, pruneStatement, snapshotStatement } from "./versions";
+export { RETRACTED_SOURCE_TAG, DIGEST_RETIRED_TAG };
+import { buildDerivedSnapshot, buildDerivedSnapshotFull, changesOf, Params, pruneStatement, snapshotStatement } from "./versions";
 import { buildStandingCache, standingTouched } from "../standing/cache";
 // This used to hand-roll its own quarantine:-prefix LIKE check instead of the shared exact-match
 // notHeldSqlFor (the aliased form: this query joins two tag-bearing tables).
@@ -211,7 +211,7 @@ export interface HookRow { id: string; workspaceId: string }
 export type LandedGuard = (p: Params) => string;
 export interface ValidityChange { id: string; preview: string; by: string; until: number | null }
 /** A memory built on a retracted one (T-0089.2.4 cascade), flagged or unflagged by a hook. */
-export interface DependentChange { id: string; by: string; demoted: boolean }
+export interface DependentChange { id: string; by: string; demoted: boolean; hidden?: boolean }
 /** What one hook changed, read back from its batch results. */
 export interface HookResult { restored: ValidityChange[]; reclosed: ValidityChange[]; flagged: DependentChange[]; unflagged: DependentChange[] }
 export interface ValidityHook {
@@ -253,7 +253,7 @@ const dependentsOf = (pairs: string) =>
 const builtOn = (p: Params, pairs: string, d: string, landed: LandedGuard) =>
   // scope-checked: x is one of the caller's authorized rows (pairs pin id and workspace), d shares its workspace
   `(SELECT x.id FROM entries x
-     WHERE x.id IN ${ids(pairs)} AND ${authorized(pairs, "x")} AND x.workspace_id = ${d}.workspace_id AND x.id <> ${d}.id
+     WHERE x.id IN ${ids(pairs)} AND ${authorized(pairs, "x")} AND +x.workspace_id = ${d}.workspace_id AND x.id <> ${d}.id
        AND (EXISTS (SELECT 1 FROM edges g WHERE g.source_id = ${d}.id AND g.target_id = x.id AND g.type IN ('drawn_from', 'caused_by'))
             OR (${d}.id = ${digestOf("x")} AND x.tags LIKE '%"rolled-up"%' AND ${d}.tags LIKE '%"synthesized"%'))
        AND (${landed(p)})
@@ -270,8 +270,17 @@ function readChanged(results: D1Result[], index: number): ValidityChange[] {
   return rows.map(r => ({ id: r.id, preview: r.preview ?? "", by: r.by_id ?? "", until: r.until_ms ?? null }));
 }
 function readDependents(results: D1Result[], index: number): DependentChange[] {
-  const rows = (results[index]?.results ?? []) as { id: string; by_id: string | null; demoted: number | null }[];
-  return rows.map(r => ({ id: r.id, by: r.by_id ?? "", demoted: r.demoted === 1 }));
+  const rows = (results[index]?.results ?? []) as { id: string; by_id: string | null; demoted: number | null; tags?: string | null; source?: string | null }[];
+  return rows.map(r => {
+    let tags: string[] = [];
+    try { tags = JSON.parse(r.tags ?? "[]"); } catch { /* unparsable tags cannot hide the row */ }
+    const hidden = tags.includes(DIGEST_RETIRED_TAG) || ((r.source ?? "") === "system"
+      && tags.includes(RETRACTED_SOURCE_TAG)
+      && (tags.includes("synthesized") || tags.includes("auto-insight"))
+      && !tags.includes("user-edited")
+      && !tags.includes("status:canonical"));
+    return { id: r.id, by: r.by_id ?? "", demoted: r.demoted === 1, hidden };
+  });
 }
 
 /**
@@ -344,8 +353,9 @@ export function retractionHook(
 /**
  * The cascade (T-0089.2.4, D2.4): every memory built on a retracted row, one hop, same workspace, at
  * most CASCADE_LIMIT, gets the `retracted-source` tag; a system-derived one is also demoted to draft.
- * Flag, never block. One status version per (dependent, retracted source), cause retraction, so undo
- * knows every source a flag stands for. [snapshot, update, prune].
+ * Untrusted system digests are then hidden from agent reads, and their remaining sources are released
+ * so a later digest can rebuild without the retracted memory. One status version per (dependent, retracted source), cause retraction, so undo
+ * knows every source a flag stands for. [snapshot, update, prune, then source release].
  */
 function flagStatements(env: Env, pairsJson: string, landed: LandedGuard, change: ChangeContext, cfg: Readonly<Config>, now: number): D1PreparedStatement[] {
   const nonce = crypto.randomUUID();
@@ -371,21 +381,336 @@ function flagStatements(env: Env, pairsJson: string, landed: LandedGuard, change
   const up = new Params();
   const pairs = up.add(pairsJson);
   const flagged = `json_insert(e.tags, '$[#]', '${RETRACTED_SOURCE_TAG}')`;
-  const drafted = `(SELECT json_group_array(value) FROM (SELECT value FROM json_each(e.tags) WHERE value NOT LIKE 'status:%' AND value <> '${RETRACTED_SOURCE_TAG}'
-                      UNION ALL SELECT 'status:draft' UNION ALL SELECT '${RETRACTED_SOURCE_TAG}'))`;
+  const hideableNow = (d: string) =>
+    `${d}.source = 'system' AND ${d}.tags LIKE '%"synthesized"%'
+     AND ${d}.tags NOT LIKE '%"status:canonical"%' AND ${d}.tags NOT LIKE '%"user-edited"%'`;
+  const drafted = `(SELECT json_group_array(value) FROM (SELECT value FROM json_each(e.tags) WHERE value NOT LIKE 'status:%' AND value <> '${RETRACTED_SOURCE_TAG}' AND value <> '${DIGEST_RETIRED_TAG}'
+                      UNION ALL SELECT 'status:draft' UNION ALL SELECT '${RETRACTED_SOURCE_TAG}'
+                      UNION ALL SELECT '${DIGEST_RETIRED_TAG}' WHERE ${hideableNow("e")}))`;
+  const nextTags = `CASE
+         WHEN json_extract(${NEWEST_META("e")}, '$.demoted') = 1 THEN ${drafted}
+         WHEN e.tags LIKE '%"${RETRACTED_SOURCE_TAG}"%' THEN e.tags
+         ELSE ${flagged} END`;
   // versioning: snapshot
   // scope-checked: only rows whose newest version is this cascade's own (nonce), found through the authorized pairs
   const updateSql = `UPDATE entries AS e SET tags = CASE
-         WHEN json_extract(${NEWEST_META("e")}, '$.demoted') = 1 THEN ${drafted}
-         WHEN e.tags LIKE '%"${RETRACTED_SOURCE_TAG}"%' THEN e.tags
-         ELSE ${flagged} END
+         WHEN ${hideableNow("e")} AND (${nextTags}) NOT LIKE '%"${DIGEST_RETIRED_TAG}"%'
+           THEN json_insert(${nextTags}, '$[#]', '${DIGEST_RETIRED_TAG}')
+         ELSE ${nextTags} END
      WHERE e.id IN ${dependentsOf(pairs)} AND json_extract(${NEWEST_META("e")}, '$.nonce') = ${up.add(nonce)}
-     RETURNING id, json_extract(${NEWEST_META("entries")}, '$.retracted') AS by_id, json_extract(${NEWEST_META("entries")}, '$.demoted') AS demoted`;
+     RETURNING id, json_extract(${NEWEST_META("entries")}, '$.retracted') AS by_id, json_extract(${NEWEST_META("entries")}, '$.demoted') AS demoted, tags, source`;
   return [
     env.DB.prepare(snapshot.sql).bind(...snapshot.bindings),
     env.DB.prepare(updateSql).bind(...up.values()),
     hookPrune(env, (_p, pairs) => dependentsOf(pairs), pairsJson, nonce, cfg),
+    ...releaseHiddenDigestSources(env, pairsJson, nonce, change, cfg, now),
   ];
+}
+
+/** Untrusted system digest the cascade just tagged: hide it and release its sources. */
+const hideableDigest = (d: string) =>
+  `${d}.source = 'system' AND ${d}.tags LIKE '%"synthesized"%'
+   AND ${d}.tags LIKE '%"${DIGEST_RETIRED_TAG}"%' AND ${d}.tags NOT LIKE '%"status:canonical"%'
+   AND ${d}.tags NOT LIKE '%"user-edited"%'`;
+
+/**
+ * After the cascade tags an untrusted system digest, release its remaining live sources
+ * so the next nightly run can rebuild without the retracted memory. Snapshot stores the
+ * full prior content, because stripping the `[Digest: <id>]` line is not a delta.
+ */
+function releaseHiddenDigestSources(
+  env: Env, pairsJson: string, flagNonce: string, change: ChangeContext, cfg: Readonly<Config>, now: number,
+): D1PreparedStatement[] {
+  const nonce = crypto.randomUUID();
+  const hiddenDigestIds = (pairs: string) =>
+    // scope-checked: dependents of the authorized retracted rows, pinned by dependentsOf
+    `(SELECT d.id FROM entries d WHERE d.id IN ${dependentsOf(pairs)} AND ${hideableDigest("d")}
+       AND json_extract(${NEWEST_META("d")}, '$.nonce') = '${flagNonce}')`;
+  const remainingOfHidden = (s: string, pairs: string) =>
+    // scope-checked: remaining sources of those dependent digests, same workspace as the digest
+    `${s}.id IN (
+       SELECT src.id FROM entries src, entries d
+        WHERE d.id IN ${hiddenDigestIds(pairs)} AND src.workspace_id = d.workspace_id
+          AND instr(src.content, '[Digest: ' || d.id || ']') > 0
+          AND src.tags LIKE '%"rolled-up"%')`;
+  const snapshot = buildDerivedSnapshotFull({
+    reason: "rollup", change, now,
+    meta: p => {
+      const pairs = p.add(pairsJson);
+      // scope-checked: digest d is a dependent of the authorized retracted rows, same workspace as source e
+      // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+      return `json_object('cause', 'digest-release', 'nonce', ${p.add(nonce)}, 'digest',
+        (SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(pairs)} AND +d.workspace_id = e.workspace_id
+           AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1))`;
+    },
+    where: p => {
+      const pairs = p.add(pairsJson);
+      // scope-checked: remaining sources of a digest this cascade just flagged, found through dependentsOf
+      return `WHERE ${remainingOfHidden("e", pairs)}`;
+    },
+  });
+  const up = new Params();
+  const pairs = up.add(pairsJson);
+  // scope-checked: digest d is a dependent of the authorized retracted rows, same workspace as source e
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const digestId = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(pairs)} AND +d.workspace_id = e.workspace_id
+                     AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
+  // versioning: snapshot
+  // scope-checked: only rows whose newest version is this release's own (nonce)
+  const updateSql = `UPDATE entries AS e SET
+       updated_at = ${up.add(now)},
+       tags = (SELECT json_group_array(value) FROM json_each(e.tags) WHERE value <> 'rolled-up'),
+       content = replace(e.content, char(10) || char(10) || '[Digest: ' || ${digestId} || ']', '')
+     WHERE ${remainingOfHidden("e", pairs)} AND json_extract(${NEWEST_META("e")}, '$.nonce') = ${up.add(nonce)}`;
+  const trashSnap = new Params();
+  const trashSnapPairs = trashSnap.add(pairsJson);
+  // scope-checked: trash rows of sources of a digest this cascade just retired, same workspace as the digest
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const trashSnapDigest = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(trashSnapPairs)} AND +d.workspace_id = t.workspace_id
+                     AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
+  // Full prior content: stripping the digest line is not a delta, and a later append's
+  // prior_length describes the pre-strip text. Written before the trash UPDATE below.
+  // scope-checked: trash sources of a digest this cascade just retired, pinned to that digest's workspace
+  const trashSnapSql = `INSERT INTO entry_versions (entry_id, workspace_id, seq, content, prior_length, prior_length_utf16, tags, state, actor_id, channel, reason, meta, valid_from, created_at)
+     SELECT t.id, t.workspace_id,
+            COALESCE((SELECT MAX(v.seq) FROM entry_versions v WHERE v.entry_id = t.id), 0) + 1,
+            t.content, NULL, NULL,
+            json_extract(t.row_json, '$.tags'),
+            json_object('when_at', json_extract(t.row_json, '$.when_at'), 'when_kind', json_extract(t.row_json, '$.when_kind'),
+                        'when_source', json_extract(t.row_json, '$.when_source'), 'when_label', json_extract(t.row_json, '$.when_label'),
+                        'valid_from', json_extract(t.row_json, '$.valid_from'), 'valid_until', json_extract(t.row_json, '$.valid_until')),
+            ${trashSnap.add(change.actorId)}, ${trashSnap.add(change.channel)}, 'rollup',
+            json_object('cause', 'digest-release', 'nonce', ${trashSnap.add(nonce)}, 'digest', ${trashSnapDigest}),
+            COALESCE((SELECT v.created_at FROM entry_versions v WHERE v.entry_id = t.id AND v.seq = (SELECT MAX(x.seq) FROM entry_versions x WHERE x.entry_id = t.id)),
+                     json_extract(t.row_json, '$.created_at')),
+            MAX(${trashSnap.add(now)}, COALESCE((SELECT v.created_at FROM entry_versions v WHERE v.entry_id = t.id AND v.seq = (SELECT MAX(x.seq) FROM entry_versions x WHERE x.entry_id = t.id)),
+                     json_extract(t.row_json, '$.created_at')))
+       FROM entries_trash t
+      WHERE t.id IN (
+        SELECT src.id FROM entries_trash src, entries d
+         WHERE d.id IN ${hiddenDigestIds(trashSnapPairs)} AND src.workspace_id = d.workspace_id
+           AND instr(src.content, '[Digest: ' || d.id || ']') > 0
+           AND json_extract(src.row_json, '$.tags') LIKE '%"rolled-up"%')`;
+  const trash = new Params();
+  const trashPairs = trash.add(pairsJson);
+  // scope-checked: trash rows of sources of a digest this cascade just retired, same workspace as the digest
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const trashDigestId = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(trashPairs)} AND +d.workspace_id = t.workspace_id
+                     AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
+  // scope-checked: trash sources of a digest this cascade just retired, pinned to that digest's workspace. '' || keeps tags a string: D1 would store an array, which restore reads as no tags
+  const trashSql = `UPDATE entries_trash AS t SET
+       content = replace(t.content, char(10) || char(10) || '[Digest: ' || ${trashDigestId} || ']', ''),
+       row_json = json_set(t.row_json, '$.tags', '' || (SELECT json_group_array(value) FROM json_each(json_extract(t.row_json, '$.tags')) WHERE value <> 'rolled-up'))
+     WHERE t.id IN (
+       SELECT src.id FROM entries_trash src, entries d
+        WHERE d.id IN ${hiddenDigestIds(trashPairs)} AND src.workspace_id = d.workspace_id
+          AND instr(src.content, '[Digest: ' || d.id || ']') > 0
+          AND json_extract(src.row_json, '$.tags') LIKE '%"rolled-up"%')`;
+  return [
+    env.DB.prepare(snapshot.sql).bind(...snapshot.bindings),
+    env.DB.prepare(updateSql).bind(...up.values()),
+    env.DB.prepare(trashSnapSql).bind(...trashSnap.values()),
+    env.DB.prepare(trashSql).bind(...trash.values()),
+    pruneByNonce(env, nonce, cfg),
+  ];
+}
+
+/** Digests one nightly cleanup may retire. The probe stays one read when none are waiting. */
+export const LEGACY_DIGEST_RETIRE_LIMIT = 8;
+
+/**
+ * Digests flagged `retracted-source` before `digest-retired` existed are hidden, but their
+ * sources stay rolled up. Retire a bounded batch and release those sources the same way the
+ * cascade does. Trusted and user-edited digests are left alone.
+ */
+export async function retireLegacyHiddenDigests(
+  env: Env, change: ChangeContext, cfg: Readonly<Config>, workspaceId?: string | null,
+): Promise<number> {
+  const find = new Params();
+  // +workspace_id keeps a sliced probe on idx_entries_source instead of a workspace scan.
+  const slice = workspaceId != null ? ` AND +workspace_id = ${find.add(workspaceId)}` : "";
+  const found = await env.DB.prepare(
+    // scope-exempt: cron: nightly cleanup of digests hidden before digest-retired existed; the workspace slice, when the run has one, is in the predicate
+    `SELECT id FROM entries
+      WHERE source = 'system' AND tags LIKE '%"synthesized"%'
+        AND tags LIKE '%"${RETRACTED_SOURCE_TAG}"%' AND tags NOT LIKE '%"${DIGEST_RETIRED_TAG}"%'
+        AND tags NOT LIKE '%"status:canonical"%' AND tags NOT LIKE '%"user-edited"%'${slice}
+      ORDER BY id LIMIT ${find.add(LEGACY_DIGEST_RETIRE_LIMIT)}`,
+  ).bind(...find.values()).all<{ id: string }>();
+  const ids = (found.results ?? []).map(r => r.id);
+  if (!ids.length) return 0;
+
+  const idsJson = JSON.stringify(ids);
+  const now = Date.now();
+  const flagNonce = crypto.randomUUID();
+  const releaseNonce = crypto.randomUUID();
+  const stillLegacy = (d: string) =>
+    `${d}.source = 'system' AND ${d}.tags LIKE '%"synthesized"%'
+     AND ${d}.tags LIKE '%"${RETRACTED_SOURCE_TAG}"%' AND ${d}.tags NOT LIKE '%"${DIGEST_RETIRED_TAG}"%'
+     AND ${d}.tags NOT LIKE '%"status:canonical"%' AND ${d}.tags NOT LIKE '%"user-edited"%'`;
+  const digestSnap = buildDerivedSnapshot({
+    reason: "status", change, now,
+    meta: () => `json_object('cause', 'digest-retire', 'nonce', '${flagNonce}')`,
+    where: p =>
+      // scope-checked: digests this cleanup just selected, pinned again by the legacy hide rule
+      `WHERE e.id IN (SELECT value FROM json_each(${p.add(idsJson)})) AND ${stillLegacy("e")}`,
+  });
+  const flag = new Params();
+  // versioning: snapshot
+  // scope-checked: only digests whose newest version is this cleanup's own flag (nonce)
+  const flagSql = `UPDATE entries AS e SET tags = json_insert(e.tags, '$[#]', '${DIGEST_RETIRED_TAG}')
+     WHERE e.id IN (SELECT value FROM json_each(${flag.add(idsJson)}))
+       AND json_extract(${NEWEST_META("e")}, '$.nonce') = ${flag.add(flagNonce)}`;
+
+  const retired = (d: string) =>
+    `${d}.id IN (SELECT value FROM json_each(?)) AND ${d}.tags LIKE '%"${DIGEST_RETIRED_TAG}"%'`;
+  const sourceSnap = buildDerivedSnapshotFull({
+    reason: "rollup", change, now,
+    // scope-checked: digest d is one this cleanup retired, same workspace as source e
+    // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+    meta: p => `json_object('cause', 'digest-release', 'nonce', ${p.add(releaseNonce)}, 'digest',
+      (SELECT d.id FROM entries d WHERE ${retired("d").replace("?", p.add(idsJson))} AND +d.workspace_id = e.workspace_id
+         AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1))`,
+    where: p => {
+      const ids = p.add(idsJson);
+      // scope-checked: rolled-up sources of the digests this cleanup just retired, same workspace
+      return `WHERE e.id IN (
+        SELECT src.id FROM entries src, entries d
+         WHERE ${retired("d").replace("?", ids)} AND src.workspace_id = d.workspace_id
+           AND instr(src.content, '[Digest: ' || d.id || ']') > 0
+           AND src.tags LIKE '%"rolled-up"%')`;
+    },
+  });
+  const up = new Params();
+  const upIds = up.add(idsJson);
+  // scope-checked: digest d is one this cleanup retired, same workspace as source e
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const digestId = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", upIds)} AND +d.workspace_id = e.workspace_id
+                     AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
+  // versioning: snapshot
+  // scope-checked: only sources whose newest version is this cleanup's own release (nonce)
+  const releaseSql = `UPDATE entries AS e SET
+       updated_at = ${up.add(now)},
+       tags = (SELECT json_group_array(value) FROM json_each(e.tags) WHERE value <> 'rolled-up'),
+       content = replace(e.content, char(10) || char(10) || '[Digest: ' || ${digestId} || ']', '')
+     WHERE e.id IN (
+       SELECT src.id FROM entries src, entries d
+        WHERE ${retired("d").replace("?", upIds)} AND src.workspace_id = d.workspace_id
+          AND instr(src.content, '[Digest: ' || d.id || ']') > 0
+          AND src.tags LIKE '%"rolled-up"%')
+       AND json_extract(${NEWEST_META("e")}, '$.nonce') = ${up.add(releaseNonce)}`;
+
+  const trashSnap = new Params();
+  const trashSnapIds = trashSnap.add(idsJson);
+  // scope-checked: trash sources of a digest this cleanup just retired, same workspace as the digest
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const trashSnapDigest = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", trashSnapIds)} AND +d.workspace_id = t.workspace_id
+                     AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
+  // scope-checked: trash sources of a digest this cleanup just retired, pinned to that digest's workspace
+  const trashSnapSql = `INSERT INTO entry_versions (entry_id, workspace_id, seq, content, prior_length, prior_length_utf16, tags, state, actor_id, channel, reason, meta, valid_from, created_at)
+     SELECT t.id, t.workspace_id,
+            COALESCE((SELECT MAX(v.seq) FROM entry_versions v WHERE v.entry_id = t.id), 0) + 1,
+            t.content, NULL, NULL,
+            json_extract(t.row_json, '$.tags'),
+            json_object('when_at', json_extract(t.row_json, '$.when_at'), 'when_kind', json_extract(t.row_json, '$.when_kind'),
+                        'when_source', json_extract(t.row_json, '$.when_source'), 'when_label', json_extract(t.row_json, '$.when_label'),
+                        'valid_from', json_extract(t.row_json, '$.valid_from'), 'valid_until', json_extract(t.row_json, '$.valid_until')),
+            ${trashSnap.add(change.actorId)}, ${trashSnap.add(change.channel)}, 'rollup',
+            json_object('cause', 'digest-release', 'nonce', ${trashSnap.add(releaseNonce)}, 'digest', ${trashSnapDigest}),
+            COALESCE((SELECT v.created_at FROM entry_versions v WHERE v.entry_id = t.id AND v.seq = (SELECT MAX(x.seq) FROM entry_versions x WHERE x.entry_id = t.id)),
+                     json_extract(t.row_json, '$.created_at')),
+            MAX(${trashSnap.add(now)}, COALESCE((SELECT v.created_at FROM entry_versions v WHERE v.entry_id = t.id AND v.seq = (SELECT MAX(x.seq) FROM entry_versions x WHERE x.entry_id = t.id)),
+                     json_extract(t.row_json, '$.created_at')))
+       FROM entries_trash t
+      WHERE t.id IN (
+        SELECT src.id FROM entries_trash src, entries d
+         WHERE ${retired("d").replace("?", trashSnapIds)} AND src.workspace_id = d.workspace_id
+           AND instr(src.content, '[Digest: ' || d.id || ']') > 0
+           AND json_extract(src.row_json, '$.tags') LIKE '%"rolled-up"%')`;
+  const trash = new Params();
+  const trashIds = trash.add(idsJson);
+  // scope-checked: trash rows of sources of a digest this cleanup just retired, same workspace as the digest
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const trashDigestId = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", trashIds)} AND +d.workspace_id = t.workspace_id
+                     AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
+  // scope-checked: trash sources of a digest this cleanup just retired, pinned to that digest's workspace. '' || keeps tags a string: D1 would store an array, which restore reads as no tags
+  const trashSql = `UPDATE entries_trash AS t SET
+       content = replace(t.content, char(10) || char(10) || '[Digest: ' || ${trashDigestId} || ']', ''),
+       row_json = json_set(t.row_json, '$.tags', '' || (SELECT json_group_array(value) FROM json_each(json_extract(t.row_json, '$.tags')) WHERE value <> 'rolled-up'))
+     WHERE t.id IN (
+       SELECT src.id FROM entries_trash src, entries d
+        WHERE ${retired("d").replace("?", trashIds)} AND src.workspace_id = d.workspace_id
+          AND instr(src.content, '[Digest: ' || d.id || ']') > 0
+          AND json_extract(src.row_json, '$.tags') LIKE '%"rolled-up"%')`;
+
+  await env.DB.batch([
+    env.DB.prepare(digestSnap.sql).bind(...digestSnap.bindings),
+    env.DB.prepare(flagSql).bind(...flag.values()),
+    env.DB.prepare(sourceSnap.sql).bind(...sourceSnap.bindings),
+    env.DB.prepare(releaseSql).bind(...up.values()),
+    env.DB.prepare(trashSnapSql).bind(...trashSnap.values()),
+    env.DB.prepare(trashSql).bind(...trash.values()),
+    hookPrune(env, (p, ids) => `(SELECT value FROM json_each(${ids}))`, idsJson, flagNonce, cfg),
+    pruneByNonce(env, releaseNonce, cfg),
+  ]);
+  return ids.length;
+}
+
+/**
+ * Restore still strips a retired digest line when the trash row was not released in place.
+ * The surviving versions describe the pre-strip text, so record that text before restore
+ * writes the shorter content back.
+ */
+export async function snapshotTrashedDigestRelease(
+  env: Env,
+  trashed: { id: string; workspace_id: string; content: string; row_json: string },
+  change: ChangeContext,
+): Promise<void> {
+  let row: Record<string, unknown> = {};
+  try { row = JSON.parse(trashed.row_json) as Record<string, unknown>; } catch { row = {}; }
+  const newest = await env.DB.prepare(
+    // scope-exempt: by-id: versions of the trash row the caller authorized
+    `SELECT seq, created_at FROM entry_versions WHERE entry_id = ? ORDER BY seq DESC LIMIT 1`,
+  ).bind(trashed.id).first<{ seq: number; created_at: number }>();
+  const floor = newest?.created_at ?? Number(row.updated_at ?? row.created_at ?? Date.now());
+  const now = Date.now();
+  const created = Math.max(now, floor);
+  const tags = typeof row.tags === "string" ? row.tags : JSON.stringify(row.tags ?? []);
+  await env.DB.prepare(
+    // scope-exempt: by-id: the trash row the caller authorized, snapshotted before its digest line is stripped
+    `INSERT INTO entry_versions (entry_id, workspace_id, seq, content, prior_length, prior_length_utf16, tags, state, actor_id, channel, reason, meta, valid_from, created_at)
+     VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, 'rollup', ?, ?, ?)`,
+  ).bind(
+    trashed.id, trashed.workspace_id, (newest?.seq ?? 0) + 1, trashed.content, tags,
+    JSON.stringify({
+      when_at: row.when_at ?? null, when_kind: row.when_kind ?? null, when_source: row.when_source ?? null,
+      when_label: row.when_label ?? null, valid_from: row.valid_from ?? null, valid_until: row.valid_until ?? null,
+    }),
+    change.actorId, change.channel, JSON.stringify({ cause: "digest-release", digest: digestMarkerId(trashed.content) }),
+    floor, created,
+  ).run();
+}
+
+/** Drop rolled-up and a retired digest's marker so a returning source is an ordinary memory. */
+export async function withoutRetiredDigestMembership(
+  env: Env, workspaceId: string, content: string, tags: string[],
+): Promise<{ content: string; tags: string[] }> {
+  const digestId = digestMarkerId(content);
+  if (!digestId || !tags.includes("rolled-up")) return { content, tags };
+  const live = await env.DB.prepare(
+    // scope-exempt: by-id: the digest named by this source's own marker, same workspace
+    `SELECT tags FROM entries WHERE id = ? AND workspace_id = ?`,
+  ).bind(digestId, workspaceId).first<{ tags: string }>();
+  const trashed = live ? null : await env.DB.prepare(
+    // scope-exempt: by-id: the digest named by this source's own marker, same workspace
+    `SELECT row_json FROM entries_trash WHERE id = ? AND workspace_id = ?`,
+  ).bind(digestId, workspaceId).first<{ row_json: string }>();
+  let digestTags: string[] = [];
+  try {
+    digestTags = JSON.parse(live?.tags ?? (trashed ? String((JSON.parse(trashed.row_json) as { tags?: string }).tags ?? "[]") : "[]"));
+  } catch { digestTags = []; }
+  if (!digestTags.includes(DIGEST_RETIRED_TAG)) return { content, tags };
+  return { content: stripDigestMarker(content, digestId), tags: tags.filter(t => t !== "rolled-up") };
 }
 
 /**
@@ -474,6 +799,16 @@ function unflagStatements(env: Env, pairsJson: string, landed: LandedGuard, chan
   ];
 }
 
+/** Prune versions this release just wrote, keyed only by its nonce. */
+function pruneByNonce(env: Env, nonce: string, cfg: Readonly<Config>): D1PreparedStatement {
+  const p = new Params();
+  // scope-exempt: by-id: rows this hook's own versions name (nonce)
+  const sql = `DELETE FROM entry_versions WHERE entry_id IN (
+       SELECT v.entry_id FROM entry_versions v WHERE v.reason = 'rollup' AND instr(v.meta, '"digest-release"') > 0 AND json_extract(v.meta, '$.nonce') = ${p.add(nonce)})
+     AND seq <= (SELECT MAX(w.seq) FROM entry_versions w WHERE w.entry_id = entry_versions.entry_id) - ${p.add(cfg.VERSION_KEEP)}`;
+  return env.DB.prepare(sql).bind(...p.values());
+}
+
 /** Prunes only the rows this hook versioned (its nonce): never another row's history. */
 function hookPrune(env: Env, candidates: (p: Params, pairs: string) => string, pairsJson: string, nonce: string, cfg: Readonly<Config>): D1PreparedStatement {
   const p = new Params();
@@ -502,14 +837,15 @@ export async function auditValidity(env: Env, change: ChangeContext, ...hooks: H
 }
 
 /** Result field every retraction entry point returns (spec 14 5.6). */
-export interface ValidityOutcome { restored: { id: string; preview: string }[]; reclosed: { id: string; preview: string }[]; flagged: number; unflagged: number }
-export const NO_VALIDITY_CHANGE: ValidityOutcome = { restored: [], reclosed: [], flagged: 0, unflagged: 0 };
+export interface ValidityOutcome { restored: { id: string; preview: string }[]; reclosed: { id: string; preview: string }[]; flagged: number; unflagged: number; hidden: number }
+export const NO_VALIDITY_CHANGE: ValidityOutcome = { restored: [], reclosed: [], flagged: 0, unflagged: 0, hidden: 0 };
 export function outcomeOf(...hooks: HookResult[]): ValidityOutcome {
   return {
     restored: hooks.flatMap(h => h.restored.map(c => ({ id: c.id, preview: c.preview }))),
     reclosed: hooks.flatMap(h => h.reclosed.map(c => ({ id: c.id, preview: c.preview }))),
     flagged: hooks.reduce((n, h) => n + h.flagged.length, 0),
     unflagged: hooks.reduce((n, h) => n + h.unflagged.length, 0),
+    hidden: hooks.reduce((n, h) => n + h.flagged.filter(d => d.hidden).length, 0),
   };
 }
 
@@ -529,6 +865,7 @@ export function validityReplySuffix(v: ValidityOutcome, subject: string, kind: "
   else if (v.reclosed.length > 1) text += ` Memories ${v.reclosed.map(r => r.id).join(", ")} are replaced by ${subject} again.`;
   if (v.flagged === 1) text += " 1 memory built on it was flagged for a check.";
   else if (v.flagged > 1) text += ` ${v.flagged} memories built on it were flagged for a check.`;
+  if (v.hidden > 0) text += " System digests built on it are hidden and will be rebuilt when enough related memories remain. System insights built on it are hidden.";
   return text;
 }
 

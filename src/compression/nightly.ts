@@ -5,6 +5,7 @@ import { COMPRESSION_MIN_AGE_MS, compressionEligibilitySql, isTopicTagSql } from
 import { compressTag, HELD_DIGESTS_READ_LIMIT, heldSetFrom, prepareHeldDigests } from "./digest";
 import { prepareActiveProjects, projectRowsOf, type ProjectRow } from "../projects/registry";
 import { PROJECT_TAG_PREFIX } from "../tags/system";
+import { retireLegacyHiddenDigests } from "../memory/validity";
 
 /**
  * How many tags one nightly run may compress.
@@ -74,6 +75,12 @@ export async function runNightlyCompression(
 ): Promise<{ digestsWritten: number }> {
   const cfg = await resolveConfig(env);
   await initializeDatabase(env);
+  // One read when nothing is waiting. Released sources can join this same run's rebuild.
+  try {
+    await retireLegacyHiddenDigests(env, { actorId: "", channel: "system:digest" }, cfg, workspaceId);
+  } catch (e) {
+    console.error("Legacy digest retirement failed (non-fatal):", e);
+  }
 
   // The slice clause goes last in the WHERE so its placeholder binds after the
   // eligibility cutoff.

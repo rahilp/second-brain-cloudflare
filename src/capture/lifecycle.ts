@@ -13,6 +13,7 @@ import {
   auditValidity, NO_VALIDITY_CHANGE, outcomeOf, retractionHook, unretractionHook, type ValidityOutcome,
 } from "../memory/validity";
 import { standingTouched } from "../standing/cache";
+import { DIGEST_RETIRED_STATUS_ERROR, DIGEST_RETIRED_TAG } from "../tags/system";
 
 /** True when either tag set carries standing:active: a status change that enters or leaves it (spec 15 2.6). */
 const touchesStanding = (a: readonly string[], b: readonly string[]): boolean =>
@@ -206,7 +207,8 @@ export type ApplyStatusResult =
   /** A transient embed failure while leaving "deprecated": nothing below was written, the entry
    * is unchanged. Vectorize being unreachable is NOT this — that degrades to keyword-only instead
    * (indexed: false on the "ok" result), the same fallback restoreEntry uses (P8). */
-  | { status: "reembed_failed" };
+  | { status: "reembed_failed" }
+  | { status: "retired"; error: string };
 
 export async function applyStatus(id: string, status: MemoryStatus, env: Env, change: ChangeContext, config: Readonly<Config>, workspaceId: string, ctx?: ExecutionContext): Promise<ApplyStatusResult> {
   const eventId = crypto.randomUUID();
@@ -220,6 +222,9 @@ export async function applyStatus(id: string, status: MemoryStatus, env: Env, ch
   const row = await env.DB.prepare(`SELECT content, tags, source, vector_ids FROM entries WHERE id = ? AND workspace_id = ?`).bind(id, pinnedWorkspaceId).first() as Record<string, any> | null;
   if (!row) return { status: "not_found" };
   const currentTags: string[] = JSON.parse(row.tags ?? "[]");
+  if (currentTags.includes(DIGEST_RETIRED_TAG) && status === "canonical") {
+    return { status: "retired", error: DIGEST_RETIRED_STATUS_ERROR };
+  }
   const nextTags = withStatus(currentTags, status);
   // BE-9 (T-0101.8.2): deprecateEntry empties vector_ids on the way INTO "deprecated" (recall
   // must not find it), so leaving deprecated for any other status re-embeds before the status

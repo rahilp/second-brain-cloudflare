@@ -9,7 +9,7 @@ import { assertCanEditContent, getReadableEntry } from "../lib/entry-access";
 import { scopeWrite, effectiveWriteTarget, readTeamParam, type WriteContext } from "../lib/scope";
 import { captureEntry } from "../capture/entry";
 import { partitionIgnoredTags, t7ReplyText, validateT7Capture, validateT7RestFields, type T7CaptureInput } from "../capture/t7-capture";
-import { appendToEntry, EntryGoneError, updateEntryContent, WriteConflictError } from "../capture/store";
+import { appendToEntry, EntryGoneError, RetiredDigestError, updateEntryContent, WriteConflictError } from "../capture/store";
 import { isManagedMirror, mirrorEditError } from "../integrations/mirror";
 import { auditEvent } from "../lib/audit";
 import { maybeMarkFollowed } from "../recall/log";
@@ -303,6 +303,7 @@ export async function handleCaptureRoutes(
     } catch (e) {
       if (e instanceof WriteConflictError) return json({ ok: false, error: "Entry changed while saving, try again" }, 409);
       if (e instanceof EntryGoneError) return json({ ok: false, error: e.message }, 404);
+      if (e instanceof RetiredDigestError) return json({ ok: false, error: e.message }, 409);
       return json({ ok: false, error: `Append failed: ${(e as Error).message}` }, 500);
     }
     const { indexed, held, wasCanonical, eventId } = appendResult;
@@ -437,6 +438,10 @@ export async function handleCaptureRoutes(
 
     if (result.status === "conflict") {
       return json({ ok: false, error: "Entry changed while saving, try again" }, 409);
+    }
+
+    if (result.status === "retired") {
+      return json({ ok: false, error: result.error }, 409);
     }
 
     // Only a write that happened is audited.

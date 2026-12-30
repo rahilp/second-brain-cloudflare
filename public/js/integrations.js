@@ -403,7 +403,8 @@ async function syncIntegration(provider, btn) {
         })
       }
       // A batch with zero progress means everything in it failed — stop.
-      if ((data.created ?? 0) + (data.updated ?? 0) + (data.deleted ?? 0) === 0 && remaining > 0) break
+      // Skipped items still advanced the map, so a skip-only batch is progress.
+      if ((data.created ?? 0) + (data.updated ?? 0) + (data.deleted ?? 0) + (data.skipped ?? 0) === 0 && remaining > 0) break
     }
     btn.classList.remove('digest-btn--loading')
     btn.innerHTML = `<i class="ti ti-check"></i> ${escHtml(tPlural('integrations.synced', processed))}`

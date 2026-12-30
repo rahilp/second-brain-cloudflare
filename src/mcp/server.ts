@@ -7,7 +7,7 @@ import { SB_VERSION, type Env } from "../env";
 import { RECALL_MAX_TOP_K, SEMANTIC_UNAVAILABLE_DETAIL, VECTORIZE_FIX_HINT } from "../constants";
 import { buildEntryFilterQuery, captureEntry } from "../capture/entry";
 import { COUNTERPARTY_NAME_MAX_CHARS, partitionIgnoredTags, t7ReplyText, validateT7Capture, type T7CaptureInput } from "../capture/t7-capture";
-import { appendToEntry, EntryGoneError, updateEntryContent, WriteConflictError } from "../capture/store";
+import { appendToEntry, EntryGoneError, RetiredDigestError, updateEntryContent, WriteConflictError } from "../capture/store";
 import { applyStatus, forgetEntry } from "../capture/lifecycle";
 import { getTrashedEntry } from "../memory/trash";
 import { revertEntry, undoGroup, undoGroupMcpReply, goneMessage, prunedMessage, restoredMessage, revertedMessage, unreadableMessage } from "../memory/undo";
@@ -38,6 +38,7 @@ import { autoCreateProject } from "../projects/autocreate";
 import { listProjects, type ProjectRow } from "../projects/registry";
 import { resolveProjectRead } from "../projects/resolve";
 import { computeAgentBrief } from "../brief/compute";
+import { isHiddenRetractedSystemEntry, visibleUnlessHiddenRetractedSql } from "../memory/stale";
 import { applyInsightResolution, resolveDecisionOutcome, resolveEntryAction } from "../memory/actions";
 import { TAG_LIKE_ESCAPE, tagLikePattern } from "../memory/tag-sql";
 import { readEntryHistory } from "../memory/history";
@@ -692,6 +693,7 @@ export function buildMcpServer(
            AND tags NOT LIKE '%"status:draft"%' AND tags NOT LIKE '%"conflict-held"%'
            AND tags LIKE ? ${TAG_LIKE_ESCAPE} AND tags LIKE ? ${TAG_LIKE_ESCAPE}
            AND ${currentValidityAt("", "?")}
+           AND ${visibleUnlessHiddenRetractedSql()}
          ORDER BY created_at DESC, id DESC LIMIT 1`,
       ).bind(...scope.bindings, tagLikePattern("synthesized"), tagLikePattern(digestTag), Date.now())
         .first<{ content: string; created_at: number }>();
@@ -937,6 +939,7 @@ export function buildMcpServer(
       } catch (e) {
         if (e instanceof WriteConflictError) return { content: [{ type: "text", text: `Entry ${id} changed while saving, so nothing was appended. Please try again.` }] };
         if (e instanceof EntryGoneError) return { content: [{ type: "text", text: e.message }] };
+        if (e instanceof RetiredDigestError) return { content: [{ type: "text", text: e.message }] };
         console.error("Append failed:", e);
         return {
           content: [{ type: "text", text: `Append failed: ${(e as Error).message}` }],
@@ -1068,6 +1071,10 @@ export function buildMcpServer(
         return { content: [{ type: "text", text: `Entry ${id} changed while saving, so nothing was written. Please try again.` }] };
       }
 
+      if (result.status === "retired") {
+        return { content: [{ type: "text", text: result.error }] };
+      }
+
       if (identity && result.status === "updated") {
         auditEvent(env, ctx, {
           id: result.eventId,
@@ -1140,6 +1147,9 @@ export function buildMcpServer(
       if (result.status === "not_found") return { content: [{ type: "text", text: `No memory found with ID: ${id}` }] };
       if (result.status === "reembed_failed") {
         return { content: [{ type: "text", text: "Could not change the status: re-indexing failed. Nothing changed. Try again." }] };
+      }
+      if (result.status === "retired") {
+        return { content: [{ type: "text", text: result.error }] };
       }
       if (identity) {
         auditEvent(env, ctx, { id: result.eventId, entryId: id, actorId: identity.userId, event: "status_changed", payload: { status, channel: "mcp", ...(client ? { client } : {}) } });
@@ -1325,7 +1335,7 @@ export function buildMcpServer(
     // The outer " ORDER BY" is always the LAST one; the subquery's own FROM
     // is "FROM edges g JOIN entries s", never the literal "FROM entries", so
     // the last occurrence of that is always the outer one too.
-    let { sql, bindings } = buildEntryFilterQuery({ n, tag, after, before, actor: actorId, project: projectRows });
+    let { sql, bindings } = buildEntryFilterQuery({ n, tag, after, before, actor: actorId, project: projectRows, hideRetractedSystem: true });
     if (identity) {
       const scope = scopeWhereForRead(identity, { layer: workspace, teamId: teamRead.teamId });
       const orderByAt = sql.lastIndexOf(" ORDER BY");
@@ -1645,6 +1655,8 @@ export function buildMcpServer(
           return { content: [{ type: "text", text: FORBIDDEN_MSG }] };
         case "mirrored":
           return { content: [{ type: "text", text: mirrorUndoError(result.source) }] };
+        case "retired":
+          return { content: [{ type: "text", text: result.error }] };
         case "pruned":
           return { content: [{ type: "text", text: prunedMessage(id, to_version!, result.oldestKept, cfg.VERSION_KEEP) }] };
         // A hidden version reads exactly like one that never existed (D-SH): never reveals whether
@@ -1723,7 +1735,8 @@ export function buildMcpServer(
       annotations: { readOnlyHint: true },
     },
     async ({ id, type }) => {
-      const connections = await getConnections(id, type, env, await resolveConfig(env), identity);
+      const connections = (await getConnections(id, type, env, await resolveConfig(env), identity))
+        .filter(c => !isHiddenRetractedSystemEntry(c.tags, c.source));
       if (!connections.length) {
         return { content: [{ type: "text", text: `No connections found for ${id}.` }] };
       }

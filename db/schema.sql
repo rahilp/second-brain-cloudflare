@@ -342,6 +342,7 @@ CREATE TABLE IF NOT EXISTS entry_versions (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_entry_versions_entry ON entry_versions(entry_id, seq);
+CREATE INDEX IF NOT EXISTS idx_entry_versions_release_nonce ON entry_versions(json_extract(meta, '$.nonce'), entry_id) WHERE reason = 'rollup' AND instr(meta, '"digest-release"') > 0;
 
 -- Soft delete (4.0, T-0089.1.2). A forgotten entry waits here for
 -- TRASH_RETENTION_DAYS. Must stay in step with src/db/init.ts.

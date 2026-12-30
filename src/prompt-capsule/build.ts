@@ -9,6 +9,8 @@ import { STATUS_PREFIX } from "../memory/status";
 // query must avoid LIKE entirely (see the 64-character project id test), so it uses the instr()
 // twin of NOT_HELD_SQL, not NOT_HELD_SQL itself.
 import { notHeldInstrSql } from "../quarantine/tags";
+import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG } from "../tags/system";
+import { SYSTEM_SOURCE } from "../constants";
 import { readCachedPromptCapsule, writeCachedPromptCapsule } from "./cache";
 import { sha256Hex, strongEtag } from "./etag";
 import { selectPromptCapsuleEntries } from "./select";
@@ -225,6 +227,8 @@ async function buildPromptCapsuleFromD1(
         AND instr(lower(tags), ?) > 0
         AND instr(lower(tags), ?) > 0
         AND ${notHeldInstrSql("lower(tags)")}
+        AND instr(tags, '"${DIGEST_RETIRED_TAG}"') = 0
+        AND (instr(tags, '"${RETRACTED_SOURCE_TAG}"') = 0 OR source <> '${SYSTEM_SOURCE}' OR instr(tags, '"status:canonical"') > 0)
         AND (valid_until IS NULL OR valid_until > ${now})
       ORDER BY id ASC
       LIMIT ?`,

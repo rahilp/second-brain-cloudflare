@@ -588,6 +588,7 @@ const SYSTEM_TAG_NAMES = new Set([
   // RETRACTED_SOURCE_TAG) - the Check chip (validityChipHtml) already says this row
   // needs a look, so the raw tag would be the same fact said twice, once unreadably.
   'retracted-source',
+  'digest-retired',
 ])
 
 /**

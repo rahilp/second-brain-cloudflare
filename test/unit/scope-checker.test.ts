@@ -1268,7 +1268,7 @@ describe("the checker over the real source tree", () => {
   // annotations) against Design "Who can read history" (D-SH) and the trash/purge/removal flows:
   // none is a caller-reachable read with no scope. All 25 exemptions and the 1 checked marker
   // hold up; nothing here needed a code fix beyond the annotations themselves.
-  it("reports the checker's pinned totals (244 queries, 119 exceptions, 38 scope-checked, 1 outer-join)", () => {
+  it("reports the checker's pinned totals (266 queries, 123 exceptions, 54 scope-checked, 1 outer-join)", () => {
     const run = spawnSync("node", [resolve(ROOT, "scripts/check-scope.mjs")], {
       cwd: ROOT,
       encoding: "utf8",
@@ -1563,7 +1563,34 @@ describe("the checker over the real source tree", () => {
     // Deliberate: +2 queries, +2 scope-checked (242/119/36 -> 244/119/38) for distillation's combined df statement
     // (src/recall/distill.ts dfCountsStmt): its per-term FTS count fragment and the statement holding the entries pass,
     // both scoped through scope.clause with numbered placeholders.
-    ).toEqual({ queries: 244, exempt: 119, checked: 38, outerJoin: 1 });
+    //
+    // Deliberate: +1 query, +1 documented exception (244/119/38 -> 245/120/38) for the batched
+    // live-id lookup in makeMirrorStore (src/integrations/mirror.ts liveEntryIds): skipped map
+    // entries whose rows are live again after a Trash restore. By-id, same exemption as the
+    // existing mirror update read of the row this connector wrote.
+    //
+    // Deliberate: +4 queries, +3 scope-checked (245/120/38 -> 249/120/41) for releasing remaining
+    // sources of a hidden untrusted digest: the snapshot meta lookup, the UPDATE digest-id lookup,
+    // the remaining-source EXISTS, and the prune of rows this release versioned.
+    //
+    // Deliberate: +9 queries, +9 scope-checked (249/120/41 -> 258/120/50) for finding those
+    // sources through dependentsOf and for re-attaching free sources when a hidden digest is revived.
+    //
+    // Deliberate: -1 query, +1 documented exception, -2 scope-checked (258/120/50 -> 257/121/48)
+    // after the two nonce prunes became one by-id prune keyed only by the hook nonce.
+    //
+    // Deliberate: -7 queries, -6 scope-checked (257/121/48 -> 250/121/42) after removing digest
+    // re-attach and the Keep-time re-flag of a retired digest.
+    //
+    // Deliberate: +4 queries, +2 scope-checked (250/121/42 -> 254/121/44) for releasing trashed
+    // sources of a retired digest and for looking up that digest when a source comes back.
+    //
+    // Deliberate: +3 queries, +1 documented exception, +2 scope-checked (254/121/44 -> 257/122/46)
+    // for the full-content version snapshot written before a trashed source's digest line is stripped.
+    //
+    // Deliberate: +9 queries, +1 documented exception, +8 scope-checked (257/122/46 -> 266/123/54)
+    // for the nightly cleanup that retires digests flagged before digest-retired existed.
+    ).toEqual({ queries: 266, exempt: 123, checked: 54, outerJoin: 1 });
   });
 
   it("is wired into package.json and CI, or nothing runs it", () => {

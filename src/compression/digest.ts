@@ -292,6 +292,7 @@ export async function compressTag(
       recentSynth = await env.DB.prepare(`
         SELECT id FROM entries
         WHERE tags LIKE '%"synthesized"%'
+          AND tags NOT LIKE '%"digest-retired"%'
           AND tags LIKE ? ${TAG_LIKE_ESCAPE}
           AND created_at > ?
           AND workspace_id = ?
@@ -302,6 +303,7 @@ export async function compressTag(
       recentSynth = await env.DB.prepare(`
         SELECT id FROM entries
         WHERE tags LIKE '%"synthesized"%'
+          AND tags NOT LIKE '%"digest-retired"%'
           AND tags LIKE ? ${TAG_LIKE_ESCAPE}
           AND created_at > ?
         LIMIT 1

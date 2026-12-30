@@ -46,6 +46,12 @@ export const USER_EDITED_TAG = "user-edited";
 export const CONFLICT_HELD_TAG = "conflict-held";
 /** A memory built on one that was later retracted (T-0089.2.4): flagged for a check, never blocked. */
 export const RETRACTED_SOURCE_TAG = "retracted-source";
+/** An untrusted system digest whose sources were released after a retraction. Permanent: never revived. */
+export const DIGEST_RETIRED_TAG = "digest-retired";
+export const DIGEST_RETIRED_EDIT_ERROR = "This summary was replaced and cannot be edited.";
+export const DIGEST_RETIRED_STATUS_ERROR = "This summary was replaced and cannot be marked Trusted.";
+export const DIGEST_RETIRED_KEEP_ERROR = "This summary was replaced and cannot be kept.";
+export const DIGEST_RETIRED_UNDO_ERROR = "This summary was replaced and cannot be undone.";
 
 /** Tags that make a row a system job's output, by job. */
 export const SYSTEM_JOB_TAGS = { digest: "synthesized", insight: "auto-insight" } as const;
@@ -56,6 +62,7 @@ export const SYSTEM_JOB_TAGS = { digest: "synthesized", insight: "auto-insight" 
  * edited row still reads as the system's to overwrite. Any other row is unchanged.
  */
 export function withUserEditMarker(tags: string[]): string[] {
+  if (tags.includes(DIGEST_RETIRED_TAG)) return tags;
   const systemWritten = Object.values(SYSTEM_JOB_TAGS).some(t => tags.includes(t));
   return systemWritten && !tags.includes(USER_EDITED_TAG) ? [...tags, USER_EDITED_TAG] : tags;
 }
@@ -106,6 +113,8 @@ const PIPELINE_TAG_NAMES = new Set([
   OWED_TO_ME_TAG,
   // Built on a memory that was later retracted (Track 2 cascade, T-0089.2.4). Cleared by undo or Keep.
   RETRACTED_SOURCE_TAG,
+  // Untrusted system digest retired after its sources were released. Never cleared.
+  DIGEST_RETIRED_TAG,
 ]);
 
 /**
@@ -195,6 +204,30 @@ export function stripNewReservedTags(tags: readonly string[]): { kept: string[];
     (isNewReservedTag(t) ? ignored : kept).push(t);
   }
   return { kept, ignored };
+}
+
+/** Caller capture and tag edits cannot mint `digest-retired`. Import keeps it so a backup round trip survives. */
+export function stripCallerDigestRetired(tags: readonly string[]): string[] {
+  return tags.filter(t => t.trim().toLowerCase() !== DIGEST_RETIRED_TAG);
+}
+
+/** Import may keep `digest-retired` only on a system digest; any other row loses it. */
+export function importedDigestRetiredTags(tags: readonly string[], source: string): string[] {
+  const systemDigest = source === "system" && tags.some(t => t.trim().toLowerCase() === "synthesized");
+  return systemDigest ? [...tags] : stripCallerDigestRetired(tags);
+}
+
+/** The digest id named by a source's `[Digest: <id>]` marker, or null. */
+export function digestMarkerId(content: string): string | null {
+  const start = content.indexOf("[Digest: ");
+  if (start < 0) return null;
+  const rest = content.slice(start + 9);
+  const end = rest.indexOf("]");
+  return end < 0 ? null : rest.slice(0, end);
+}
+
+export function stripDigestMarker(content: string, digestId: string): string {
+  return content.replace(`\n\n[Digest: ${digestId}]`, "");
 }
 
 /** One plain line naming what was not saved; empty when nothing was dropped. */
@@ -288,7 +321,8 @@ export function applyTagReplacement(existing: string[], replacement: string[]): 
   // replacement list either -- see stripNewReservedTags above. An existing,
   // legitimately-set reserved tag still survives through `kept` below,
   // exactly like status: or capsule: do.
-  const { kept: cleaned } = stripNewReservedTags(replacement.map((t) => t.trim()).filter(Boolean));
+  const { kept: reservedKept } = stripNewReservedTags(replacement.map((t) => t.trim()).filter(Boolean));
+  const cleaned = stripCallerDigestRetired(reservedKept);
   const redefinesCapsule = cleaned.some(isCapsuleTag);
   const kept = existing.filter((t) => isWorkerOwnedTag(t) && !(redefinesCapsule && isCapsuleTag(t)));
   return [...kept, ...cleaned];

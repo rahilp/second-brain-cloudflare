@@ -164,4 +164,10 @@ describe("the retraction cascade", () => {
     expect(isWorkerOwnedTag(RETRACTED_SOURCE_TAG)).toBe(true);
     expect(applyTagReplacement(["work", RETRACTED_SOURCE_TAG], ["home"])).toEqual([RETRACTED_SOURCE_TAG, "home"]);
   });
+
+  it("digest-retired is a system tag: an edit cannot remove it or mint it", () => {
+    expect(isWorkerOwnedTag("digest-retired")).toBe(true);
+    expect(applyTagReplacement(["work", "digest-retired"], ["home"])).toEqual(["digest-retired", "home"]);
+    expect(applyTagReplacement(["work"], ["home", "digest-retired"])).toEqual(["home"]);
+  });
 });

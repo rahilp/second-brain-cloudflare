@@ -471,7 +471,7 @@ describe("the 3.7.0 d1-mock probe shape", () => {
   // Object and trigger names/bodies are read out of the CURRENT db/schema.sql rather than
   // hand-duplicated, so this does not drift from the schema as new objects are added elsewhere.
   const SCHEMA_SQL = readFileSync(resolve(import.meta.dirname, "../../db/schema.sql"), "utf8");
-  const NEW_OBJECTS = new Set(["entry_versions", "idx_entry_versions_entry", "entries_trash", "idx_entries_trash_deleted"]);
+  const NEW_OBJECTS = new Set(["entry_versions", "idx_entry_versions_entry", "idx_entry_versions_release_nonce", "entries_trash", "idx_entries_trash_deleted"]);
   const TRIGGER_BODIES = new Map(
     [...SCHEMA_SQL.matchAll(/CREATE TRIGGER IF NOT EXISTS (\w+)[\s\S]*?END;/g)].map((m) => [m[1], m[0].slice(0, -1)]),
   );
@@ -562,6 +562,7 @@ describe("the 3.7.0 d1-mock probe shape", () => {
     expect(execd.map(target)).toEqual([
       "entry_versions",
       "idx_entry_versions_entry",
+      "idx_entry_versions_release_nonce",
       "entries_trash",
       "idx_entries_trash_deleted",
       "entries.valid_from",

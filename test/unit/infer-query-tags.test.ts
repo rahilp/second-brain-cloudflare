@@ -290,7 +290,7 @@ describe("inferQueryTags", () => {
   });
 
   describe("never infers a Worker-owned marker", () => {
-    const markers = ["owed-to-me", "rolled-up", "conflict-held", "user-edited", "synthesized", "auto-insight", "retracted-source", "status:canonical", "kind:episodic"];
+    const markers = ["owed-to-me", "rolled-up", "conflict-held", "user-edited", "synthesized", "auto-insight", "retracted-source", "digest-retired", "status:canonical", "kind:episodic"];
 
     it("from the vocabulary fallback, even when rows carry them and the query names them", async () => {
       const db = makeTestDb();

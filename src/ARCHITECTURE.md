@@ -28,6 +28,8 @@ Incremental split of the former monolithic `index.ts`. Entry point remains `src/
 | tag LIKE pattern + escaping | `memory/tag-sql.ts` |
 | tag vocabulary cache | `tags/vocabulary.ts` |
 | compression eligibility | `compression/eligibility.ts` |
+
+Untrusted system digests and pending insights tagged `retracted-source` stay out of recall, MCP lists, connections, digest, the agent brief, resurfacing, and new derived writes. Trusted and user-written rows keep the warning. When such a digest is hidden, it is tagged `digest-retired` and every source, including the retracted one, loses `rolled-up` so a later run can rebuild without the retracted memory. The nightly job retires a bounded batch of digests that were already tagged `retracted-source` before `digest-retired` existed, and releases their sources the same way. A retired digest stays hidden after restore, leaving Wrong, undo, or Keep, and it cannot be edited or marked Trusted.
 | chunk, hashtags, temporal, tokenize | `text/*` |
 | cosineSim, rerank, mmr | `recall/math.ts` |
 | rrfFuse | `recall/rrf.ts` |

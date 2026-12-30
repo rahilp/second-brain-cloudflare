@@ -48,6 +48,27 @@ describe("compressionEligibilitySql", () => {
     const sql = compressionEligibilitySql("entries.");
     expect(sql).toContain(`entries.tags NOT LIKE '%"${STANDING_TAG}"%'`);
   });
+
+  // A memory the owner marked Wrong stays in the table for audit, but rolling it into a
+  // digest would put the rejected fact back into a summary recall can surface.
+  it("excludes memories marked Wrong from compression eligibility", () => {
+    expect(compressionEligibilitySql()).toContain(`tags NOT LIKE '%"${STATUS_PREFIX}deprecated"%'`);
+  });
+
+  it("prefixes the Wrong-memory exclusion's tags column too", () => {
+    const sql = compressionEligibilitySql("entries.");
+    expect(sql).toContain(`entries.tags NOT LIKE '%"${STATUS_PREFIX}deprecated"%'`);
+  });
+
+  it("keeps hidden untrusted system rows out of new digests", () => {
+    expect(compressionEligibilitySql()).toContain(`tags NOT LIKE '%"retracted-source"%'`);
+    expect(compressionEligibilitySql()).toContain(`tags NOT LIKE '%"digest-retired"%'`);
+    expect(compressionEligibilitySql()).toContain(`source <> 'system'`);
+    const sql = compressionEligibilitySql("entries.");
+    expect(sql).toContain(`entries.tags NOT LIKE '%"retracted-source"%'`);
+    expect(sql).toContain(`entries.tags NOT LIKE '%"digest-retired"%'`);
+    expect(sql).toContain(`entries.source <> 'system'`);
+  });
 });
 
 // The TS predicate and the SQL fragment are two encodings of one rule, and only the TS one
@@ -129,7 +150,7 @@ describe("reserved tags", () => {
   });
 
   it("treats compression bookkeeping tags as non-topics without calling them reserved", () => {
-    for (const tag of ["synthesized", "auto-pattern", "duplicate-candidate", "contradiction-resolved", "rolled-up"]) {
+    for (const tag of ["synthesized", "auto-pattern", "duplicate-candidate", "contradiction-resolved", "rolled-up", "digest-retired"]) {
       expect(isTopicTag(tag)).toBe(false);
       expect(isReservedTag(tag)).toBe(false); // compressTag's guard is about namespaces only
       expect(isTopicTagSql()).toContain(`'${tag}'`);

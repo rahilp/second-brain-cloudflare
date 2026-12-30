@@ -81,7 +81,7 @@ async function saveAppend() {
     const data = await res.json()
     if (!data.ok) throw new Error(data.error || '')
     closeAppend()
-    notifyMemoryResolved(appendedId)
+    notifyStaleAfterEdit(appendedId)
     refreshAll()
     if (typeof undoToast === 'function') {
       undoToast(t('undo.added'), appendedId, { onUndone: () => notifyMemoryRestored(appendedId) })
@@ -198,7 +198,7 @@ async function saveEdit() {
     }
     const editedId = pendingEditId
     closeEdit()
-    notifyMemoryResolved(editedId)
+    notifyStaleAfterEdit(editedId)
     refreshAll()
     if (typeof undoToast === 'function') {
       undoToast(t('undo.saved'), editedId, { onUndone: () => notifyMemoryRestored(editedId) })
@@ -258,6 +258,16 @@ function openConfirm(id, btnOrCard) {
  */
 function notifyMemoryResolved(id) {
   if (typeof dropFromStaleQueue === 'function') dropFromStaleQueue(id)
+}
+
+/** Edit and append clear stale:as-of, so ordinary queue rows leave. retracted-source stays until Keep or Forget. */
+function notifyStaleAfterEdit(id) {
+  const queued = typeof loadedStale !== 'undefined' ? loadedStale.find((e) => e.id === id) : null
+  if (queued?.reason === 'retracted_source') return
+  const row = typeof allEntries !== 'undefined' ? allEntries.find((e) => e.id === id) : null
+  const tags = Array.isArray(row?.tags) ? row.tags : []
+  if (tags.includes('retracted-source') || row?.retracted_source) return
+  notifyMemoryResolved(id)
 }
 
 /** notifyMemoryResolved's sibling: a row an undo brought back reappears in the lists that dropped it. */
@@ -481,6 +491,10 @@ function validityRestoredToastMessage(validity) {
   if (flagged > 0) {
     const flaggedMsg = tPlural('validity.flaggedToast', flagged)
     message = message ? `${message} ${flaggedMsg}` : flaggedMsg
+  }
+  if (Number(validity.hidden) > 0) {
+    const hiddenMsg = t('validity.hiddenToast')
+    message = message ? `${message} ${hiddenMsg}` : hiddenMsg
   }
   return message
 }

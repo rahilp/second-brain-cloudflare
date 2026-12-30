@@ -298,7 +298,7 @@ describe("replies name the restored memory", () => {
   it("POST /status, /forget, /restore and /undo return the validity fields", async () => {
     await replaced();
     const status = await (await worker.fetch(req("POST", "/status", { body: { id: "x", status: "deprecated" } }), t.env, ctx)).json() as any;
-    expect(status.validity).toEqual({ restored: [{ id: "y", preview: "Lives in Denver" }], reclosed: [], flagged: 0, unflagged: 0 });
+    expect(status.validity).toEqual({ restored: [{ id: "y", preview: "Lives in Denver" }], reclosed: [], flagged: 0, unflagged: 0, hidden: 0 });
     const undo1 = await (await worker.fetch(req("POST", "/undo", { body: { id: "x" } }), t.env, ctx)).json() as any;
     expect(undo1.validity).toMatchObject({ reclosed: [{ id: "y", preview: "Lives in Denver" }] });
     const forgot = await (await worker.fetch(req("POST", "/forget", { body: { id: "x" } }), t.env, ctx)).json() as any;
