@@ -65,7 +65,6 @@ function normalize(text, origin) {
     .replace(/ws-[0-9a-f-]{36}/g, "ws-<id>")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>")
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z?/g, "<time>")
-    .replace(/\b\d{2}:\d{2}(?: UTC)?\b/g, "<time>")
     .replace(/\d{4}-\d{2}-\d{2}/g, "<date>")
     .replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}/g, "<date>")
     .replace(/\b1[6-9]\d{11}\b/g, "<ms>")
