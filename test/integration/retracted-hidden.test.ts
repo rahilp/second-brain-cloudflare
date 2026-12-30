@@ -25,7 +25,7 @@ import { appendToEntry, updateEntryContent } from "../../src/capture/store";
 import { createMember } from "../../src/lib/team-admin";
 import { runWeeklyInsights } from "../../src/insight/weekly";
 import { DEFAULTS, resolveConfig } from "../../src/config";
-import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG } from "../../src/memory/validity";
+import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG, retireLegacyHiddenDigests } from "../../src/memory/validity";
 import { tagsAfterWrite } from "../../src/memory/stale";
 import { parseTags } from "../../src/entries/import";
 import type { Identity } from "../../src/lib/identity";
@@ -738,6 +738,45 @@ describe("hidden retracted system entries", () => {
     expect(await tagsOf("digest")).toContain(DIGEST_RETIRED_TAG);
     expect(await recallIds("Ordinary ledger note")).toContain("plain");
     expect(await recallIds(DIGEST_TEXT)).not.toContain("digest");
+  });
+
+  it("looks up a cleaned-up digest by id rather than scanning the workspace", async () => {
+    await envReady();
+    t.seed("flagged-src", {
+      content: "Ledger invoice payroll close note flagged-src about quarterly books.\n\n[Digest: flagged]",
+      tags: JSON.stringify([TAG, "rolled-up"]),
+      created_at: OLD,
+      updated_at: OLD,
+    });
+    t.seed("flagged", {
+      content: DIGEST_TEXT,
+      tags: JSON.stringify(["synthesized", TAG, RETRACTED_SOURCE_TAG, "status:draft"]),
+      source: "system",
+      created_at: OLD,
+      updated_at: OLD,
+    });
+    const prepared: { sql: string; args: unknown[] }[] = [];
+    const db = t.env.DB as D1Database & { prepare: D1Database["prepare"] };
+    const prepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      const stmt = prepare(sql);
+      const bind = stmt.bind.bind(stmt);
+      stmt.bind = (...args: unknown[]) => {
+        prepared.push({ sql, args });
+        return bind(...args);
+      };
+      return stmt;
+    }) as D1Database["prepare"];
+    await retireLegacyHiddenDigests(t.env, change(), DEFAULTS, ws());
+    const lookups = prepared.filter(row => row.sql.includes("+d.workspace_id"));
+    expect(lookups.length).toBeGreaterThanOrEqual(4);
+    for (const row of lookups) {
+      const plan = (await t.env.DB.prepare(`EXPLAIN QUERY PLAN ${row.sql}`).bind(...row.args).all()).results as { detail: string }[];
+      const digestSteps = plan.map(item => item.detail).filter(detail => /\bSEARCH d\b/.test(detail));
+      expect(digestSteps.length).toBeGreaterThan(0);
+      expect(digestSteps.every(detail => /sqlite_autoindex_entries_1/.test(detail))).toBe(true);
+      expect(digestSteps.join(" | ")).not.toMatch(/idx_entries_workspace/);
+    }
   });
 
   it("uses indexed lookups on the forget and digest-release paths", async () => {

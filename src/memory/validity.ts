@@ -562,8 +562,9 @@ export async function retireLegacyHiddenDigests(
   const sourceSnap = buildDerivedSnapshotFull({
     reason: "rollup", change, now,
     // scope-checked: digest d is one this cleanup retired, same workspace as source e
+    // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
     meta: p => `json_object('cause', 'digest-release', 'nonce', ${p.add(releaseNonce)}, 'digest',
-      (SELECT d.id FROM entries d WHERE ${retired("d").replace("?", p.add(idsJson))} AND d.workspace_id = e.workspace_id
+      (SELECT d.id FROM entries d WHERE ${retired("d").replace("?", p.add(idsJson))} AND +d.workspace_id = e.workspace_id
          AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1))`,
     where: p => {
       const ids = p.add(idsJson);
@@ -578,7 +579,8 @@ export async function retireLegacyHiddenDigests(
   const up = new Params();
   const upIds = up.add(idsJson);
   // scope-checked: digest d is one this cleanup retired, same workspace as source e
-  const digestId = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", upIds)} AND d.workspace_id = e.workspace_id
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const digestId = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", upIds)} AND +d.workspace_id = e.workspace_id
                      AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
   // versioning: snapshot
   // scope-checked: only sources whose newest version is this cleanup's own release (nonce)
@@ -596,7 +598,8 @@ export async function retireLegacyHiddenDigests(
   const trashSnap = new Params();
   const trashSnapIds = trashSnap.add(idsJson);
   // scope-checked: trash sources of a digest this cleanup just retired, same workspace as the digest
-  const trashSnapDigest = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", trashSnapIds)} AND d.workspace_id = t.workspace_id
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const trashSnapDigest = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", trashSnapIds)} AND +d.workspace_id = t.workspace_id
                      AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
   // scope-checked: trash sources of a digest this cleanup just retired, pinned to that digest's workspace
   const trashSnapSql = `INSERT INTO entry_versions (entry_id, workspace_id, seq, content, prior_length, prior_length_utf16, tags, state, actor_id, channel, reason, meta, valid_from, created_at)
@@ -622,7 +625,8 @@ export async function retireLegacyHiddenDigests(
   const trash = new Params();
   const trashIds = trash.add(idsJson);
   // scope-checked: trash rows of sources of a digest this cleanup just retired, same workspace as the digest
-  const trashDigestId = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", trashIds)} AND d.workspace_id = t.workspace_id
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const trashDigestId = `(SELECT d.id FROM entries d WHERE ${retired("d").replace("?", trashIds)} AND +d.workspace_id = t.workspace_id
                      AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
   // scope-checked: trash sources of a digest this cleanup just retired, pinned to that digest's workspace
   const trashSql = `UPDATE entries_trash AS t SET
