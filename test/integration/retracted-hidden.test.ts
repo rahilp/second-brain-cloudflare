@@ -656,10 +656,64 @@ describe("hidden retracted system entries", () => {
     const digestId = await buildDigest(12);
     await forget("src0");
     expect(await tagsOf("src1")).not.toContain("rolled-up");
+    const before = await contentOf("src1");
     const undone = await revertEntry(t.env, owner(), "src1", change(), DEFAULTS, undefined, ws());
-    expect(["reverted", "no_change"]).toContain(undone.status);
+    expect(undone.status).toBe("no_change");
+    expect(await contentOf("src1")).toBe(before);
     expect(await tagsOf("src1")).not.toContain("rolled-up");
     expect(await contentOf("src1")).not.toContain(`[Digest: ${digestId}]`);
+  });
+
+  it("undoes an append on a released source", async () => {
+    await envReady();
+    await buildDigest(12);
+    const rolled = await contentOf("src1");
+    const appended = await appendToEntry(
+      t.env, "src1", rolled, "note after the rollup", [TAG, "rolled-up"], "api",
+      DEFAULTS, undefined, { workspaceId: ws(), actorId: t.roots.ownerUserId }, change(), undefined, ws(),
+    );
+    expect(appended.eventId).toBeTruthy();
+    await forget("src0");
+    const undone = await worker.fetch(req("POST", "/undo", { body: { id: "src1" } }), t.env, ctx);
+    expect(undone.status).toBe(200);
+    expect(await undone.json()).toMatchObject({ ok: true });
+    expect(await contentOf("src1")).not.toContain("note after the rollup");
+    expect(await contentOf("src1")).not.toContain("[Digest:");
+    expect(await tagsOf("src1")).not.toContain("rolled-up");
+  });
+
+  it("retires a digest flagged before digest-retired and releases its sources", async () => {
+    await envReady();
+    const digestId = await buildDigest(12);
+    const legacy = (await tagsOf(digestId)).filter(tag => tag !== DIGEST_RETIRED_TAG);
+    if (!legacy.includes(RETRACTED_SOURCE_TAG)) legacy.push(RETRACTED_SOURCE_TAG);
+    t.sqlite.db.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(JSON.stringify(legacy), digestId).run();
+    expect(await tagsOf("src1")).toContain("rolled-up");
+    await runNightlyCompression(t.env, ctx, ws());
+    expect(await tagsOf(digestId)).toContain(DIGEST_RETIRED_TAG);
+    expect(await contentOf("src1")).not.toContain(`[Digest: ${digestId}]`);
+    t.close();
+
+    await envReady();
+    const trustedId = await buildDigest(12);
+    t.sqlite.db.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(
+      JSON.stringify(["synthesized", TAG, RETRACTED_SOURCE_TAG, "status:canonical"]), trustedId,
+    ).run();
+    await runNightlyCompression(t.env, ctx, ws());
+    expect(await tagsOf(trustedId)).not.toContain(DIGEST_RETIRED_TAG);
+    expect(await tagsOf("src1")).toContain("rolled-up");
+    expect(await contentOf("src1")).toContain(`[Digest: ${trustedId}]`);
+    t.close();
+
+    await envReady();
+    const editedId = await buildDigest(12);
+    t.sqlite.db.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(
+      JSON.stringify(["synthesized", TAG, RETRACTED_SOURCE_TAG, "user-edited", "status:draft"]), editedId,
+    ).run();
+    await runNightlyCompression(t.env, ctx, ws());
+    expect(await tagsOf(editedId)).not.toContain(DIGEST_RETIRED_TAG);
+    expect(await tagsOf("src1")).toContain("rolled-up");
+    expect(await contentOf("src1")).toContain(`[Digest: ${editedId}]`);
   });
 
   it("imports digest-retired only onto a system digest", async () => {

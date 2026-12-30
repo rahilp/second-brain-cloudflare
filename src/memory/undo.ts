@@ -82,10 +82,6 @@ function isHoldVersion(v: Pick<VersionRow, "reason" | "meta">): boolean {
 function versionCause(v: Pick<VersionRow, "meta">): string | undefined {
   try { return (JSON.parse(v.meta || "{}") as { cause?: string }).cause; } catch { return undefined; }
 }
-function isWrongChange(v: Pick<VersionRow, "reason" | "meta">): boolean {
-  if (v.reason !== "status") return false;
-  try { return (JSON.parse(v.meta || "{}") as { status?: string }).status === "deprecated"; } catch { return false; }
-}
 function retiredUndo(row: { tags: string }): UndoResult | null {
   try {
     if ((JSON.parse(row.tags ?? "[]") as string[]).includes(DIGEST_RETIRED_TAG)) {
@@ -365,13 +361,14 @@ export async function revertEntry(
     if (retired) return retired;
     return releaseHeldAfterEdit(env, id, row, currentTagsList, chain, change, config, authorizedWorkspaceId);
   }
-  // A digest-release version is system bookkeeping written after Wrong. Implicit undo skips it
-  // only when the version under it is that Wrong change, so one undo leaves Wrong and never
-  // also reverts an earlier append or Trusted mark. The strip below keeps rolled-up from coming back.
+  // A digest-release version is system bookkeeping. Implicit undo skips it and targets the
+  // change under it: Wrong undoes only Wrong, an earlier append undoes that append. If the
+  // version under it is the rollup itself, restoring that version matches the released text
+  // and undo reports no change. The strip below keeps rolled-up from coming back.
   let implicitTarget = newest;
-  if (toVersion === undefined && versionCause(newest) === "digest-release") {
-    const earlier = chain.rows[1];
-    if (earlier && isWrongChange(earlier)) implicitTarget = earlier;
+  if (toVersion === undefined) {
+    const under = chain.rows.findIndex(v => versionCause(v) !== "digest-release");
+    if (under > 0) implicitTarget = chain.rows[under];
   }
   const target: VersionRow | undefined = toVersion === undefined ? implicitTarget : chain.rows.find(r => r.seq === toVersion);
   if (!target) {
@@ -386,7 +383,10 @@ export async function revertEntry(
   }
 
   const ownerUserId = target.workspace_id === "" ? (await ensureTenantBootstrap(env)).ownerUserId : undefined;
-  const verdict = canRevert(identity, { workspace_id: row.workspace_id, actor_id: row.actor_id }, target, newest.seq, chain.rows.map(r => r.seq), { ownerUserId });
+  // Release versions are not a later user edit, so the change under them is still the tip
+  // a non-author may undo.
+  const tipSeq = toVersion === undefined ? implicitTarget.seq : newest.seq;
+  const verdict = canRevert(identity, { workspace_id: row.workspace_id, actor_id: row.actor_id }, target, tipSeq, chain.rows.map(r => r.seq), { ownerUserId });
   if (!verdict.ok) return { status: verdict.code };
   const retired = retiredUndo(row);
   if (retired) return retired;

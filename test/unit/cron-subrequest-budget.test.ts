@@ -353,7 +353,8 @@ describe("nightly cron D1 subrequest cost", () => {
     // call queued; nothing queued on this fixture, so it costs exactly the one read.
     // MOVED 27 -> 26 (PR #386 probe): d1-mock's migrated brain now reports index DDL, so the
     // capsule index's definition check matches and its phantom rebuild BATCH is gone.
-    expect(statements.length).toBe(26);
+    // MOVED 26 -> 27: nightly compression probes once for digests flagged before digest-retired.
+    expect(statements.length).toBe(27);
   });
 
   it("keeps a sweep night (the weekly dangling-edge sweep runs) inside the free-plan D1 budget", async () => {
@@ -383,7 +384,8 @@ describe("nightly cron D1 subrequest cost", () => {
     // MOVED 27 -> 28 (FX3 finding 2): runNightlyCleanup's unconditional PENDING_DELETES_KV_KEY read.
     // MOVED 28 -> 27 (PR #386 probe): d1-mock's migrated brain now reports index DDL, so the
     // capsule index's definition check matches and its phantom rebuild BATCH is gone.
-    expect(statements.length).toBe(27);
+    // MOVED 27 -> 28: nightly compression probes once for digests flagged before digest-retired.
+    expect(statements.length).toBe(28);
   });
 
   // The other FTS night shape: ready already latched, so the backfill is
@@ -432,7 +434,8 @@ describe("nightly cron D1 subrequest cost", () => {
     // MOVED 28 -> 29 (FX3 finding 2): runNightlyCleanup's unconditional PENDING_DELETES_KV_KEY read.
     // MOVED 29 -> 28 (PR #386 probe): d1-mock's migrated brain now reports index DDL, so the
     // capsule index's definition check matches and its phantom rebuild BATCH is gone.
-    expect(statements.length).toBe(28);
+    // MOVED 28 -> 29: nightly compression probes once for digests flagged before digest-retired.
+    expect(statements.length).toBe(29);
   });
 
   it("still leaves the staleness pass room to run after the other jobs", async () => {

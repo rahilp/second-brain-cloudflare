@@ -1268,7 +1268,7 @@ describe("the checker over the real source tree", () => {
   // annotations) against Design "Who can read history" (D-SH) and the trash/purge/removal flows:
   // none is a caller-reachable read with no scope. All 25 exemptions and the 1 checked marker
   // hold up; nothing here needed a code fix beyond the annotations themselves.
-  it("reports the checker's pinned totals (257 queries, 122 exceptions, 46 scope-checked, 1 outer-join)", () => {
+  it("reports the checker's pinned totals (266 queries, 123 exceptions, 54 scope-checked, 1 outer-join)", () => {
     const run = spawnSync("node", [resolve(ROOT, "scripts/check-scope.mjs")], {
       cwd: ROOT,
       encoding: "utf8",
@@ -1587,7 +1587,10 @@ describe("the checker over the real source tree", () => {
     //
     // Deliberate: +3 queries, +1 documented exception, +2 scope-checked (254/121/44 -> 257/122/46)
     // for the full-content version snapshot written before a trashed source's digest line is stripped.
-    ).toEqual({ queries: 257, exempt: 122, checked: 46, outerJoin: 1 });
+    //
+    // Deliberate: +9 queries, +1 documented exception, +8 scope-checked (257/122/46 -> 266/123/54)
+    // for the nightly cleanup that retires digests flagged before digest-retired existed.
+    ).toEqual({ queries: 266, exempt: 123, checked: 54, outerJoin: 1 });
   });
 
   it("is wired into package.json and CI, or nothing runs it", () => {
