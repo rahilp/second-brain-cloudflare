@@ -237,9 +237,16 @@ pub trait Backend {
     /// count as zero: a failed first setup often never applied the schema.
     async fn d1_user_count(&self, database_id: &str) -> Result<u64, CfApiError>;
     async fn d1_has_real_memories(&self, database_id: &str) -> Result<bool, CfApiError>;
+    async fn d1_has_other_user_data(&self, database_id: &str) -> Result<bool, CfApiError>;
+    async fn d1_setup_test_vector_allowance(&self, database_id: &str) -> Result<u64, CfApiError>;
     async fn find_kv(&self, title: &str) -> Result<Option<String>, CfApiError>;
     async fn create_kv(&self, title: &str) -> Result<String, CfApiError>;
     async fn kv_get(&self, namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError>;
+    async fn kv_list_prefix(
+        &self,
+        namespace_id: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, CfApiError>;
     async fn vectorize_exists(&self, name: &str) -> Result<bool, CfApiError>;
     async fn vectorize_config(&self, name: &str) -> Result<VectorizeConfig, CfApiError>;
     async fn vectorize_created_on(&self, name: &str) -> Result<Option<String>, CfApiError>;
@@ -623,11 +630,26 @@ async fn classify_leftovers<B: Backend>(
         if leftover_is_team(backend, id, kv.as_deref()).await? {
             return Ok(LeftoverClass::Team);
         }
-        if backend.d1_has_real_memories(id).await? {
+        if backend.d1_has_real_memories(id).await? || backend.d1_has_other_user_data(id).await? {
             return Ok(LeftoverClass::Memories);
         }
-    } else if kv.is_some() && leftover_kv_team_mode_on(backend, kv.as_deref()).await? {
-        return Ok(LeftoverClass::Team);
+    }
+    if kv.is_some() {
+        match leftover_kv_config(backend, kv.as_deref()).await? {
+            KvConfig::Invalid => {
+                return Ok(LeftoverClass::Blocked {
+                    kind: ResourceKind::MemoryStorage,
+                });
+            }
+            KvConfig::TeamOn if d1.is_none() => return Ok(LeftoverClass::Team),
+            KvConfig::TeamOn | KvConfig::Solo => {}
+        }
+    }
+
+    if let Some(kv_id) = kv.as_deref() {
+        if leftover_kv_has_user_data(backend, kv_id).await? {
+            return Ok(LeftoverClass::Memories);
+        }
     }
 
     if vectorize {
@@ -638,6 +660,17 @@ async fn classify_leftovers<B: Backend>(
             return Ok(LeftoverClass::Blocked {
                 kind: ResourceKind::SmartSearch,
             });
+        }
+        let count = backend
+            .vectorize_vector_count(&manifest.vectorize_name)
+            .await?
+            .ok_or_else(|| CfApiError::Other("vectorize index reported no vector count".into()))?;
+        let allowed = match d1.as_deref() {
+            Some(id) => backend.d1_setup_test_vector_allowance(id).await?,
+            None => 0,
+        };
+        if count > allowed {
+            return Ok(LeftoverClass::Memories);
         }
     }
 
@@ -676,21 +709,51 @@ async fn leftover_is_team<B: Backend>(
     if backend.d1_user_count(d1_id).await? > 1 {
         return Ok(true);
     }
-    leftover_kv_team_mode_on(backend, kv_id).await
+    Ok(matches!(
+        leftover_kv_config(backend, kv_id).await?,
+        KvConfig::TeamOn
+    ))
 }
 
-async fn leftover_kv_team_mode_on<B: Backend>(
+enum KvConfig {
+    Solo,
+    TeamOn,
+    Invalid,
+}
+
+async fn leftover_kv_config<B: Backend>(
     backend: &B,
     kv_id: Option<&str>,
-) -> Result<bool, CfApiError> {
+) -> Result<KvConfig, CfApiError> {
     let Some(kv_id) = kv_id else {
-        return Ok(false);
+        return Ok(KvConfig::Solo);
     };
     let Some(raw) = backend.kv_get(kv_id, "config:overrides").await? else {
-        return Ok(false);
+        return Ok(KvConfig::Solo);
     };
-    let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
-    Ok(value.get("TEAM_MODE").and_then(|v| v.as_str()) == Some("on"))
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Ok(KvConfig::Invalid);
+    };
+    if !value.is_object() {
+        return Ok(KvConfig::Invalid);
+    }
+    if value.get("TEAM_MODE").and_then(|v| v.as_str()) == Some("on") {
+        Ok(KvConfig::TeamOn)
+    } else {
+        Ok(KvConfig::Solo)
+    }
+}
+
+async fn leftover_kv_has_user_data<B: Backend>(
+    backend: &B,
+    kv_id: &str,
+) -> Result<bool, CfApiError> {
+    for prefix in ["integrations:", "grant:", "token:", "prompt-capsule:"] {
+        if !backend.kv_list_prefix(kv_id, prefix).await?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn resources_bound_elsewhere<B: Backend>(
@@ -1336,7 +1399,12 @@ mod tests {
         d1_tables: Vec<String>,
         user_count: u64,
         real_memories: bool,
+        other_user_data: bool,
+        setup_test_vectors: u64,
         kv_overrides: Option<String>,
+        kv_keys: Vec<String>,
+        vector_count: u64,
+        vector_count_missing: bool,
         vectorize_created_on: Option<String>,
         vectorize_dimensions: u32,
         vectorize_metric: String,
@@ -1452,6 +1520,17 @@ mod tests {
             self.log("d1_memories");
             Ok(self.real_memories)
         }
+        async fn d1_has_other_user_data(&self, _database_id: &str) -> Result<bool, CfApiError> {
+            self.log("d1_other_data");
+            Ok(self.other_user_data)
+        }
+        async fn d1_setup_test_vector_allowance(
+            &self,
+            _database_id: &str,
+        ) -> Result<u64, CfApiError> {
+            self.log("d1_setup_vectors");
+            Ok(self.setup_test_vectors)
+        }
         async fn find_kv(&self, _title: &str) -> Result<Option<String>, CfApiError> {
             self.log("find_kv");
             Ok(self
@@ -1477,6 +1556,19 @@ mod tests {
             } else {
                 Ok(None)
             }
+        }
+        async fn kv_list_prefix(
+            &self,
+            _namespace_id: &str,
+            prefix: &str,
+        ) -> Result<Vec<String>, CfApiError> {
+            self.log(format!("kv_list:{prefix}"));
+            Ok(self
+                .kv_keys
+                .iter()
+                .filter(|key| key.starts_with(prefix))
+                .cloned()
+                .collect())
         }
         async fn vectorize_exists(&self, name: &str) -> Result<bool, CfApiError> {
             self.log("find_vectorize");
@@ -1532,6 +1624,12 @@ mod tests {
             Ok(())
         }
         async fn vectorize_vector_count(&self, name: &str) -> Result<Option<u64>, CfApiError> {
+            if self.vector_count_missing {
+                return Ok(None);
+            }
+            if self.vector_count > 0 {
+                return Ok(Some(self.vector_count));
+            }
             Ok(Some(
                 if self.populated_vectorize.iter().any(|n| n == name) {
                     12
@@ -2175,6 +2273,134 @@ mod tests {
                 .unwrap();
         assert!(!unfinished.adoptable);
         assert!(unfinished.memories);
+    }
+
+    #[tokio::test]
+    async fn leftover_projects_capsules_and_push_subscriptions_are_refused() {
+        let fake = Fake {
+            existing_d1: Some("used-d1".into()),
+            d1_tables: vec!["entries".into(), "projects".into()],
+            other_user_data: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::MemoriesFound
+        );
+    }
+
+    #[tokio::test]
+    async fn leftover_kv_grants_and_integrations_are_refused() {
+        let fake = Fake {
+            existing_kv: Some("used-kv".into()),
+            kv_keys: vec!["grant:user:1".into(), "integrations:github".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::MemoriesFound
+        );
+    }
+
+    #[tokio::test]
+    async fn leftover_vectors_without_the_setup_memory_are_refused() {
+        let fake = Fake {
+            existing_vectorize: true,
+            vector_count: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::MemoriesFound
+        );
+    }
+
+    #[tokio::test]
+    async fn setup_test_memory_vectors_are_allowed() {
+        let fake = Fake {
+            existing_d1: Some("setup-d1".into()),
+            existing_vectorize: true,
+            d1_tables: vec!["entries".into()],
+            setup_test_vectors: 1,
+            vector_count: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::UnfinishedSetup
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_config_overrides_are_refused() {
+        let fake = Fake {
+            existing_d1: Some("solo-d1".into()),
+            existing_kv: Some("solo-kv".into()),
+            d1_tables: vec!["entries".into(), "users".into()],
+            user_count: 1,
+            kv_overrides: Some("{not-json".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::NameConflict {
+                kind: ResourceKind::MemoryStorage
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_vector_count_fails_closed() {
+        let fake = Fake {
+            existing_vectorize: true,
+            vector_count_missing: true,
+            ..Default::default()
+        };
+        assert!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]

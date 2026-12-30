@@ -388,7 +388,7 @@ would send your new password unprotected."
             "This storage looks like a team Second Brain. Finishing setup from here is not offered, so team access stays as it is."
         }
         (Locale::En, Key::GuardMemoriesFound) => {
-            "Existing memories were found. Nothing was changed."
+            "Existing data was found. Nothing was changed."
         }
         (Locale::En, Key::ErrorInvalidLocale) => {
             "We couldn't change the app language. Try again."
@@ -609,7 +609,7 @@ sicuro del dispositivo."
             "Questo spazio sembra appartenere a un Second Brain di team. Da qui non è possibile completare la configurazione, così l'accesso del team resta invariato."
         }
         (Locale::It, Key::GuardMemoriesFound) => {
-            "Sono state trovate memorie esistenti. Non è stato modificato nulla."
+            "Sono stati trovati dati esistenti. Non è stato modificato nulla."
         }
         (Locale::It, Key::ErrorInvalidLocale) => {
             "Non è stato possibile cambiare la lingua dell'app. Riprova."

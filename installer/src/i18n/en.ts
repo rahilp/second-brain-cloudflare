@@ -672,15 +672,15 @@ export const en: Messages = {
     conflictChooseAnother: "Choose another account",
     unfinishedTitle: "Setup didn't finish",
     unfinishedLede:
-      "This Cloudflare account still has storage from an unfinished setup. Finish setup to keep what is already there.",
+      "This Cloudflare account still has storage from an unfinished setup. Finish setup using the storage it left behind.",
     unfinishedFindLede:
-      "Setup looks unfinished. Storage is still in this account, but the Second Brain is missing. Finish setup to keep existing memories.",
+      "Setup looks unfinished. Storage is still in this account, but the Second Brain is missing. Finish setup using the storage it left behind.",
     unfinishedFinish: "Finish setup",
     unfinishedTeam:
       "This storage looks like a team Second Brain. Finishing setup from here is not offered, so team access stays as it is.",
     unfinishedBlocked:
       "This storage does not look like a Second Brain we can finish. Nothing was changed.",
-    unfinishedMemories: "Existing memories were found. Nothing was changed.",
+    unfinishedMemories: "Existing data was found. Nothing was changed.",
   },
   progress: {
     title: "Creating your Second Brain",

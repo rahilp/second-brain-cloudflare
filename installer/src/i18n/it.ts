@@ -649,15 +649,15 @@ export const it: Messages = {
     conflictChooseAnother: "Scegli un altro account",
     unfinishedTitle: "Configurazione non terminata",
     unfinishedLede:
-      "Questo account Cloudflare ha ancora lo spazio di memoria di una configurazione non terminata. Completa la configurazione per tenere quello che c'è già.",
+      "Questo account Cloudflare ha ancora lo spazio di memoria di una configurazione non terminata. Completa la configurazione usando lo spazio rimasto.",
     unfinishedFindLede:
-      "La configurazione sembra incompleta. Lo spazio di memoria è ancora in questo account, ma manca il Second Brain. Completa la configurazione per tenere le memorie esistenti.",
+      "La configurazione sembra incompleta. Lo spazio di memoria è ancora in questo account, ma manca il Second Brain. Completa la configurazione usando lo spazio rimasto.",
     unfinishedFinish: "Completa la configurazione",
     unfinishedTeam:
       "Questo spazio sembra appartenere a un Second Brain di team. Da qui non è possibile completare la configurazione, così l'accesso del team resta invariato.",
     unfinishedBlocked:
       "Questo spazio non sembra un Second Brain che possiamo completare. Non è stato modificato nulla.",
-    unfinishedMemories: "Sono state trovate memorie esistenti. Non è stato modificato nulla.",
+    unfinishedMemories: "Sono stati trovati dati esistenti. Non è stato modificato nulla.",
   },
   progress: {
     title: "Creazione del Second Brain",

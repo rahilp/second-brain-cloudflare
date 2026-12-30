@@ -38,6 +38,12 @@ impl Backend for LiveBackend {
     async fn d1_has_real_memories(&self, database_id: &str) -> Result<bool, CfApiError> {
         self.client.d1_has_real_memories(database_id).await
     }
+    async fn d1_has_other_user_data(&self, database_id: &str) -> Result<bool, CfApiError> {
+        self.client.d1_has_other_user_data(database_id).await
+    }
+    async fn d1_setup_test_vector_allowance(&self, database_id: &str) -> Result<u64, CfApiError> {
+        self.client.d1_setup_test_vector_allowance(database_id).await
+    }
     async fn find_kv(&self, title: &str) -> Result<Option<String>, CfApiError> {
         self.client.find_kv(title).await
     }
@@ -46,6 +52,13 @@ impl Backend for LiveBackend {
     }
     async fn kv_get(&self, namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError> {
         self.client.kv_get(namespace_id, key).await
+    }
+    async fn kv_list_prefix(
+        &self,
+        namespace_id: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, CfApiError> {
+        self.client.kv_list_prefix(namespace_id, prefix).await
     }
     async fn vectorize_exists(&self, name: &str) -> Result<bool, CfApiError> {
         self.client.vectorize_exists(name).await
@@ -239,6 +252,12 @@ impl Backend for DryRunBackend {
     async fn d1_has_real_memories(&self, _database_id: &str) -> Result<bool, CfApiError> {
         Ok(false)
     }
+    async fn d1_has_other_user_data(&self, _database_id: &str) -> Result<bool, CfApiError> {
+        Ok(false)
+    }
+    async fn d1_setup_test_vector_allowance(&self, _database_id: &str) -> Result<u64, CfApiError> {
+        Ok(0)
+    }
     async fn find_kv(&self, _title: &str) -> Result<Option<String>, CfApiError> {
         Ok(None)
     }
@@ -248,6 +267,13 @@ impl Backend for DryRunBackend {
     }
     async fn kv_get(&self, _namespace_id: &str, _key: &str) -> Result<Option<String>, CfApiError> {
         Ok(None)
+    }
+    async fn kv_list_prefix(
+        &self,
+        _namespace_id: &str,
+        _prefix: &str,
+    ) -> Result<Vec<String>, CfApiError> {
+        Ok(Vec::new())
     }
     async fn vectorize_exists(&self, _name: &str) -> Result<bool, CfApiError> {
         Ok(false)

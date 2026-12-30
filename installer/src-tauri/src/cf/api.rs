@@ -240,6 +240,81 @@ impl CfClient {
         Ok(false)
     }
 
+    /// User-created projects, capsules, or push subscriptions. Schema bootstrap
+    /// and tenant rows are ignored.
+    pub async fn d1_has_other_user_data(&self, database_id: &str) -> Result<bool, CfApiError> {
+        let tables = self.d1_table_names(database_id).await?;
+        if tables.iter().any(|name| name == "projects")
+            && self
+                .d1_count(database_id, "SELECT COUNT(*) AS n FROM projects")
+                .await?
+                > 0
+        {
+            return Ok(true);
+        }
+        if tables.iter().any(|name| name == "push_subscriptions")
+            && self
+                .d1_count(database_id, "SELECT COUNT(*) AS n FROM push_subscriptions")
+                .await?
+                > 0
+        {
+            return Ok(true);
+        }
+        const CAPSULE: &str = "instr(lower(tags), '\"capsule:') > 0 OR instr(lower(tags), '\"capsule-slot:') > 0";
+        if tables.iter().any(|name| name == "entries")
+            && self
+                .d1_count(
+                    database_id,
+                    &format!("SELECT COUNT(*) AS n FROM entries WHERE {CAPSULE}"),
+                )
+                .await?
+                > 0
+        {
+            return Ok(true);
+        }
+        if tables.iter().any(|name| name == "entries_trash")
+            && self
+                .d1_count(
+                    database_id,
+                    &format!("SELECT COUNT(*) AS n FROM entries_trash WHERE {CAPSULE}"),
+                )
+                .await?
+                > 0
+        {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// How many vectors the setup test memory is allowed to have left behind.
+    pub async fn d1_setup_test_vector_allowance(
+        &self,
+        database_id: &str,
+    ) -> Result<u64, CfApiError> {
+        let tables = self.d1_table_names(database_id).await?;
+        if !tables.iter().any(|name| name == "entries") {
+            return Ok(0);
+        }
+        let rows = self
+            .d1_query(
+                database_id,
+                "SELECT vector_ids FROM entries WHERE content = 'Second Brain setup complete'",
+            )
+            .await?;
+        let mut total = 0;
+        for row in rows {
+            let raw = row
+                .get("vector_ids")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CfApiError::Other("setup test memory has no vector_ids".into()))?;
+            let ids: Vec<serde_json::Value> = serde_json::from_str(raw).map_err(|_| {
+                CfApiError::Other("setup test memory vector_ids are not valid JSON".into())
+            })?;
+            total += ids.len() as u64;
+        }
+        Ok(total)
+    }
+
     /// Reads one KV value. A missing key is `None`, not an error.
     pub async fn kv_get(&self, namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError> {
         let encoded = url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>();
@@ -267,6 +342,70 @@ impl CfClient {
             });
         }
         Ok(Some(resp.text().await?))
+    }
+
+    /// Lists KV keys with one prefix. Pagination or parse failures are errors.
+    pub async fn kv_list_prefix(
+        &self,
+        namespace_id: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, CfApiError> {
+        let mut names = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut path = format!(
+                "/storage/kv/namespaces/{namespace_id}/keys?limit=1000&prefix={}",
+                url::form_urlencoded::byte_serialize(prefix.as_bytes()).collect::<String>()
+            );
+            if let Some(cursor) = cursor.as_deref() {
+                path.push_str("&cursor=");
+                path.push_str(
+                    &url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect::<String>(),
+                );
+            }
+            let url = self.url(&self.account_path(&path));
+            let resp = self
+                .http
+                .get(&url)
+                .bearer_auth(&self.token)
+                .timeout(Duration::from_secs(60))
+                .send()
+                .await?;
+            let status = resp.status().as_u16();
+            if status == 401 || status == 403 {
+                return Err(CfApiError::Unauthorized);
+            }
+            let body = resp.text().await?;
+            if status != 200 {
+                return Err(CfApiError::Http { status, body });
+            }
+            let parsed: serde_json::Value = serde_json::from_str(&body)
+                .map_err(|_| CfApiError::Other("KV key list was not valid JSON".into()))?;
+            if parsed.get("success") != Some(&serde_json::Value::Bool(true)) {
+                return Err(CfApiError::Other("KV key list did not succeed".into()));
+            }
+            let keys = parsed
+                .get("result")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| CfApiError::Other("KV key list returned no result".into()))?;
+            for key in keys {
+                let name = key
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| CfApiError::Other("KV key list entry has no name".into()))?;
+                names.push(name.to_string());
+            }
+            cursor = parsed
+                .get("result_info")
+                .and_then(|info| info.get("cursor"))
+                .and_then(|v| v.as_str())
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(names)
     }
 
     // ── KV ──────────────────────────────────────────────────────────────────
