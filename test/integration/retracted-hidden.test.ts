@@ -684,36 +684,47 @@ describe("hidden retracted system entries", () => {
 
   it("retires a digest flagged before digest-retired and releases its sources", async () => {
     await envReady();
-    const digestId = await buildDigest(12);
-    const legacy = (await tagsOf(digestId)).filter(tag => tag !== DIGEST_RETIRED_TAG);
-    if (!legacy.includes(RETRACTED_SOURCE_TAG)) legacy.push(RETRACTED_SOURCE_TAG);
-    t.sqlite.db.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(JSON.stringify(legacy), digestId).run();
-    expect(await tagsOf("src1")).toContain("rolled-up");
-    await runNightlyCompression(t.env, ctx, ws());
-    expect(await tagsOf(digestId)).toContain(DIGEST_RETIRED_TAG);
-    expect(await contentOf("src1")).not.toContain(`[Digest: ${digestId}]`);
-    t.close();
+    const pairs = [
+      { digest: "flagged", source: "flagged-src", digestSource: "system", tags: ["synthesized", TAG, RETRACTED_SOURCE_TAG, "status:draft"] },
+      { digest: "healthy", source: "healthy-src", digestSource: "system", tags: ["synthesized", TAG, "status:draft"] },
+      { digest: "nonsystem", source: "nonsystem-src", digestSource: "api", tags: ["synthesized", TAG, RETRACTED_SOURCE_TAG, "status:draft"] },
+      { digest: "retired", source: "retired-src", digestSource: "system", tags: ["synthesized", TAG, RETRACTED_SOURCE_TAG, DIGEST_RETIRED_TAG, "status:draft"] },
+      { digest: "trusted", source: "trusted-src", digestSource: "system", tags: ["synthesized", TAG, RETRACTED_SOURCE_TAG, "status:canonical"] },
+      { digest: "edited", source: "edited-src", digestSource: "system", tags: ["synthesized", TAG, RETRACTED_SOURCE_TAG, "user-edited", "status:draft"] },
+    ] as const;
+    for (const pair of pairs) {
+      t.seed(pair.source, {
+        content: `Ledger invoice payroll close note ${pair.source} about quarterly books.\n\n[Digest: ${pair.digest}]`,
+        tags: JSON.stringify([TAG, "rolled-up"]),
+        source: "api",
+        created_at: OLD,
+        updated_at: OLD,
+      });
+      t.seed(pair.digest, {
+        content: `${DIGEST_TEXT} ${pair.digest}`,
+        tags: JSON.stringify(pair.tags),
+        source: pair.digestSource,
+        created_at: OLD,
+        updated_at: OLD,
+      });
+    }
+    const before = Object.fromEntries(await Promise.all(pairs.map(async pair => [pair.digest, {
+      tags: await tagsOf(pair.digest),
+      sourceTags: await tagsOf(pair.source),
+      sourceContent: await contentOf(pair.source),
+    }])));
 
-    await envReady();
-    const trustedId = await buildDigest(12);
-    t.sqlite.db.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(
-      JSON.stringify(["synthesized", TAG, RETRACTED_SOURCE_TAG, "status:canonical"]), trustedId,
-    ).run();
     await runNightlyCompression(t.env, ctx, ws());
-    expect(await tagsOf(trustedId)).not.toContain(DIGEST_RETIRED_TAG);
-    expect(await tagsOf("src1")).toContain("rolled-up");
-    expect(await contentOf("src1")).toContain(`[Digest: ${trustedId}]`);
-    t.close();
 
-    await envReady();
-    const editedId = await buildDigest(12);
-    t.sqlite.db.prepare(`UPDATE entries SET tags = ? WHERE id = ?`).bind(
-      JSON.stringify(["synthesized", TAG, RETRACTED_SOURCE_TAG, "user-edited", "status:draft"]), editedId,
-    ).run();
-    await runNightlyCompression(t.env, ctx, ws());
-    expect(await tagsOf(editedId)).not.toContain(DIGEST_RETIRED_TAG);
-    expect(await tagsOf("src1")).toContain("rolled-up");
-    expect(await contentOf("src1")).toContain(`[Digest: ${editedId}]`);
+    expect(await tagsOf("flagged")).toContain(DIGEST_RETIRED_TAG);
+    expect(await tagsOf("flagged-src")).not.toContain("rolled-up");
+    expect(await contentOf("flagged-src")).not.toContain("[Digest: flagged]");
+    for (const pair of pairs.filter(pair => pair.digest !== "flagged")) {
+      expect(await tagsOf(pair.digest)).toEqual(before[pair.digest].tags);
+      expect(await tagsOf(pair.source)).toEqual(before[pair.digest].sourceTags);
+      expect(await contentOf(pair.source)).toBe(before[pair.digest].sourceContent);
+      expect(await tagsOf(pair.source)).toContain("rolled-up");
+    }
   });
 
   it("imports digest-retired only onto a system digest", async () => {
