@@ -27,6 +27,31 @@ fn d1_query_results(
     Ok(batch.results)
 }
 
+/// Read-only D1 statements used to inspect leftover setup storage.
+pub(crate) const D1_TABLE_NAMES_SQL: &str =
+    "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')";
+pub(crate) const D1_USER_COUNT_SQL: &str = "SELECT COUNT(*) AS n FROM users";
+pub(crate) const D1_REAL_MEMORIES_SQL: &str =
+    "SELECT COUNT(*) AS n FROM entries WHERE content != 'Second Brain setup complete'";
+pub(crate) const D1_TRASHED_MEMORIES_SQL: &str =
+    "SELECT COUNT(*) AS n FROM entries_trash WHERE content != 'Second Brain setup complete'";
+pub(crate) const D1_PROJECT_COUNT_SQL: &str = "SELECT COUNT(*) AS n FROM projects";
+pub(crate) const D1_PUSH_COUNT_SQL: &str = "SELECT COUNT(*) AS n FROM push_subscriptions";
+pub(crate) const D1_CAPSULE_MEMORIES_SQL: &str = "SELECT COUNT(*) AS n FROM entries WHERE instr(lower(tags), '\"capsule:') > 0 OR instr(lower(tags), '\"capsule-slot:') > 0";
+pub(crate) const D1_SETUP_TEST_VECTORS_SQL: &str =
+    "SELECT vector_ids FROM entries WHERE content = 'Second Brain setup complete'";
+
+pub(crate) const D1_INSPECTION_SQL: &[&str] = &[
+    D1_TABLE_NAMES_SQL,
+    D1_USER_COUNT_SQL,
+    D1_REAL_MEMORIES_SQL,
+    D1_TRASHED_MEMORIES_SQL,
+    D1_PROJECT_COUNT_SQL,
+    D1_PUSH_COUNT_SQL,
+    D1_CAPSULE_MEMORIES_SQL,
+    D1_SETUP_TEST_VECTORS_SQL,
+];
+
 fn d1_count_value(rows: &[serde_json::Value]) -> Result<u64, CfApiError> {
     rows.first()
         .and_then(|row| row.get("n"))
@@ -189,7 +214,7 @@ impl CfClient {
         let rows = self
             .d1_query(
                 database_id,
-                "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')",
+                D1_TABLE_NAMES_SQL,
             )
             .await?;
         Ok(rows
@@ -208,7 +233,7 @@ impl CfClient {
         if !tables.iter().any(|name| name == "users") {
             return Ok(0);
         }
-        self.d1_count(database_id, "SELECT COUNT(*) AS n FROM users")
+        self.d1_count(database_id, D1_USER_COUNT_SQL)
             .await
     }
 
@@ -219,7 +244,7 @@ impl CfClient {
             let n = self
                 .d1_count(
                     database_id,
-                    "SELECT COUNT(*) AS n FROM entries WHERE content != 'Second Brain setup complete'",
+                    D1_REAL_MEMORIES_SQL,
                 )
                 .await?;
             if n > 0 {
@@ -230,7 +255,7 @@ impl CfClient {
             let n = self
                 .d1_count(
                     database_id,
-                    "SELECT COUNT(*) AS n FROM entries_trash WHERE content != 'Second Brain setup complete'",
+                    D1_TRASHED_MEMORIES_SQL,
                 )
                 .await?;
             if n > 0 {
@@ -246,7 +271,7 @@ impl CfClient {
         let tables = self.d1_table_names(database_id).await?;
         if tables.iter().any(|name| name == "projects")
             && self
-                .d1_count(database_id, "SELECT COUNT(*) AS n FROM projects")
+                .d1_count(database_id, D1_PROJECT_COUNT_SQL)
                 .await?
                 > 0
         {
@@ -254,30 +279,15 @@ impl CfClient {
         }
         if tables.iter().any(|name| name == "push_subscriptions")
             && self
-                .d1_count(database_id, "SELECT COUNT(*) AS n FROM push_subscriptions")
+                .d1_count(database_id, D1_PUSH_COUNT_SQL)
                 .await?
                 > 0
         {
             return Ok(true);
         }
-        const CAPSULE: &str = "instr(lower(tags), '\"capsule:') > 0 OR instr(lower(tags), '\"capsule-slot:') > 0";
         if tables.iter().any(|name| name == "entries")
             && self
-                .d1_count(
-                    database_id,
-                    &format!("SELECT COUNT(*) AS n FROM entries WHERE {CAPSULE}"),
-                )
-                .await?
-                > 0
-        {
-            return Ok(true);
-        }
-        if tables.iter().any(|name| name == "entries_trash")
-            && self
-                .d1_count(
-                    database_id,
-                    &format!("SELECT COUNT(*) AS n FROM entries_trash WHERE {CAPSULE}"),
-                )
+                .d1_count(database_id, D1_CAPSULE_MEMORIES_SQL)
                 .await?
                 > 0
         {
@@ -298,7 +308,7 @@ impl CfClient {
         let rows = self
             .d1_query(
                 database_id,
-                "SELECT vector_ids FROM entries WHERE content = 'Second Brain setup complete'",
+                D1_SETUP_TEST_VECTORS_SQL,
             )
             .await?;
         let mut total = 0;
@@ -943,6 +953,38 @@ pub async fn worker_capture_ok(worker_url: &str, auth_token: &str) -> Result<boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn d1_inspection_sql_runs_against_the_real_schema() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let schema = root.join("db/schema.sql");
+        let script = r#"
+import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+const db = new DatabaseSync(":memory:");
+db.exec(fs.readFileSync(process.argv[1], "utf8"));
+for (const sql of process.argv.slice(2)) {
+  db.prepare(sql).all();
+}
+"#;
+        let mut cmd = std::process::Command::new("node");
+        cmd.arg("--input-type=module")
+            .arg("-e")
+            .arg(script)
+            .arg(&schema);
+        for sql in D1_INSPECTION_SQL {
+            cmd.arg(sql);
+        }
+        let output = cmd.output().expect("node is required to run the schema SQL check");
+        assert!(
+            output.status.success(),
+            "inspection SQL failed against db/schema.sql:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[test]
     fn d1_inspection_fails_closed_on_bad_query_results() {
