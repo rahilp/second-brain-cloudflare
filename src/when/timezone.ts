@@ -105,7 +105,7 @@ const BARE_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d
  * Parses a bare ("no offset") ISO 8601 date or datetime string and anchors it
  * in `timezone`, or null if the string is not one of those two shapes —
  * callers with an offset already (a "Z" or "+02:00") should not route
- * through this at all; see src/when/input.ts's HAS_TIMEZONE_RE guard.
+ * through this at all; see src/when/input.ts.
  */
 export function zonedMsFromBareIso(raw: string, timezone: string): number | null {
   const m = BARE_DATE_TIME_RE.exec(raw);

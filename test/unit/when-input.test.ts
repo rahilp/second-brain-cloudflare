@@ -52,11 +52,20 @@ describe("parseExplicitWhen", () => {
     },
   );
 
+  it.each(["Feb 30 2026 09:00:00 GMT-0500", "Feb 28 2026 09:00:00 GMT-0500", "2026-02-28Z"])(
+    "rejects an offset value outside the ISO datetime grammar: %s",
+    (when) => {
+      const result = parseExplicitWhen(when, "due", NOW, "America/New_York");
+      expect(result).toEqual({ error: "when must be a parseable ISO 8601 date or datetime" });
+    },
+  );
+
   it.each([
     ["2028-02-29T09:00Z", Date.UTC(2028, 1, 29, 9)],
     ["2026-02-28T24:00Z", Date.UTC(2026, 2, 1)],
     ["2026-02-28T23:00-05:00", Date.UTC(2026, 2, 1, 4)],
     ["2026-02-28T09:00:00.123+0200", Date.UTC(2026, 1, 28, 7, 0, 0, 123)],
+    ["2026-02-28 09:00:00+02:00", Date.UTC(2026, 1, 28, 7)],
   ])("preserves the instant represented by a valid explicit timezone: %s", (when, at) => {
     const result = parseExplicitWhen(when, "due", NOW, "America/New_York");
     expect(result.error).toBeUndefined();

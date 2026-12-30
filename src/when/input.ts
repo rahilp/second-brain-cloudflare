@@ -67,9 +67,8 @@ export interface ExplicitWhen {
   source: "explicit";
 }
 
-/** Carries an explicit UTC ("Z") or numeric offset already. */
-const HAS_TIMEZONE_RE = /(Z|[+-]\d{2}:?\d{2})$/i;
-const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
+/** An ISO datetime with an explicit UTC ("Z") or numeric offset. */
+const OFFSET_DATETIME_RE = /^(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 /**
  * Validates a caller-supplied `when` (ISO 8601 date or datetime) and optional
@@ -89,10 +88,10 @@ export function parseExplicitWhen(
   timezone: string = "UTC",
 ): { value?: ExplicitWhen; error?: string } {
   const trimmed = rawWhen.trim();
+  const offset = OFFSET_DATETIME_RE.exec(trimmed);
   let at: number;
-  if (HAS_TIMEZONE_RE.test(trimmed)) {
-    const date = ISO_DATE_PREFIX_RE.exec(trimmed)?.[0];
-    at = date && !isValidIsoCalendarDate(date) ? NaN : Date.parse(trimmed);
+  if (offset) {
+    at = isValidIsoCalendarDate(offset[1]) ? Date.parse(trimmed) : NaN;
   } else {
     at = zonedMsFromBareIso(trimmed, timezone) ?? NaN;
   }
