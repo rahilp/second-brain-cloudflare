@@ -59,10 +59,9 @@ runs before the deadline is computed, is identical for every adapter in this
 repo, and is out of scope to change here since `core.js` is shared. The true
 worst case is therefore bounded by that 2s plus the 3s cap, not by 3s alone.
 
-`install.sh`/`install.ps1` additionally set the hook's own `timeout: 4000` in
-settings.json as a belt-and-suspenders margin on top of the 3s internal cap.
-not the real limit, since the vendor docs do not specify a default timeout for
-this event at all.
+`install.sh`/`install.ps1` additionally set the hook's own `timeout: 3000` in
+settings.json, matching the 3s internal cap. The vendor docs do not specify a
+default timeout for this event at all.
 
 ## Install, upgrade, check, uninstall
 
@@ -112,7 +111,7 @@ install covers every project you open in Gemini CLI:
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"/absolute/path/to/gemini-cli-hooks/session-start.js\"", "timeout": 4000 }
+          { "type": "command", "command": "node \"/absolute/path/to/gemini-cli-hooks/session-start.js\"", "timeout": 3000 }
         ]
       }
     ]
