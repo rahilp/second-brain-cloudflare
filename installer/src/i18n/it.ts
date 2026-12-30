@@ -658,6 +658,8 @@ export const it: Messages = {
     unfinishedBlocked:
       "Questo spazio non sembra un Second Brain che possiamo completare. Non è stato modificato nulla.",
     unfinishedMemories: "Sono stati trovati dati esistenti. Non è stato modificato nulla.",
+    unfinishedMemoriesNext:
+      "Scegli un altro account Cloudflare. Se quei dati non ti servono più, rimuovi second-brain-db, second-brain-oauth e second-brain-vectors nella dashboard di Cloudflare, poi riprova.",
   },
   progress: {
     title: "Creazione del Second Brain",

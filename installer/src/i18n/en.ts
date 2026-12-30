@@ -681,6 +681,8 @@ export const en: Messages = {
     unfinishedBlocked:
       "This storage does not look like a Second Brain we can finish. Nothing was changed.",
     unfinishedMemories: "Existing data was found. Nothing was changed.",
+    unfinishedMemoriesNext:
+      "Choose another Cloudflare account. If you no longer need that data, remove second-brain-db, second-brain-oauth, and second-brain-vectors in the Cloudflare dashboard, then try again.",
   },
   progress: {
     title: "Creating your Second Brain",

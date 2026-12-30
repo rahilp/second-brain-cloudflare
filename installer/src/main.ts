@@ -327,6 +327,12 @@ function brand(): HTMLElement {
 
 function welcomeScreen() {
   currentScreen = welcomeScreen;
+  // Leaving an unfinished-setup resume must not leak into the next walk.
+  // Start in the sidebar lands here, and Create would otherwise skip sign-in
+  // and reuse the earlier account.
+  resumeUnfinished = false;
+  adoptExisting = false;
+  chosenAccount = null;
   // Re-entering the front door restarts the walk: the path the rail draws is
   // whichever door is taken next, not the one taken last time.
   setRail("welcome", "new");
@@ -1563,7 +1569,13 @@ function unfinishedSetupScreen(setup: UnfinishedSetup, source: "create" | "find"
   show(
     brand(),
     h("h1", {}, [t("guard.unfinishedTitle")]),
-    guardPanel(blocked ? "construction" : "brain", h("p", { class: "lede" }, [message])),
+    guardPanel(
+      blocked ? "construction" : "brain",
+      h("div", {}, [
+        h("p", { class: "lede" }, [message]),
+        setup.memories ? h("p", { class: "lede" }, [t("guard.unfinishedMemoriesNext")]) : "",
+      ]),
+    ),
     finish,
     back,
   );

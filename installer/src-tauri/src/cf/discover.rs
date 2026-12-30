@@ -641,6 +641,23 @@ mod tests {
             ui.contains(r#"unfinishedSetupScreen(found.unfinishedSetup, "lost")"#),
             "lost-password discovery must send Back to the lost-password screen"
         );
+        let welcome = fn_body(&ui, "function welcomeScreen(");
+        assert!(
+            welcome.contains("resumeUnfinished = false"),
+            "returning to Start must clear unfinished-setup resume state"
+        );
+        assert!(
+            welcome.contains("adoptExisting = false"),
+            "returning to Start must clear leftover-storage consent"
+        );
+        assert!(
+            welcome.contains("chosenAccount = null"),
+            "returning to Start must clear the remembered Cloudflare account"
+        );
+        assert!(
+            ui.contains("guard.unfinishedMemoriesNext"),
+            "the existing-data refusal must say what to do next"
+        );
     }
 
     /// The body of a top-level function in main.ts, up to the next one.
