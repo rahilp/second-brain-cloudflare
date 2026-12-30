@@ -56,7 +56,7 @@ const SCHEMA_PROBE_RESULTS = [
     "idx_recall_log_ws",
     "idx_entries_when", "idx_entries_task", "idx_entries_insight", "idx_entries_stale",
     "idx_entries_ledger", "idx_entries_standing",
-    "idx_entry_versions_entry", "idx_entries_trash_deleted", "idx_entries_trash_workspace_deleted"]
+    "idx_entry_versions_entry", "idx_entry_versions_release_nonce", "idx_entries_trash_deleted", "idx_entries_trash_workspace_deleted"]
     .map(name => ({ kind: "index", name, definition: INDEX_DDL.get(name) })),
   ...["prompt_capsule_entry_insert", "prompt_capsule_entry_update",
     "prompt_capsule_entry_delete", "prompt_capsule_workspace_delete",

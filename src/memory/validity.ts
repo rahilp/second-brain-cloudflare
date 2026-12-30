@@ -253,7 +253,7 @@ const dependentsOf = (pairs: string) =>
 const builtOn = (p: Params, pairs: string, d: string, landed: LandedGuard) =>
   // scope-checked: x is one of the caller's authorized rows (pairs pin id and workspace), d shares its workspace
   `(SELECT x.id FROM entries x
-     WHERE x.id IN ${ids(pairs)} AND ${authorized(pairs, "x")} AND x.workspace_id = ${d}.workspace_id AND x.id <> ${d}.id
+     WHERE x.id IN ${ids(pairs)} AND ${authorized(pairs, "x")} AND +x.workspace_id = ${d}.workspace_id AND x.id <> ${d}.id
        AND (EXISTS (SELECT 1 FROM edges g WHERE g.source_id = ${d}.id AND g.target_id = x.id AND g.type IN ('drawn_from', 'caused_by'))
             OR (${d}.id = ${digestOf("x")} AND x.tags LIKE '%"rolled-up"%' AND ${d}.tags LIKE '%"synthesized"%'))
        AND (${landed(p)})
@@ -438,8 +438,9 @@ function releaseHiddenDigestSources(
     meta: p => {
       const pairs = p.add(pairsJson);
       // scope-checked: digest d is a dependent of the authorized retracted rows, same workspace as source e
+      // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
       return `json_object('cause', 'digest-release', 'nonce', ${p.add(nonce)}, 'digest',
-        (SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(pairs)} AND d.workspace_id = e.workspace_id
+        (SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(pairs)} AND +d.workspace_id = e.workspace_id
            AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1))`;
     },
     where: p => {
@@ -451,7 +452,8 @@ function releaseHiddenDigestSources(
   const up = new Params();
   const pairs = up.add(pairsJson);
   // scope-checked: digest d is a dependent of the authorized retracted rows, same workspace as source e
-  const digestId = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(pairs)} AND d.workspace_id = e.workspace_id
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const digestId = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(pairs)} AND +d.workspace_id = e.workspace_id
                      AND instr(e.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
   // versioning: snapshot
   // scope-checked: only rows whose newest version is this release's own (nonce)
@@ -463,7 +465,8 @@ function releaseHiddenDigestSources(
   const trashSnap = new Params();
   const trashSnapPairs = trashSnap.add(pairsJson);
   // scope-checked: trash rows of sources of a digest this cascade just retired, same workspace as the digest
-  const trashSnapDigest = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(trashSnapPairs)} AND d.workspace_id = t.workspace_id
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const trashSnapDigest = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(trashSnapPairs)} AND +d.workspace_id = t.workspace_id
                      AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
   // Full prior content: stripping the digest line is not a delta, and a later append's
   // prior_length describes the pre-strip text. Written before the trash UPDATE below.
@@ -491,7 +494,8 @@ function releaseHiddenDigestSources(
   const trash = new Params();
   const trashPairs = trash.add(pairsJson);
   // scope-checked: trash rows of sources of a digest this cascade just retired, same workspace as the digest
-  const trashDigestId = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(trashPairs)} AND d.workspace_id = t.workspace_id
+  // +d.workspace_id keeps SQLite from using the workspace index, which would scan the workspace once per source.
+  const trashDigestId = `(SELECT d.id FROM entries d WHERE d.id IN ${hiddenDigestIds(trashPairs)} AND +d.workspace_id = t.workspace_id
                      AND instr(t.content, '[Digest: ' || d.id || ']') > 0 LIMIT 1)`;
   // scope-checked: trash sources of a digest this cascade just retired, pinned to that digest's workspace
   const trashSql = `UPDATE entries_trash AS t SET
@@ -523,7 +527,8 @@ export async function retireLegacyHiddenDigests(
   env: Env, change: ChangeContext, cfg: Readonly<Config>, workspaceId?: string | null,
 ): Promise<number> {
   const find = new Params();
-  const slice = workspaceId != null ? ` AND workspace_id = ${find.add(workspaceId)}` : "";
+  // +workspace_id keeps a sliced probe on idx_entries_source instead of a workspace scan.
+  const slice = workspaceId != null ? ` AND +workspace_id = ${find.add(workspaceId)}` : "";
   const found = await env.DB.prepare(
     // scope-exempt: cron: nightly cleanup of digests hidden before digest-retired existed; the workspace slice, when the run has one, is in the predicate
     `SELECT id FROM entries
@@ -645,7 +650,7 @@ export async function retireLegacyHiddenDigests(
     env.DB.prepare(releaseSql).bind(...up.values()),
     env.DB.prepare(trashSnapSql).bind(...trashSnap.values()),
     env.DB.prepare(trashSql).bind(...trash.values()),
-    pruneByNonce(env, flagNonce, cfg),
+    hookPrune(env, (p, ids) => `(SELECT value FROM json_each(${ids}))`, idsJson, flagNonce, cfg),
     pruneByNonce(env, releaseNonce, cfg),
   ]);
   return ids.length;
@@ -799,7 +804,7 @@ function pruneByNonce(env: Env, nonce: string, cfg: Readonly<Config>): D1Prepare
   const p = new Params();
   // scope-exempt: by-id: rows this hook's own versions name (nonce)
   const sql = `DELETE FROM entry_versions WHERE entry_id IN (
-       SELECT v.entry_id FROM entry_versions v WHERE json_extract(v.meta, '$.nonce') = ${p.add(nonce)})
+       SELECT v.entry_id FROM entry_versions v WHERE v.reason = 'rollup' AND instr(v.meta, '"digest-release"') > 0 AND json_extract(v.meta, '$.nonce') = ${p.add(nonce)})
      AND seq <= (SELECT MAX(w.seq) FROM entry_versions w WHERE w.entry_id = entry_versions.entry_id) - ${p.add(cfg.VERSION_KEEP)}`;
   return env.DB.prepare(sql).bind(...p.values());
 }

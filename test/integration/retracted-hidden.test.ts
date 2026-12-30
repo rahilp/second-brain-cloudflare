@@ -779,21 +779,46 @@ describe("hidden retracted system entries", () => {
     }
   });
 
-  it("uses indexed lookups on the forget and digest-release paths", async () => {
+  it("uses indexed lookups on the live cascade and the release prune", async () => {
     await envReady();
-    const digestId = await buildDigest(12);
+    await buildDigest(12);
+    const prepared: { sql: string; args: unknown[] }[] = [];
+    const db = t.env.DB as D1Database & { prepare: D1Database["prepare"] };
+    const prepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      const stmt = prepare(sql);
+      const bind = stmt.bind.bind(stmt);
+      stmt.bind = (...args: unknown[]) => {
+        prepared.push({ sql, args });
+        return bind(...args);
+      };
+      return stmt;
+    }) as D1Database["prepare"];
     await forget("src0");
-    const forgetPlan = (await t.sqlite.db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM entries WHERE id = ? AND workspace_id = ?`).bind("src0", ws()).all()).results as { detail: string }[];
-    expect(forgetPlan.map(r => r.detail).join(" ")).toMatch(/sqlite_autoindex_entries_1|USING INDEX/i);
-    const releasePlan = (await t.sqlite.db.prepare(
-      `EXPLAIN QUERY PLAN SELECT src.id FROM entries src, entries d
-        WHERE d.id = ? AND src.workspace_id = d.workspace_id
-          AND instr(src.content, '[Digest: ' || d.id || ']') > 0
-          AND src.tags LIKE '%"rolled-up"%'`,
-    ).bind(digestId).all()).results as { detail: string }[];
-    const details = releasePlan.map(r => r.detail).join(" | ");
-    expect(details).toMatch(/sqlite_autoindex_entries_1|USING INDEX/i);
-    expect(details).not.toMatch(/SCAN entries(?:\s|$)/);
+    const lookups = prepared.filter(row => row.sql.includes("+d.workspace_id"));
+    expect(lookups.length).toBeGreaterThanOrEqual(4);
+    for (const row of lookups) {
+      const plan = (await t.env.DB.prepare(`EXPLAIN QUERY PLAN ${row.sql}`).bind(...row.args).all()).results as { detail: string }[];
+      const digestSteps = plan.map(item => item.detail).filter(detail => /\bSEARCH d\b/.test(detail));
+      expect(digestSteps.some(detail => /sqlite_autoindex_entries_1/.test(detail)), digestSteps.join(" | ")).toBe(true);
+      expect(digestSteps.join(" | ")).not.toMatch(/idx_entries_workspace/);
+    }
+    const built = prepared.filter(row => row.sql.includes("+x.workspace_id"));
+    expect(built.length).toBeGreaterThan(0);
+    const prune = prepared.find(row => row.sql.includes("digest-release") && row.sql.startsWith("DELETE FROM entry_versions"));
+    expect(prune).toBeTruthy();
+    const prunePlan = (await t.env.DB.prepare(`EXPLAIN QUERY PLAN ${prune!.sql}`).bind(...prune!.args).all()).results as { detail: string }[];
+    expect(prunePlan.map(item => item.detail).join(" | ")).toMatch(/idx_entry_versions_release_nonce/);
+  });
+
+  it("keeps 20 versions when a digest release prunes a source", async () => {
+    await envReady();
+    await buildDigest(12);
+    const start = ((await t.one<{ n: number }>(`SELECT COALESCE(MAX(seq), 0) AS n FROM entry_versions WHERE entry_id = 'src1'`))!.n) + 1;
+    for (let seq = start; seq < start + 24; seq++) t.version("src1", seq, { content: `older ${seq}`, reason: "append" });
+    await forget("src0");
+    const kept = await t.one<{ n: number }>(`SELECT COUNT(*) AS n FROM entry_versions WHERE entry_id = 'src1'`);
+    expect(kept!.n).toBe(20);
   });
 
   it("does not hide a user-edited digest or release its sources", async () => {
