@@ -56,7 +56,7 @@ function Stop-WithError {
 
 $HooksDir = $PSScriptRoot
 $HomeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-$HooksFile = if ($env:CODEX_HOOKS_FILE) { $env:CODEX_HOOKS_FILE } else { Join-Path $HomeDir ".codex/hooks.json" }
+$HooksFile = if ($env:CODEX_HOOKS_FILE) { $env:CODEX_HOOKS_FILE } elseif ($env:CODEX_HOME) { Join-Path $env:CODEX_HOME "hooks.json" } else { Join-Path $HomeDir ".codex/hooks.json" }
 $ConfigDir = Join-Path $HomeDir ".config/second-brain"
 $ConfigFile = Join-Path $ConfigDir "config.json"
 # SECOND_BRAIN_NODE: absolute path to node.exe, for a computer where node is
