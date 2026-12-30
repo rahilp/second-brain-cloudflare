@@ -70,6 +70,8 @@ Re-running is safe: the installer replaces its own entries in
 `~/.codex/hooks.json` and preserves everything else. It refuses to write a
 hooks file that is not valid JSON rather than overwriting it.
 
+The installer writes `hooks.json` to `$CODEX_HOME` when `CODEX_HOME` is set, and to `~/.codex` otherwise. Set `CODEX_HOOKS_FILE` to choose a different path.
+
 **Restart any session that is already open.** Codex CLI reads its hook config
 at startup, so a running session keeps the old wiring.
 

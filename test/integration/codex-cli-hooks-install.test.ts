@@ -133,4 +133,15 @@ describe.skipIf(!hasBash)("integrations/codex-cli-hooks/install.sh", () => {
     expect(JSON.parse(readFileSync(altFile, "utf8")).hooks.SessionStart).toHaveLength(1);
     expect(existsSync(hooksFile)).toBe(false);
   });
+
+  it("writes $CODEX_HOME/hooks.json when CODEX_HOME is set, and --uninstall removes it", () => {
+    const codexHome = join(home, "custom-codex");
+    const customHooks = join(codexHome, "hooks.json");
+    const r = run(["https://w.example", "tok"], { CODEX_HOME: codexHome });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(customHooks, "utf8")).hooks.SessionStart).toHaveLength(1);
+    expect(existsSync(hooksFile)).toBe(false);
+    expect(run(["--uninstall"], { CODEX_HOME: codexHome }).status).toBe(0);
+    expect(JSON.parse(readFileSync(customHooks, "utf8")).hooks).toBeUndefined();
+  });
 });
