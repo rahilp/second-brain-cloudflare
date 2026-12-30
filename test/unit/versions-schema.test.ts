@@ -83,7 +83,8 @@ describe("entry_versions and entries_trash schema", () => {
 
   it("entry_versions has no automatic primary-key index", async () => {
     const idx = (await d1.db.prepare(`SELECT name, origin FROM pragma_index_list('entry_versions')`).all()).results as { name: string; origin: string }[];
-    expect(idx).toEqual([{ name: "idx_entry_versions_entry", origin: "c" }]);
+    expect(idx.map(row => row.name).sort()).toEqual(["idx_entry_versions_entry", "idx_entry_versions_release_nonce"]);
+    expect(idx.every(row => row.origin === "c")).toBe(true);
   });
 
   it("history reads use idx_entry_versions_entry", async () => {

@@ -92,7 +92,7 @@ const ALL_OBJECTS = ["entries", "idx_entries_created_at", "idx_entries_source", 
   // Sampled recall log (T-0089.5.2 Part A).
   "recall_log", "idx_recall_log_ws",
   // Content history and soft delete (T-0089.1.1, T-0089.1.2).
-  "entry_versions", "idx_entry_versions_entry", "entries_trash", "idx_entries_trash_deleted", "idx_entries_trash_workspace_deleted",
+  "entry_versions", "idx_entry_versions_entry", "idx_entry_versions_release_nonce", "entries_trash", "idx_entries_trash_deleted", "idx_entries_trash_workspace_deleted",
   // Trigram document counts that price distillation's df counts.
   "entries_fts_vocab",
   "entries_fts",
@@ -309,7 +309,8 @@ describe("initializeDatabase updated_at migration", () => {
       // MOVED 81 -> 82 (R23, budget auditor BLOCK) by idx_entry_events_life_end.
       // MOVED 82 -> 83 by entries_fts_vocab, the fts5vocab table that prices distillation's df counts.
       // MOVED 83 -> 84 by the oauth_registration_count table.
-      expect(migrated).toBe(84); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
+      // MOVED 84 -> 85 by idx_entry_versions_release_nonce.
+      expect(migrated).toBe(85); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
       expect(execd.length + prepared.length).toBe(migrated + 3); // three probes total
       expect(prepared).toHaveLength(16); // three probes plus thirteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed)
       expect(touchesEntries(execd)).toEqual([]);
@@ -682,7 +683,8 @@ describe("initializeDatabase against real SQLite", () => {
     // MOVED 75 -> 76 (R23, budget auditor BLOCK) by idx_entry_events_life_end.
     // MOVED 76 -> 77 by entries_fts_vocab.
     // MOVED 77 -> 78 by the oauth_registration_count table.
-    expect(cold).toBe(78); // one probe, then the 77 statements a new brain needs
+    // MOVED 78 -> 79 by idx_entry_versions_release_nonce.
+    expect(cold).toBe(79); // one probe, then the 78 statements a new brain needs
     expect(d1.issued).toHaveLength(1);
     expect(d1.issued[0]).toMatch(PROBE);
   });

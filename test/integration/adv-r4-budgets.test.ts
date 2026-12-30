@@ -183,7 +183,8 @@ describe("R4-B1 (re-graded MINOR): the whole scheduled() invocation's real cost,
     // MOVED 51 -> 52 (T-0089.1.1 round 3): the pass plans from lengths, then reads only the chosen rows' content.
     // MOVED 52 -> 53 -> 52 (T-0089.4.2, Lane W follow-up, then withdrawn): the quarantine rescan
     // pass's candidate SELECT, added then removed with rescan.ts itself.
-    expect(L.calls.length).toBe(52);
+    // MOVED 52 -> 53: nightly compression probes once for digests flagged before digest-retired.
+    expect(L.calls.length).toBe(53);
     // MOVED 20 -> 21 (T-0089.1.1 round 5): the vectorize-pending failure-count read.
     // MOVED 21 -> 22 -> 21 (T-0089.4.2, Lane W follow-up, then withdrawn): the quarantine rescan
     // pass's own resolveConfig KV read, added then removed with rescan.ts itself.

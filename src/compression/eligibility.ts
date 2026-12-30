@@ -5,7 +5,7 @@ import { DEFAULTS, type Config } from "../config";
 import { STATUS_PREFIX } from "../memory/status";
 import { KIND_PREFIX } from "../memory/kind";
 import { VOLATILITY_PREFIX } from "../memory/volatility";
-import { STALE_AS_OF } from "../memory/stale";
+import { STALE_AS_OF, visibleUnlessHiddenRetractedSql } from "../memory/stale";
 import { RETRACTED_SOURCE_TAG } from "../tags/system";
 import { CAPSULE_SLOT_TAG_PREFIX, CAPSULE_TAG_PREFIX, PROJECT_TAG_PREFIX } from "../tags/system";
 import { QUARANTINE_TAG_PREFIX, EDITED_CANONICAL_TAG_PREFIX } from "../quarantine/tags";
@@ -57,7 +57,7 @@ export const RESERVED_TAG_PREFIXES = [
 const RESERVED_TAGS = [STALE_AS_OF];
 
 /** Bookkeeping tags that mark an entry's role in compression rather than its subject. */
-const NON_TOPIC_TAGS = ["synthesized", "auto-pattern", "auto-insight", "duplicate-candidate", "contradiction-resolved", "rolled-up", "user-edited", "conflict-held", OWED_TO_ME_TAG, RETRACTED_SOURCE_TAG];
+const NON_TOPIC_TAGS = ["synthesized", "auto-pattern", "auto-insight", "duplicate-candidate", "contradiction-resolved", "rolled-up", "user-edited", "conflict-held", OWED_TO_ME_TAG, RETRACTED_SOURCE_TAG, "digest-retired"];
 
 export function isReservedTag(tag: string): boolean {
   const t = tag.toLowerCase();
@@ -109,5 +109,6 @@ export function compressionEligibilitySql(
       AND (${p}recall_count = 0 OR (${p}recall_count < ${config.COMPRESSION_MIN_RECALL} AND ${p}created_at < ?))
       AND (${p}contradiction_wins IS NULL OR ${p}contradiction_wins = 0)
       AND ${p}tags NOT LIKE '%"${STANDING_TAG}"%'
-      AND ${p}tags NOT LIKE '%"${STATUS_PREFIX}deprecated"%'`;
+      AND ${p}tags NOT LIKE '%"${STATUS_PREFIX}deprecated"%'
+      AND ${visibleUnlessHiddenRetractedSql(p)}`;
 }

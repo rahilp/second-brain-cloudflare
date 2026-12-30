@@ -157,7 +157,7 @@ describe("extractHashtagsKeepLines", () => {
 });
 
 describe("hashtags never mint a Worker-owned marker", () => {
-  const MARKERS = ["owed-to-me", "conflict-held", "rolled-up", "user-edited", "synthesized", "auto-insight", "retracted-source"];
+  const MARKERS = ["owed-to-me", "conflict-held", "rolled-up", "user-edited", "synthesized", "auto-insight", "retracted-source", "digest-retired"];
 
   it.each(MARKERS)("#%s stays in the content and is not a tag (both variants)", (marker) => {
     const input = `Priya #${marker} the slides #deck`;

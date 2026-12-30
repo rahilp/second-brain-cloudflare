@@ -9,7 +9,7 @@ import { assertCanMutateEntry } from "../lib/entry-access";
 import { writeAuditEvents, type AuditEventInput } from "../lib/audit";
 import { deleteEntryVectors } from "../vectorize/batch";
 import { edgeEndpointsReadableSql } from "../graph/edges";
-import { EDGE_ROW_COLUMNS, edgesJsonSql, restoreColumnsSql, rowJsonSql } from "./entry-columns";
+import { EDGE_ROW_COLUMNS, ENTRY_ROW_COLUMNS, edgesJsonSql, restoreColumnsSql, rowJsonSql } from "./entry-columns";
 import { upsertEntryVectors, deleteStaleVectors, discardUpload } from "../capture/store";
 import { isVectorizeUnavailable } from "../vectorize/health";
 import { resolveConfig, type Config } from "../config";
@@ -18,7 +18,7 @@ import { isHeld } from "../quarantine/tags";
 import { normalizeTagList } from "../tags/system";
 import { Params } from "./params";
 import { chunkText } from "../text/chunk";
-import { auditValidity, outcomeOf, retractionHook, unretractionHook, type ValidityOutcome } from "./validity";
+import { auditValidity, outcomeOf, retractionHook, snapshotTrashedDigestRelease, unretractionHook, withoutRetiredDigestMembership, type ValidityOutcome } from "./validity";
 import { standingTouched } from "../standing/cache";
 
 export type TrashReason = "forget" | "mirror" | "disconnect";
@@ -659,7 +659,15 @@ export async function restoreEntry(
   const row = JSON.parse(trashed.row_json) as Record<string, unknown>;
   // Codex review class B (T-0089.4.2): normalized here too, defensively — a row trashed before
   // this normalization landed could still carry a stray leading/trailing space on a reserved tag.
-  const tags: string[] = normalizeTagList((() => { try { return JSON.parse(String(row.tags ?? "[]")); } catch { return []; } })());
+  const storedTags: string[] = normalizeTagList((() => { try { return JSON.parse(String(row.tags ?? "[]")); } catch { return []; } })());
+  const released = await withoutRetiredDigestMembership(env, trashed.workspace_id, trashed.content, storedTags);
+  const tags = released.tags;
+  if (released.content !== trashed.content) {
+    await snapshotTrashedDigestRelease(env, trashed, change);
+  }
+  if (released.content !== trashed.content || released.tags !== storedTags) {
+    trashed = { ...trashed, content: released.content };
+  }
   const deprecated = getStatus(tags) === "deprecated";
   // Codex review class A (T-0089.4.2): a held row must never be embedded, restore included — the
   // one gate every embed-or-upsert site for a row's real content routes through.
@@ -697,7 +705,7 @@ export async function restoreEntry(
   // restoring it is not a release, and the next nightly rescan (or an explicit undo) still owns
   // that decision.
 
-  const { names, exprs } = restoreColumnsSql("t");
+  const { names } = restoreColumnsSql("t");
   // workspace_id comes from the restored entry, not the trashed edge's own snapshot (spec: "taken from the source entry").
   const edgeCols = EDGE_ROW_COLUMNS.map((c) => c === "workspace_id" ? "t.workspace_id" : `json_extract(j.value, '$.${c}')`).join(", ");
   // Each statement gets its own dense Params: D1 rejects a bound value with no matching placeholder in that statement.
@@ -711,6 +719,13 @@ export async function restoreEntry(
   const insertId = insertP.add(trashed.id);
   const insertNonce = insertP.add(trashed.nonce);
   const vecJson = insertP.add(JSON.stringify(vectorIds));
+  const restoredContent = insertP.add(trashed.content);
+  const restoredTags = insertP.add(JSON.stringify(tags));
+  const restoreExprs = ENTRY_ROW_COLUMNS.map((c) => {
+    if (c.name === "tags") return restoredTags;
+    const path = `'$.${c.name}'`;
+    return `CASE WHEN json_type(t.row_json, ${path}) IS NULL THEN ${c.default ?? "NULL"} ELSE json_extract(t.row_json, ${path}) END`;
+  }).join(", ");
   const edgeP = new Params();
   const edgeId = edgeP.add(trashed.id);
   const edgeNonce = edgeP.add(trashed.nonce);
@@ -731,7 +746,7 @@ export async function restoreEntry(
         // the trash row and any surviving versions already are its history
         // scope-exempt: by-id: the caller authorized the trash row before building this batch
         `INSERT INTO entries (id, ${names}, content, vector_ids)
-         SELECT t.id, ${exprs}, t.content, ${vecJson} FROM entries_trash t
+         SELECT t.id, ${restoreExprs}, ${restoredContent}, ${vecJson} FROM entries_trash t
           WHERE t.id = ${insertId} AND t.nonce = ${insertNonce}`,
       ).bind(...insertP.values()),
       env.DB.prepare(

@@ -5,7 +5,7 @@ import { writeAuditEvents } from "../lib/audit";
 import { assertCanMutateEntry, getReadableEntry } from "../lib/entry-access";
 import { ensureTenantBootstrap } from "../lib/tenancy";
 import { getStatus, withStatus } from "./status";
-import { withUserEditMarker } from "../tags/system";
+import { DIGEST_RETIRED_TAG, DIGEST_RETIRED_UNDO_ERROR, withUserEditMarker } from "../tags/system";
 import { isHeld, isRecognizedHoldTag, QUARANTINE_TAG_PREFIX, type HoldReason } from "../quarantine/tags";
 import { heldTagsFor } from "../quarantine/hold";
 import { deleteEntryVectors } from "../vectorize/batch";
@@ -21,7 +21,7 @@ import {
   buildCasGuard, canRevert, changesOf, loadHistory, ownSnapshotLandedSql, pruneStatement, snapshotStatement, Params,
   type StateChange, type VersionChain, type VersionRow, type WhenChange,
 } from "./versions";
-import { NO_VALIDITY_CHANGE, outcomeOf, retractionHook, unretractionHook, validityEvents, validityReplySuffix, type ValidityOutcome } from "./validity";
+import { NO_VALIDITY_CHANGE, outcomeOf, retractionHook, unretractionHook, validityEvents, validityReplySuffix, withoutRetiredDigestMembership, type ValidityOutcome } from "./validity";
 import { standingTouched } from "../standing/cache";
 
 export type UndoResult =
@@ -51,7 +51,8 @@ export type UndoResult =
   | { status: "reembed_failed" }
   // The live row is a connected mirror (T-0089.6.6): the next sync would overwrite any revert, so
   // nothing here is written at all, unlike every other refusal above which at least read history.
-  | { status: "mirrored"; source: string };
+  | { status: "mirrored"; source: string }
+  | { status: "retired"; error: string };
 
 interface EntryRow {
   id: string; workspace_id: string; actor_id: string; content: string; tags: string; source: string;
@@ -77,6 +78,17 @@ const sortedTagJson = (tags: string[]) => JSON.stringify([...new Set(tags)].sort
 function isHoldVersion(v: Pick<VersionRow, "reason" | "meta">): boolean {
   if (v.reason !== "status") return false;
   try { return !!(JSON.parse(v.meta || "{}") as Record<string, unknown>).hold; } catch { return false; }
+}
+function versionCause(v: Pick<VersionRow, "meta">): string | undefined {
+  try { return (JSON.parse(v.meta || "{}") as { cause?: string }).cause; } catch { return undefined; }
+}
+function retiredUndo(row: { tags: string }): UndoResult | null {
+  try {
+    if ((JSON.parse(row.tags ?? "[]") as string[]).includes(DIGEST_RETIRED_TAG)) {
+      return { status: "retired", error: DIGEST_RETIRED_UNDO_ERROR };
+    }
+  } catch { /* unparsable tags cannot mark the row retired */ }
+  return null;
 }
 const whenEqual = (a: WhenChange, b: WhenChange) =>
   (a.when_at ?? null) === (b.when_at ?? null)
@@ -345,9 +357,20 @@ export async function revertEntry(
     const ownerUserId = newest.workspace_id === "" ? (await ensureTenantBootstrap(env)).ownerUserId : undefined;
     const verdict = canRevert(identity, { workspace_id: row.workspace_id, actor_id: row.actor_id }, newest, newest.seq, chain.rows.map(r => r.seq), { ownerUserId });
     if (!verdict.ok) return { status: verdict.code };
+    const retired = retiredUndo(row);
+    if (retired) return retired;
     return releaseHeldAfterEdit(env, id, row, currentTagsList, chain, change, config, authorizedWorkspaceId);
   }
-  const target: VersionRow | undefined = toVersion === undefined ? newest : chain.rows.find(r => r.seq === toVersion);
+  // A digest-release version is system bookkeeping. Implicit undo skips it and targets the
+  // change under it: Wrong undoes only Wrong, an earlier append undoes that append. If the
+  // version under it is the rollup itself, restoring that version matches the released text
+  // and undo reports no change. The strip below keeps rolled-up from coming back.
+  let implicitTarget = newest;
+  if (toVersion === undefined) {
+    const under = chain.rows.findIndex(v => versionCause(v) !== "digest-release");
+    if (under > 0) implicitTarget = chain.rows[under];
+  }
+  const target: VersionRow | undefined = toVersion === undefined ? implicitTarget : chain.rows.find(r => r.seq === toVersion);
   if (!target) {
     // toVersion named a seq outside the visible chain. The author sees the whole chain (up to
     // VERSION_KEEP), so for them this can only mean it aged out (T-0089.6.6): the oldest kept
@@ -360,11 +383,16 @@ export async function revertEntry(
   }
 
   const ownerUserId = target.workspace_id === "" ? (await ensureTenantBootstrap(env)).ownerUserId : undefined;
-  const verdict = canRevert(identity, { workspace_id: row.workspace_id, actor_id: row.actor_id }, target, newest.seq, chain.rows.map(r => r.seq), { ownerUserId });
+  // Release versions are not a later user edit, so the change under them is still the tip
+  // a non-author may undo.
+  const tipSeq = toVersion === undefined ? implicitTarget.seq : newest.seq;
+  const verdict = canRevert(identity, { workspace_id: row.workspace_id, actor_id: row.actor_id }, target, tipSeq, chain.rows.map(r => r.seq), { ownerUserId });
   if (!verdict.ok) return { status: verdict.code };
+  const retired = retiredUndo(row);
+  if (retired) return retired;
 
   const isPerson = change.channel === "rest" || change.channel === "mcp";
-  const restoredContent = chain.text(target.seq);
+  let restoredContent = chain.text(target.seq);
   // Cross-vendor re-review MINOR (T-0102, on top of 0b970baa): an EXPLICIT to_version reaching
   // back past a later edit to land exactly on the hold transition itself must restore it held --
   // target.tags is that version's own (pre-hold, unheld) tags by definition, so using it bare
@@ -377,7 +405,10 @@ export async function revertEntry(
   const restoredTagsRaw: string[] = targetHoldMeta
     ? heldTagsFor(JSON.parse(target.tags), targetHoldMeta.reasons)
     : JSON.parse(target.tags);
-  const restoredTags = isPerson ? withUserEditMarker(restoredTagsRaw) : restoredTagsRaw;
+  const restoredTagsBase = !isPerson ? restoredTagsRaw : withUserEditMarker(restoredTagsRaw);
+  const released = await withoutRetiredDigestMembership(env, row.workspace_id, restoredContent, restoredTagsBase);
+  restoredContent = released.content;
+  const restoredTags = released.tags;
 
   const targetState = JSON.parse(target.state || "{}") as StateChange;
   const targetMeta = JSON.parse(target.meta || "{}") as Record<string, unknown>;

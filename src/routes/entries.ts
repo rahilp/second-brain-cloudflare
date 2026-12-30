@@ -370,6 +370,8 @@ export async function handleEntriesRoutes(
         return json({ ok: false, error: FORBIDDEN_MSG }, 403);
       case "mirrored":
         return json({ ok: false, error: mirrorUndoError(result.source) }, 409);
+      case "retired":
+        return json({ ok: false, error: result.error }, 409);
       case "stale":
         return json({ ok: false, error: "Entry changed after you looked at it; check history and try again." }, 409);
       case "nothing_to_undo":
@@ -602,6 +604,9 @@ export async function handleEntriesRoutes(
     }
     if (result.status === "reembed_failed") {
       return json({ ok: false, error: "Could not change the status: re-indexing failed. Nothing changed. Try again." }, 502);
+    }
+    if (result.status === "retired") {
+      return json({ ok: false, error: result.error }, 409);
     }
 
     auditEvent(env, ctx, { id: result.eventId, entryId: id, actorId: auth.userId, event: "status_changed", payload: { status, channel: "rest" } });

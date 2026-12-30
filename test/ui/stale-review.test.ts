@@ -293,9 +293,7 @@ describe("acting on a row", () => {
     expect(html).toContain("Second flagged claim");
   });
 
-  it("takes an edited memory off the queue", async () => {
-    // The write clears stale:as-of, so the memory is no longer out of date and
-    // has no business still being listed as such.
+  it("takes an edited ordinary stale memory off the queue", async () => {
     const ctx = loadWithCrud(twoEntries);
     await ctx.loadStaleQueue();
 
@@ -303,19 +301,32 @@ describe("acting on a row", () => {
     await ctx.saveEdit();
 
     expect(ctx.__els.get("stale-list").innerHTML).not.toContain("First flagged claim");
+    expect(ctx.__els.get("stale-list").innerHTML).toContain("Second flagged claim");
   });
 
-  it("takes an appended-to memory off the queue", async () => {
+  it("takes an appended-to ordinary stale memory off the queue", async () => {
     const ctx = loadWithCrud(twoEntries);
     await ctx.loadStaleQueue();
 
     ctx.openAppend("s1", "Second");
-    // openAppend blanks the textarea; saveAppend bails on an empty addition. The
-    // user types here, so the test does too.
     ctx.__els.get("append-textarea").value = "Still true as of today.";
     await ctx.saveAppend();
 
     expect(ctx.__els.get("stale-list").innerHTML).not.toContain("Second flagged claim");
+  });
+
+  it("leaves an edited retracted-source memory on the queue", async () => {
+    const retracted = [
+      { id: "s0", content: "First flagged claim", tags: ["work", "retracted-source"], source: "claude-desktop", created_at: 1, last_updated: 1, reason: "retracted_source" },
+      { id: "s1", content: "Second flagged claim", tags: ["work", "stale:as-of"], source: "claude-desktop", created_at: 2, last_updated: 2 },
+    ];
+    const ctx = loadWithCrud(retracted);
+    await ctx.loadStaleQueue();
+
+    ctx.openEdit("s0", "First flagged claim", ["work"]);
+    await ctx.saveEdit();
+
+    expect(ctx.__els.get("stale-list").innerHTML).toContain("First flagged claim");
   });
 
   it("takes a kept memory off the queue", async () => {

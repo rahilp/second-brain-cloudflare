@@ -13,11 +13,12 @@ import { TAG_LIKE_ESCAPE, tagLikePattern } from "../memory/tag-sql";
 import { projectFilterSql } from "../projects/filter";
 import type { ProjectRow } from "../projects/registry";
 import { rememberTags } from "../tags/vocabulary";
-import { CONFLICT_HELD_TAG, isCapsuleTag, stripNewReservedTags, SYSTEM_JOB_TAGS, USER_EDITED_TAG, withUserEditMarker } from "../tags/system";
+import { CONFLICT_HELD_TAG, isCapsuleTag, stripCallerDigestRetired, stripNewReservedTags, SYSTEM_JOB_TAGS, USER_EDITED_TAG, withUserEditMarker } from "../tags/system";
 import { OWNER_WRITE_CONTEXT, type WriteContext } from "../lib/scope";
 import { STANDING_MAX_CHARS, SYSTEM_SOURCE, TRANSCRIPT_SOURCES, VERSION_ROW_BUDGET_BYTES } from "../constants";
 import { buildCasGuard, changesOf, Params, pruneStatement, snapshotStatement } from "../memory/versions";
 import { currentValidityAt, planSupersede, statedWindow, supersededBySql, supersedeStatements, windowClosedSql, type SupersedePlan, type Window } from "../memory/validity";
+import { visibleUnlessHiddenRetractedSql } from "../memory/stale";
 import type { WhenKind, WhenSource } from "../when/input";
 import { extractUnambiguousDate } from "../when/heuristic";
 import { STANDING_TAG } from "../tags/t7";
@@ -43,6 +44,8 @@ export function buildEntryFilterQuery(params: {
   actor?: string;
   /** Registry rows for one project: entries carrying its tag or any alias. ANDed with `tag`. */
   project?: readonly ProjectRow[];
+  /** MCP list_recent only: drop untrusted system rows tagged retracted-source. GET /list leaves this off. */
+  hideRetractedSystem?: boolean;
 }): { sql: string; bindings: (string | number)[] } {
   const conds: string[] = [];
   const bindings: (string | number)[] = [];
@@ -65,6 +68,7 @@ export function buildEntryFilterQuery(params: {
   if (params.actor !== undefined) { conds.push(`actor_id = ?`); bindings.push(params.actor); }
   if (params.after !== undefined) { conds.push(`created_at >= ?`); bindings.push(params.after); }
   if (params.before !== undefined) { conds.push(`created_at <= ?`); bindings.push(params.before); }
+  if (params.hideRetractedSystem) conds.push(visibleUnlessHiddenRetractedSql());
 
   // validity: any: /list and list_recent are listings, not current-facts answers (5.9); valid_from/valid_until and the
   // superseded_by lookup let both derive the six validity fields with no added query (T-0089.2.1)
@@ -106,10 +110,11 @@ export type CaptureResult = (
 export function normalizeCaptureInput(rawContent: string, tags: string[]): { content: string; tags: string[] } {
   const raw = rawContent.trim();
   const { kept } = stripNewReservedTags(tags.map(tag => tag.trim().toLowerCase()).filter(Boolean));
-  const { cleanContent, hashtags } = extractHashtags(raw, { existingTags: kept }); // kept + hashtags stay within MAX_INPUT_TAGS
+  const callerTags = stripCallerDigestRetired(kept);
+  const { cleanContent, hashtags } = extractHashtags(raw, { existingTags: callerTags }); // kept + hashtags stay within MAX_INPUT_TAGS
   return {
     content: cleanContent || raw,
-    tags: [...new Set([...kept, ...hashtags])],
+    tags: [...new Set([...callerTags, ...hashtags])],
   };
 }
 

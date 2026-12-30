@@ -8,7 +8,7 @@ import { chunkText } from "../text/chunk";
 import { deleteEntryVectors } from "../vectorize/batch";
 import { newVectorIds as mintVectorIds } from "../vectorize/ids";
 import { rememberTags } from "../tags/vocabulary";
-import { applyTagReplacement, isWorkerOwnedTag, MAX_INPUT_TAGS, withUserEditMarker } from "../tags/system";
+import { applyTagReplacement, DIGEST_RETIRED_EDIT_ERROR, DIGEST_RETIRED_TAG, isWorkerOwnedTag, MAX_INPUT_TAGS, withUserEditMarker } from "../tags/system";
 import { extractHashtagsKeepLines } from "../text/hashtags";
 import { isVectorizeUnavailable } from "../vectorize/health";
 import { tagsAfterWrite, tagsAfterAppend } from "../memory/stale";
@@ -274,6 +274,7 @@ export type UpdateEntryResult =
   | { status: "reembed_failed" }
   /** The row kept changing under the write: nothing was committed and the vectors were restored to the row as it stands. */
   | { status: "conflict" }
+  | { status: "retired"; error: string }
   | {
     status: "updated"; vectorIds: string[] | null;
     /** Track 4 (5.4 W-b): set when this edit scored high enough to be held. */
@@ -385,6 +386,10 @@ export async function updateEntryContent(
     const embedCtx = embedContextForRow(row, writeCtx);
     const oldVectorIds: string[] = JSON.parse(row.vector_ids ?? "[]");
     const existingTags: string[] = JSON.parse(readTags);
+    if (existingTags.includes(DIGEST_RETIRED_TAG)) {
+      await recoverFromLostAttempt();
+      return { status: "retired", error: DIGEST_RETIRED_EDIT_ERROR };
+    }
     last = { row, vectorIds: oldVectorIds, embedCtx };
 
     // A caller-supplied verdict is applied after the strip, not before: tagsAfterWrite
@@ -646,6 +651,10 @@ export class EntryGoneError extends Error {
   constructor(id: string) { super(`No memory found with ID: ${id}`); }
 }
 
+export class RetiredDigestError extends Error {
+  constructor() { super(DIGEST_RETIRED_EDIT_ERROR); }
+}
+
 /** Codex review class A (T-0089.4.2): upsertEntryVectors' own refusal when the tags it was asked
  * to embed are still held. Every caller either already checks `isHeld` before it gets here (the
  * ordinary write paths, which never call this with held tags to begin with) or must now handle
@@ -745,6 +754,10 @@ export async function appendToEntry(
     const readContent: string = row.content;
     const readTags: string = row.tags ?? "[]";
     const rowTags: string[] = JSON.parse(readTags);
+    if (rowTags.includes(DIGEST_RETIRED_TAG)) {
+      await retireChunk();
+      throw new RetiredDigestError();
+    }
     const source: string = row.source;
     const existingVectorIds: string[] = JSON.parse(row.vector_ids ?? "[]");
     // The appended chunk's vector must live in the ROW's workspace, not the caller's default target.

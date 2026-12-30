@@ -11,7 +11,7 @@ import { parseImportedProject, type ImportedProject } from "../projects/registry
 import { isOverContentLimit } from "../lib/content-size";
 import { resolveConfig, type Config } from "../config";
 import { standingTouched } from "../standing/cache";
-import { normalizeTagList, stripNewReservedTags } from "../tags/system";
+import { importedDigestRetiredTags, normalizeTagList, stripNewReservedTags } from "../tags/system";
 import { heldReason, type HoldReason } from "../quarantine/tags";
 import { scoreWrite, type SignalHit } from "../quarantine/score";
 import { holdDecision, heldTagsFor, holdStatements, type PlaceholderSink } from "../quarantine/hold";
@@ -1036,6 +1036,7 @@ function parseEntryRow(entry: ExportEntry): { row: PendingInsert } | { failure: 
     }
     source = entry.source.trim() || "import";
   }
+  const tags = importedDigestRetiredTags(tagsParsed.tags, source);
 
   const createdAtParsed = parseCreatedAt(entry.created_at);
   if (!createdAtParsed.ok) return { failure: { id, status: "failed", reason: createdAtParsed.reason } };
@@ -1069,7 +1070,7 @@ function parseEntryRow(entry: ExportEntry): { row: PendingInsert } | { failure: 
     row: {
       id,
       content: contentParsed.value,
-      tags: tagsParsed.tags,
+      tags,
       source,
       created_at,
       updatedAt,
