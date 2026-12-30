@@ -657,6 +657,7 @@ export const it: Messages = {
       "Questo spazio sembra appartenere a un Second Brain di team. Da qui non è possibile completare la configurazione, così l'accesso del team resta invariato.",
     unfinishedBlocked:
       "Questo spazio non sembra un Second Brain che possiamo completare. Non è stato modificato nulla.",
+    unfinishedMemories: "Sono state trovate memorie esistenti. Non è stato modificato nulla.",
   },
   progress: {
     title: "Creazione del Second Brain",

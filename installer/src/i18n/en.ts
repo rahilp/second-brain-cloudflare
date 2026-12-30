@@ -680,6 +680,7 @@ export const en: Messages = {
       "This storage looks like a team Second Brain. Finishing setup from here is not offered, so team access stays as it is.",
     unfinishedBlocked:
       "This storage does not look like a Second Brain we can finish. Nothing was changed.",
+    unfinishedMemories: "Existing memories were found. Nothing was changed.",
   },
   progress: {
     title: "Creating your Second Brain",

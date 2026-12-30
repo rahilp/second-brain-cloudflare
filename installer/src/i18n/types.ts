@@ -433,6 +433,7 @@ export type Messages = {
     unfinishedFinish: string;
     unfinishedTeam: string;
     unfinishedBlocked: string;
+    unfinishedMemories: string;
   };
   progress: {
     title: string;

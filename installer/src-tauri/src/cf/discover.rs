@@ -633,6 +633,14 @@ mod tests {
             ui.contains(r#"kind === "unfinishedSetup""#),
             "the create flow must offer to finish an unfinished setup"
         );
+        assert!(
+            ui.contains("adoptExisting = false"),
+            "adoption consent must be consumed before a provisioning attempt"
+        );
+        assert!(
+            ui.contains(r#"unfinishedSetupScreen(found.unfinishedSetup, "lost")"#),
+            "lost-password discovery must send Back to the lost-password screen"
+        );
     }
 
     /// The body of a top-level function in main.ts, up to the next one.

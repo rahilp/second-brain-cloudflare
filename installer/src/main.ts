@@ -386,6 +386,7 @@ interface DiscoveredBrain {
 interface UnfinishedSetup {
   adoptable: boolean;
   team: boolean;
+  memories: boolean;
 }
 
 interface DiscoverOutcome {
@@ -1485,6 +1486,11 @@ interface GuardUnfinishedSetupError {
   errorKey: "GuardUnfinishedSetup";
   message: string;
 }
+interface GuardMemoriesFoundError {
+  kind: "memoriesFound";
+  errorKey: "GuardMemoriesFound";
+  message: string;
+}
 interface GuardTeamStorageError {
   kind: "teamStorage";
   errorKey: "GuardTeamStorage";
@@ -1500,6 +1506,7 @@ type StructuredProvisioningError =
   | GuardNameConflictError
   | GuardUnfinishedSetupError
   | GuardTeamStorageError
+  | GuardMemoriesFoundError
   | ProvisioningFailedError;
 
 function structuredProvisioningError(e: unknown): StructuredProvisioningError | null {
@@ -1510,6 +1517,7 @@ function structuredProvisioningError(e: unknown): StructuredProvisioningError | 
     kind === "resourceNameConflict" ||
     kind === "unfinishedSetup" ||
     kind === "teamStorage" ||
+    kind === "memoriesFound" ||
     kind === "provisioningFailed"
   ) {
     return e as StructuredProvisioningError;
@@ -1517,22 +1525,24 @@ function structuredProvisioningError(e: unknown): StructuredProvisioningError | 
   return null;
 }
 
-function unfinishedSetupScreen(setup: UnfinishedSetup, source: "create" | "find") {
+function unfinishedSetupScreen(setup: UnfinishedSetup, source: "create" | "find" | "lost") {
   currentScreen = () => unfinishedSetupScreen(setup, source);
-  setRail(source === "find" ? "searching" : "progressFailed", source === "find" ? "existing" : "new");
+  setRail(source === "create" ? "progressFailed" : "searching", source === "create" ? "new" : "existing");
   const blocked = !setup.adoptable;
-  const message = setup.team
-    ? t("guard.unfinishedTeam")
-    : blocked
-      ? t("guard.unfinishedBlocked")
-      : t(source === "find" ? "guard.unfinishedFindLede" : "guard.unfinishedLede");
+  const message = setup.memories
+    ? t("guard.unfinishedMemories")
+    : setup.team
+      ? t("guard.unfinishedTeam")
+      : blocked
+        ? t("guard.unfinishedBlocked")
+        : t(source === "find" ? "guard.unfinishedFindLede" : "guard.unfinishedLede");
   const finish = !blocked
     ? h("button", { class: "btn-primary" }, [t("guard.unfinishedFinish")])
     : "";
   if (finish instanceof HTMLElement) {
     finish.addEventListener("click", () => {
       adoptExisting = true;
-      if (source === "find") {
+      if (source === "find" || source === "lost") {
         resumeUnfinished = true;
         passwordScreen();
       } else {
@@ -1546,7 +1556,8 @@ function unfinishedSetupScreen(setup: UnfinishedSetup, source: "create" | "find"
   back.addEventListener("click", () => {
     adoptExisting = false;
     resumeUnfinished = false;
-    if (source === "find") connectExistingScreen();
+    if (source === "lost") lostPasswordIntroScreen(null);
+    else if (source === "find") connectExistingScreen();
     else welcomeScreen();
   });
   show(
@@ -1697,13 +1708,14 @@ function progressScreen() {
     errorBox.replaceChildren();
     if (!unlisten) unlisten = await listen<StepEvent>("setup-progress", (e) => applyEvent(e.payload));
     try {
+      const adopt = adoptExisting;
+      adoptExisting = false;
       details = await invoke<ConnectionDetails>("start_provisioning", {
         accountId: chosenAccount!.id,
         teamMode,
-        adoptExisting,
+        adoptExisting: adopt,
       });
       unlisten?.();
-      adoptExisting = false;
       toolsScreen();
     } catch (e) {
       const structured = structuredProvisioningError(e);
@@ -1719,12 +1731,17 @@ function progressScreen() {
       }
       if (structured?.kind === "unfinishedSetup") {
         unlisten?.();
-        unfinishedSetupScreen({ adoptable: true, team: false }, "create");
+        unfinishedSetupScreen({ adoptable: true, team: false, memories: false }, "create");
         return;
       }
       if (structured?.kind === "teamStorage") {
         unlisten?.();
-        unfinishedSetupScreen({ adoptable: false, team: true }, "create");
+        unfinishedSetupScreen({ adoptable: false, team: true, memories: false }, "create");
+        return;
+      }
+      if (structured?.kind === "memoriesFound") {
+        unlisten?.();
+        unfinishedSetupScreen({ adoptable: false, team: false, memories: true }, "create");
         return;
       }
       // The rail is redrawn rather than left alone: the Build step is showing a
@@ -2276,7 +2293,7 @@ async function runLostDiscovery() {
       accountId: chosenAccount?.id ?? "",
     });
     if (found.unfinishedSetup) {
-      unfinishedSetupScreen(found.unfinishedSetup, "find");
+      unfinishedSetupScreen(found.unfinishedSetup, "lost");
       return;
     }
     if (found.brains.length === 0) {

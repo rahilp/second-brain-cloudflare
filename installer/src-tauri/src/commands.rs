@@ -180,6 +180,11 @@ pub enum ProvisioningErrorPayload {
         error_key: &'static str,
         message: String,
     },
+    MemoriesFound {
+        #[serde(rename = "errorKey")]
+        error_key: &'static str,
+        message: String,
+    },
     ProvisioningFailed {
         #[serde(rename = "errorKey")]
         error_key: &'static str,
@@ -227,6 +232,13 @@ fn team_storage_error(locale: Locale) -> StartProvisioningError {
     StartProvisioningError::Structured(ProvisioningErrorPayload::TeamStorage {
         error_key: "GuardTeamStorage",
         message: user_err(locale, Key::GuardTeamStorage),
+    })
+}
+
+fn memories_found_error(locale: Locale) -> StartProvisioningError {
+    StartProvisioningError::Structured(ProvisioningErrorPayload::MemoriesFound {
+        error_key: "GuardMemoriesFound",
+        message: user_err(locale, Key::GuardMemoriesFound),
     })
 }
 
@@ -606,6 +618,9 @@ pub async fn start_provisioning(
                 }
                 provision::ProvisionPreflight::TeamStorage => {
                     return Err(team_storage_error(locale));
+                }
+                provision::ProvisionPreflight::MemoriesFound => {
+                    return Err(memories_found_error(locale));
                 }
             }
 
@@ -3582,7 +3597,8 @@ mod tests {
         for_log, normalize_worker_url, password_opens_brain, previous_index_for,
         previous_index_to_record, provisioning_failed_error, rebuild_blocks_rotation,
         resource_conflict_error, revoke_all_tools, role_probe_from_body, rotate_demo_password,
-        rotation_address, rotation_block, rotation_failure, rotation_target, team_storage_error,
+        rotation_address, rotation_block, rotation_failure, rotation_target, memories_found_error,
+        team_storage_error,
         unfinished_setup_error, update_prompt_is_offerable, ConnectExistingError,
         ConnectionRoleProbe, ProvisioningErrorPayload, RotateError, SetupSession,
         StartProvisioningError, LOG_DETAIL_MAX,
@@ -3742,6 +3758,11 @@ mod tests {
         assert_eq!(team["kind"], "teamStorage");
         assert_eq!(team["errorKey"], "GuardTeamStorage");
         assert!(team["message"].is_string());
+
+        let memories = serde_json::to_value(memories_found_error(Locale::En)).unwrap();
+        assert_eq!(memories["kind"], "memoriesFound");
+        assert_eq!(memories["errorKey"], "GuardMemoriesFound");
+        assert!(memories["message"].is_string());
 
         // Precondition/auth failures retain the command's pre-existing string
         // payload, so introducing the structured variants is not a global break.

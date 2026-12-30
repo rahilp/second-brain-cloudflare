@@ -32,8 +32,11 @@ impl Backend for LiveBackend {
     async fn d1_table_names(&self, database_id: &str) -> Result<Vec<String>, CfApiError> {
         self.client.d1_table_names(database_id).await
     }
-    async fn d1_team_row_count(&self, database_id: &str) -> Result<u64, CfApiError> {
-        self.client.d1_team_row_count(database_id).await
+    async fn d1_user_count(&self, database_id: &str) -> Result<u64, CfApiError> {
+        self.client.d1_user_count(database_id).await
+    }
+    async fn d1_has_real_memories(&self, database_id: &str) -> Result<bool, CfApiError> {
+        self.client.d1_has_real_memories(database_id).await
     }
     async fn find_kv(&self, title: &str) -> Result<Option<String>, CfApiError> {
         self.client.find_kv(title).await
@@ -41,11 +44,17 @@ impl Backend for LiveBackend {
     async fn create_kv(&self, title: &str) -> Result<String, CfApiError> {
         self.client.create_kv(title).await
     }
+    async fn kv_get(&self, namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError> {
+        self.client.kv_get(namespace_id, key).await
+    }
     async fn vectorize_exists(&self, name: &str) -> Result<bool, CfApiError> {
         self.client.vectorize_exists(name).await
     }
     async fn vectorize_config(&self, name: &str) -> Result<VectorizeConfig, CfApiError> {
         self.client.vectorize_config(name).await
+    }
+    async fn vectorize_created_on(&self, name: &str) -> Result<Option<String>, CfApiError> {
+        self.client.vectorize_created_on(name).await
     }
     async fn delete_vectorize(&self, name: &str) -> Result<(), CfApiError> {
         self.client.delete_vectorize(name).await
@@ -224,8 +233,11 @@ impl Backend for DryRunBackend {
     async fn d1_table_names(&self, _database_id: &str) -> Result<Vec<String>, CfApiError> {
         Ok(Vec::new())
     }
-    async fn d1_team_row_count(&self, _database_id: &str) -> Result<u64, CfApiError> {
+    async fn d1_user_count(&self, _database_id: &str) -> Result<u64, CfApiError> {
         Ok(0)
+    }
+    async fn d1_has_real_memories(&self, _database_id: &str) -> Result<bool, CfApiError> {
+        Ok(false)
     }
     async fn find_kv(&self, _title: &str) -> Result<Option<String>, CfApiError> {
         Ok(None)
@@ -233,6 +245,9 @@ impl Backend for DryRunBackend {
     async fn create_kv(&self, _title: &str) -> Result<String, CfApiError> {
         self.pause().await;
         Ok("dryrun-kv".into())
+    }
+    async fn kv_get(&self, _namespace_id: &str, _key: &str) -> Result<Option<String>, CfApiError> {
+        Ok(None)
     }
     async fn vectorize_exists(&self, _name: &str) -> Result<bool, CfApiError> {
         Ok(false)
@@ -242,6 +257,9 @@ impl Backend for DryRunBackend {
             dimensions: 384,
             metric: "cosine".into(),
         })
+    }
+    async fn vectorize_created_on(&self, _name: &str) -> Result<Option<String>, CfApiError> {
+        Ok(Some("dry-run".into()))
     }
     async fn create_vectorize(
         &self,

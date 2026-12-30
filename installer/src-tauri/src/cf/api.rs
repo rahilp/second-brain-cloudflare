@@ -13,6 +13,27 @@ use std::time::Duration;
 pub const API_BASE: &str = "https://api.cloudflare.com/client/v4";
 const MAX_ATTEMPTS: u32 = 3;
 
+fn d1_query_results(
+    batches: Option<Vec<D1QueryResult>>,
+) -> Result<Vec<serde_json::Value>, CfApiError> {
+    let batches = batches.ok_or_else(|| CfApiError::Other("D1 query returned no result".into()))?;
+    let batch = batches
+        .into_iter()
+        .next()
+        .ok_or_else(|| CfApiError::Other("D1 query returned an empty result".into()))?;
+    if batch.success != Some(true) {
+        return Err(CfApiError::Other("D1 query batch did not succeed".into()));
+    }
+    Ok(batch.results)
+}
+
+fn d1_count_value(rows: &[serde_json::Value]) -> Result<u64, CfApiError> {
+    rows.first()
+        .and_then(|row| row.get("n"))
+        .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n as u64)))
+        .ok_or_else(|| CfApiError::Other("D1 count query returned no integer".into()))
+}
+
 pub struct CfClient {
     http: reqwest::Client,
     token: String,
@@ -95,7 +116,9 @@ impl CfClient {
                     match serde_json::from_str::<Envelope<T>>(&body) {
                         // Success = no errors reported. `success` defaults true
                         // for endpoints that omit it (Workers assets).
-                        Ok(env) if env.success && env.errors.is_empty() => return Ok(env.result),
+                        Ok(env) if env.success && env.errors.is_empty() => {
+                            return Ok(env.result)
+                        }
                         Ok(env) => {
                             if !retryable || attempt >= MAX_ATTEMPTS {
                                 return Err(CfApiError::from_errors(&env.errors));
@@ -135,7 +158,10 @@ impl CfClient {
 
     pub async fn find_d1(&self, name: &str) -> Result<Option<String>, CfApiError> {
         let url = self.url(&self.account_path(&format!("/d1/database?name={name}&per_page=100")));
-        let dbs: Vec<D1Database> = self.send(|h| h.get(&url)).await?.unwrap_or_default();
+        let dbs: Vec<D1Database> = self
+            .send(|h| h.get(&url))
+            .await?
+            .unwrap_or_default();
         // The name param is a search, not an exact match — filter client-side.
         Ok(dbs.into_iter().find(|d| d.name == name).map(|d| d.uuid))
     }
@@ -156,15 +182,7 @@ impl CfClient {
     ) -> Result<Vec<serde_json::Value>, CfApiError> {
         let url = self.url(&self.account_path(&format!("/d1/database/{database_id}/query")));
         let body = serde_json::json!({ "sql": sql });
-        let batches: Vec<D1QueryResult> = self
-            .send(|h| h.post(&url).json(&body))
-            .await?
-            .unwrap_or_default();
-        Ok(batches
-            .into_iter()
-            .next()
-            .map(|batch| batch.results)
-            .unwrap_or_default())
+        d1_query_results(self.send(|h| h.post(&url).json(&body)).await?)
     }
 
     pub async fn d1_table_names(&self, database_id: &str) -> Result<Vec<String>, CfApiError> {
@@ -180,34 +198,86 @@ impl CfClient {
             .collect())
     }
 
-    pub async fn d1_team_row_count(&self, database_id: &str) -> Result<u64, CfApiError> {
+    pub async fn d1_count(&self, database_id: &str, sql: &str) -> Result<u64, CfApiError> {
+        let rows = self.d1_query(database_id, sql).await?;
+        d1_count_value(&rows)
+    }
+
+    pub async fn d1_user_count(&self, database_id: &str) -> Result<u64, CfApiError> {
         let tables = self.d1_table_names(database_id).await?;
-        let mut total = 0;
-        for table in ["users", "memberships"] {
-            if !tables.iter().any(|name| name == table) {
-                continue;
-            }
-            let rows = self
-                .d1_query(database_id, &format!("SELECT COUNT(*) AS n FROM {table}"))
-                .await?;
-            total += rows
-                .first()
-                .and_then(|row| row.get("n"))
-                .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n as u64)))
-                .unwrap_or(0);
+        if !tables.iter().any(|name| name == "users") {
+            return Ok(0);
         }
-        Ok(total)
+        self.d1_count(database_id, "SELECT COUNT(*) AS n FROM users")
+            .await
+    }
+
+    /// Live or trashed memories other than the setup smoke-test write.
+    pub async fn d1_has_real_memories(&self, database_id: &str) -> Result<bool, CfApiError> {
+        let tables = self.d1_table_names(database_id).await?;
+        if tables.iter().any(|name| name == "entries") {
+            let n = self
+                .d1_count(
+                    database_id,
+                    "SELECT COUNT(*) AS n FROM entries WHERE content != 'Second Brain setup complete'",
+                )
+                .await?;
+            if n > 0 {
+                return Ok(true);
+            }
+        }
+        if tables.iter().any(|name| name == "entries_trash") {
+            let n = self
+                .d1_count(
+                    database_id,
+                    "SELECT COUNT(*) AS n FROM entries_trash WHERE content != 'Second Brain setup complete'",
+                )
+                .await?;
+            if n > 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Reads one KV value. A missing key is `None`, not an error.
+    pub async fn kv_get(&self, namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError> {
+        let encoded = url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>();
+        let url = self.url(&self.account_path(&format!(
+            "/storage/kv/namespaces/{namespace_id}/values/{encoded}"
+        )));
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if status == 401 || status == 403 {
+            return Err(CfApiError::Unauthorized);
+        }
+        if !resp.status().is_success() {
+            return Err(CfApiError::Http {
+                status,
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(Some(resp.text().await?))
     }
 
     // ── KV ──────────────────────────────────────────────────────────────────
 
     pub async fn find_kv(&self, title: &str) -> Result<Option<String>, CfApiError> {
         let url = self.url(&self.account_path("/storage/kv/namespaces?per_page=100"));
-        let namespaces: Vec<KvNamespace> = self.send(|h| h.get(&url)).await?.unwrap_or_default();
-        Ok(namespaces
-            .into_iter()
-            .find(|n| n.title == title)
-            .map(|n| n.id))
+        let namespaces: Vec<KvNamespace> = self
+            .send(|h| h.get(&url))
+            .await?
+            .unwrap_or_default();
+        Ok(namespaces.into_iter().find(|n| n.title == title).map(|n| n.id))
     }
 
     pub async fn create_kv(&self, title: &str) -> Result<String, CfApiError> {
@@ -260,6 +330,14 @@ impl CfClient {
             .ok_or_else(|| CfApiError::Other(format!("index {name} reported no configuration")))
     }
 
+    /// Creation timestamp for an existing index, used as a stand-in identity.
+    pub async fn vectorize_created_on(&self, name: &str) -> Result<Option<String>, CfApiError> {
+        let url = self.url(&self.account_path(&format!("/vectorize/v2/indexes/{name}")));
+        let index: VectorizeIndex =
+            Self::required(self.send(|h| h.get(&url)).await?, "vectorize index")?;
+        Ok(index.created_on.filter(|value| !value.is_empty()))
+    }
+
     /// An index's vector count and indexing progress.
     ///
     /// A separate endpoint from the index record on purpose: the record itself
@@ -292,17 +370,10 @@ impl CfClient {
     /// Property names this index can filter on. Errors propagate: "none" must
     /// mean none, because the caller decides from it whether to create one.
     pub async fn vectorize_metadata_indexes(&self, name: &str) -> Result<Vec<String>, CfApiError> {
-        let url = self
-            .url(&self.account_path(&format!("/vectorize/v2/indexes/{name}/metadata_index/list")));
-        let list: MetadataIndexList = Self::required(
-            self.send(|h| h.get(&url)).await?,
-            "vectorize metadata index list",
-        )?;
-        Ok(list
-            .metadata_indexes
-            .into_iter()
-            .map(|m| m.property_name)
-            .collect())
+        let url = self.url(&self.account_path(&format!("/vectorize/v2/indexes/{name}/metadata_index/list")));
+        let list: MetadataIndexList =
+            Self::required(self.send(|h| h.get(&url)).await?, "vectorize metadata index list")?;
+        Ok(list.metadata_indexes.into_iter().map(|m| m.property_name).collect())
     }
 
     /// Lets the index filter on `property`. Only vectors written after this
@@ -313,12 +384,9 @@ impl CfClient {
         property: &str,
         index_type: &str,
     ) -> Result<(), CfApiError> {
-        let url = self.url(&self.account_path(&format!(
-            "/vectorize/v2/indexes/{name}/metadata_index/create"
-        )));
+        let url = self.url(&self.account_path(&format!("/vectorize/v2/indexes/{name}/metadata_index/create")));
         let body = serde_json::json!({ "propertyName": property, "indexType": index_type });
-        self.send::<serde_json::Value>(|h| h.post(&url).json(&body))
-            .await?;
+        self.send::<serde_json::Value>(|h| h.post(&url).json(&body)).await?;
         Ok(())
     }
 
@@ -359,8 +427,9 @@ impl CfClient {
                 )
             })
             .collect();
-        let url = self
-            .url(&self.account_path(&format!("/workers/scripts/{script}/assets-upload-session")));
+        let url = self.url(&self.account_path(&format!(
+            "/workers/scripts/{script}/assets-upload-session"
+        )));
         let body = serde_json::json!({ "manifest": manifest });
         let session: UploadSession = Self::required(
             self.send(|h| h.post(&url).json(&body)).await?,
@@ -429,10 +498,7 @@ impl CfClient {
             "deploy_worker: {} bytes of code, {} bytes of metadata, {} bindings",
             worker_js.len(),
             metadata_str.len(),
-            metadata
-                .get("bindings")
-                .and_then(|b| b.as_array())
-                .map_or(0, |a| a.len()),
+            metadata.get("bindings").and_then(|b| b.as_array()).map_or(0, |a| a.len()),
         );
         self.send::<serde_json::Value>(move |h| {
             let form = Form::new()
@@ -597,22 +663,22 @@ pub async fn probe_worker(worker_url: &str, auth_token: &str) -> Result<WorkerPr
     Ok(WorkerProbe::NotABrain)
 }
 
-/// GET /health — passes only when the Worker is live AND its vector index is
-/// wired (`ok && vectorize.ok`), per the Worker's own health contract.
-pub async fn worker_health_ok(worker_url: &str, auth_token: &str) -> Result<bool, CfApiError> {
-    let http = reqwest::Client::new();
-    let resp = http
-        .get(format!("{worker_url}/health"))
-        .bearer_auth(auth_token)
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await?;
-    if resp.status().as_u16() == 401 {
-        // The brain's own `requireAuth`, not Cloudflare's — see
-        // [`CfApiError::WorkerAuthRejected`] for why the two must not share
-        // an error.
-        return Err(CfApiError::WorkerAuthRejected);
-    }
+    /// GET /health — passes only when the Worker is live AND its vector index is
+    /// wired (`ok && vectorize.ok`), per the Worker's own health contract.
+    pub async fn worker_health_ok(worker_url: &str, auth_token: &str) -> Result<bool, CfApiError> {
+        let http = reqwest::Client::new();
+        let resp = http
+            .get(format!("{worker_url}/health"))
+            .bearer_auth(auth_token)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?;
+        if resp.status().as_u16() == 401 {
+            // The brain's own `requireAuth`, not Cloudflare's — see
+            // [`CfApiError::WorkerAuthRejected`] for why the two must not share
+            // an error.
+            return Err(CfApiError::WorkerAuthRejected);
+        }
     if !resp.status().is_success() {
         return Ok(false);
     }
@@ -740,6 +806,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn d1_inspection_fails_closed_on_bad_query_results() {
+        assert!(d1_query_results(None).is_err());
+        assert!(d1_query_results(Some(vec![])).is_err());
+        let failed: D1QueryResult =
+            serde_json::from_str(r#"{"success":false,"results":[]}"#).unwrap();
+        assert!(d1_query_results(Some(vec![failed])).is_err());
+        let missing: D1QueryResult = serde_json::from_str(r#"{"results":[]}"#).unwrap();
+        assert!(d1_query_results(Some(vec![missing])).is_err());
+        let ok: D1QueryResult = serde_json::from_str(r#"{"success":true,"results":[]}"#).unwrap();
+        assert_eq!(
+            d1_query_results(Some(vec![ok])).unwrap(),
+            Vec::<serde_json::Value>::new()
+        );
+        assert!(d1_count_value(&[]).is_err());
+        assert!(d1_count_value(&[serde_json::json!({})]).is_err());
+        assert_eq!(d1_count_value(&[serde_json::json!({"n": 1})]).unwrap(), 1);
+    }
+
+    #[test]
     fn envelope_parses_success_and_failure() {
         let ok: Envelope<Vec<Account>> = serde_json::from_str(
             r#"{"success":true,"errors":[],"result":[{"id":"abc","name":"My Account"}]}"#,
@@ -767,17 +852,13 @@ mod tests {
         // The Workers assets-upload-session endpoint returns `{ "result": … }`
         // with no top-level `success` — this used to fail parsing and abort the
         // whole deploy. It must now parse and be treated as a success.
-        let body =
-            r#"{"result":{"jwt":"cfwau_abc","buckets":[["hash1","hash2"]],"manifest_id":"m-1"}}"#;
+        let body = r#"{"result":{"jwt":"cfwau_abc","buckets":[["hash1","hash2"]],"manifest_id":"m-1"}}"#;
         let env: Envelope<UploadSession> = serde_json::from_str(body).unwrap();
         assert!(env.success, "missing `success` must default to true");
         assert!(env.errors.is_empty());
         let session = env.result.unwrap();
         assert_eq!(session.jwt.as_deref(), Some("cfwau_abc"));
-        assert_eq!(
-            session.buckets,
-            vec![vec!["hash1".to_string(), "hash2".to_string()]]
-        );
+        assert_eq!(session.buckets, vec![vec!["hash1".to_string(), "hash2".to_string()]]);
 
         // The completion response (no buckets) must also parse.
         let done: Envelope<UploadSession> =
@@ -805,22 +886,19 @@ mod tests {
         let port = server.server_addr().to_ip().unwrap().port();
         let hits = Arc::new(AtomicU32::new(0));
         let hits_bg = hits.clone();
-        std::thread::spawn(move || loop {
-            let Ok(req) = server.recv() else { return };
-            let n = hits_bg.fetch_add(1, Ordering::SeqCst);
-            let (status, body) = if n == 0 {
-                (
-                    500,
-                    r#"{"success":false,"errors":[{"code":1,"message":"boom"}]}"#,
-                )
-            } else {
-                (
-                    200,
-                    r#"{"success":true,"errors":[],"result":{"id":"kv1","title":"t"}}"#,
-                )
-            };
-            let resp = tiny_http::Response::from_string(body).with_status_code(status);
-            let _ = req.respond(resp);
+        std::thread::spawn(move || {
+            loop {
+                let Ok(req) = server.recv() else { return };
+                let n = hits_bg.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = if n == 0 {
+                    (500, r#"{"success":false,"errors":[{"code":1,"message":"boom"}]}"#)
+                } else {
+                    (200, r#"{"success":true,"errors":[],"result":{"id":"kv1","title":"t"}}"#)
+                };
+                let resp = tiny_http::Response::from_string(body)
+                    .with_status_code(status);
+                let _ = req.respond(resp);
+            }
         });
 
         let client = CfClient::with_base(
@@ -882,25 +960,19 @@ mod tests {
             loop {
                 let Ok(req) = server.recv() else { return };
                 let (status, body) = match req.url() {
-                    u if u.starts_with("/valid") => (
-                        200,
-                        r#"{"ok":false,"vectorize":{"ok":false,"indexName":"second-brain-vectors"}}"#,
-                    ),
-                    u if u.starts_with("/wrongpw") => {
-                        (401, r#"{"ok":false,"error":"Unauthorized"}"#)
+                    u if u.starts_with("/valid") => {
+                        (200, r#"{"ok":false,"vectorize":{"ok":false,"indexName":"second-brain-vectors"}}"#)
                     }
+                    u if u.starts_with("/wrongpw") => (401, r#"{"ok":false,"error":"Unauthorized"}"#),
                     // Pre-/health Worker: 404 there, but /count answers.
                     u if u.starts_with("/old/health") => (404, "Not found"),
                     u if u.starts_with("/old/count") => (200, r#"{"count":42}"#),
                     // Pre-/health Worker + wrong password: 404 then 401.
                     u if u.starts_with("/oldpw/health") => (404, "Not found"),
-                    u if u.starts_with("/oldpw/count") => {
-                        (401, r#"{"ok":false,"error":"Unauthorized"}"#)
-                    }
+                    u if u.starts_with("/oldpw/count") => (401, r#"{"ok":false,"error":"Unauthorized"}"#),
                     _ => (200, r#"<html>welcome to my blog</html>"#),
                 };
-                let _ =
-                    req.respond(tiny_http::Response::from_string(body).with_status_code(status));
+                let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(status));
             }
         });
         let base = format!("http://127.0.0.1:{port}");
@@ -911,9 +983,7 @@ mod tests {
             WorkerProbe::Valid
         );
         assert_eq!(
-            probe_worker(&format!("{base}/wrongpw"), "pw")
-                .await
-                .unwrap(),
+            probe_worker(&format!("{base}/wrongpw"), "pw").await.unwrap(),
             WorkerProbe::WrongPassword
         );
         // Older deployment without /health falls back to /count.
@@ -929,9 +999,7 @@ mod tests {
             probe_worker(&format!("{base}/blog"), "pw").await.unwrap(),
             WorkerProbe::NotABrain
         );
-        assert!(probe_worker("http://127.0.0.1:1/nothing", "pw")
-            .await
-            .is_err());
+        assert!(probe_worker("http://127.0.0.1:1/nothing", "pw").await.is_err());
     }
 
     #[tokio::test]
@@ -943,14 +1011,16 @@ mod tests {
         let port = server.server_addr().to_ip().unwrap().port();
         let hits = Arc::new(AtomicU32::new(0));
         let hits_bg = hits.clone();
-        std::thread::spawn(move || loop {
-            let Ok(req) = server.recv() else { return };
-            hits_bg.fetch_add(1, Ordering::SeqCst);
-            let resp = tiny_http::Response::from_string(
-                r#"{"success":false,"errors":[{"code":7003,"message":"no such route"}]}"#,
-            )
-            .with_status_code(400);
-            let _ = req.respond(resp);
+        std::thread::spawn(move || {
+            loop {
+                let Ok(req) = server.recv() else { return };
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let resp = tiny_http::Response::from_string(
+                    r#"{"success":false,"errors":[{"code":7003,"message":"no such route"}]}"#,
+                )
+                .with_status_code(400);
+                let _ = req.respond(resp);
+            }
         });
 
         let client = CfClient::with_base(
@@ -985,10 +1055,7 @@ mod tests {
             let mut body = String::new();
             let _ = req.as_reader().read_to_string(&mut body);
             let line = format!("{} {}", req.method().as_str(), req.url());
-            seen_bg
-                .lock()
-                .unwrap()
-                .push(format!("{line} {body}").trim_end().to_string());
+            seen_bg.lock().unwrap().push(format!("{line} {body}").trim_end().to_string());
             let (status, reply) = match line.as_str() {
                 "GET /accounts/acct/vectorize/v2/indexes/idx/metadata_index/list" => (
                     200,
@@ -998,43 +1065,21 @@ mod tests {
                     200,
                     r#"{"success":true,"errors":[],"result":{"mutationId":"m-1"}}"#,
                 ),
-                _ => (
-                    405,
-                    r#"{"success":false,"errors":[{"code":7003,"message":"no route"}]}"#,
-                ),
+                _ => (405, r#"{"success":false,"errors":[{"code":7003,"message":"no route"}]}"#),
             };
             let _ = req.respond(tiny_http::Response::from_string(reply).with_status_code(status));
         });
 
-        let client = CfClient::with_base(
-            "tok".into(),
-            "acct".into(),
-            format!("http://127.0.0.1:{port}"),
-        );
-        assert_eq!(
-            client.vectorize_metadata_indexes("idx").await.unwrap(),
-            vec!["workspace_id".to_string()]
-        );
-        client
-            .create_vectorize_metadata_index("idx", "workspace_id", "string")
-            .await
-            .unwrap();
+        let client = CfClient::with_base("tok".into(), "acct".into(), format!("http://127.0.0.1:{port}"));
+        assert_eq!(client.vectorize_metadata_indexes("idx").await.unwrap(), vec!["workspace_id".to_string()]);
+        client.create_vectorize_metadata_index("idx", "workspace_id", "string").await.unwrap();
 
         let seen = seen.lock().unwrap().clone();
-        assert_eq!(
-            seen[0],
-            "GET /accounts/acct/vectorize/v2/indexes/idx/metadata_index/list"
-        );
+        assert_eq!(seen[0], "GET /accounts/acct/vectorize/v2/indexes/idx/metadata_index/list");
         let (line, body) = seen[1].split_once(" {").unwrap();
-        assert_eq!(
-            line,
-            "POST /accounts/acct/vectorize/v2/indexes/idx/metadata_index/create"
-        );
+        assert_eq!(line, "POST /accounts/acct/vectorize/v2/indexes/idx/metadata_index/create");
         let body: serde_json::Value = serde_json::from_str(&format!("{{{body}")).unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({ "propertyName": "workspace_id", "indexType": "string" })
-        );
+        assert_eq!(body, serde_json::json!({ "propertyName": "workspace_id", "indexType": "string" }));
     }
 
     /// `delete_vectorize` is the file's first DELETE, so the stub records the
@@ -1055,10 +1100,9 @@ mod tests {
             seen_bg.lock().unwrap().push(line.clone());
             let (status, body) = match line.as_str() {
                 // The documented success shape: `result` is an empty object.
-                "DELETE /accounts/acct/vectorize/v2/indexes/second-brain-vectors-384" => (
-                    200,
-                    r#"{"success":true,"errors":[],"messages":[],"result":{}}"#,
-                ),
+                "DELETE /accounts/acct/vectorize/v2/indexes/second-brain-vectors-384" => {
+                    (200, r#"{"success":true,"errors":[],"messages":[],"result":{}}"#)
+                }
                 // Cloudflare nulls empty results on some endpoints; a delete
                 // ignores the body either way.
                 "DELETE /accounts/acct/vectorize/v2/indexes/nulled" => {
@@ -1352,10 +1396,7 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "one write, not a retry loop: {seen:?}");
         assert_eq!(seen[0].method, "PUT");
-        assert_eq!(
-            seen[0].path,
-            "/accounts/acct/workers/scripts/my-brain/secrets"
-        );
+        assert_eq!(seen[0].path, "/accounts/acct/workers/scripts/my-brain/secrets");
         assert_eq!(seen[0].auth, "Bearer tok");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&seen[0].body).unwrap(),
@@ -1414,14 +1455,12 @@ mod tests {
             let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(status));
         });
         let base = format!("http://127.0.0.1:{port}");
-        let client_for =
-            |account: &str| CfClient::with_base("tok".into(), account.to_string(), base.clone());
+        let client_for = |account: &str| {
+            CfClient::with_base("tok".into(), account.to_string(), base.clone())
+        };
 
         for account in ["expired", "scopeless"] {
-            match client_for(account)
-                .put_secret("my-brain", "AUTH_TOKEN", "pw")
-                .await
-            {
+            match client_for(account).put_secret("my-brain", "AUTH_TOKEN", "pw").await {
                 Err(CfApiError::Unauthorized) => {}
                 other => panic!("{account} must route to the re-authorise screen: {other:?}"),
             }
@@ -1432,10 +1471,7 @@ mod tests {
             "a refusal is not transient — retrying it only delays the truth"
         );
 
-        match client_for("outage")
-            .put_secret("my-brain", "AUTH_TOKEN", "pw")
-            .await
-        {
+        match client_for("outage").put_secret("my-brain", "AUTH_TOKEN", "pw").await {
             Err(CfApiError::Api { code, message }) => {
                 assert_eq!(code, 10013);
                 assert!(message.contains("internal"), "lost the message: {message}");
@@ -1487,27 +1523,18 @@ mod tests {
         let base = format!("http://127.0.0.1:{port}");
 
         assert!(
-            matches!(
-                worker_auth_ok(&format!("{base}/degraded"), "pw").await,
-                Ok(true)
-            ),
+            matches!(worker_auth_ok(&format!("{base}/degraded"), "pw").await, Ok(true)),
             "a degraded index is not a wrong password"
         );
         // …and the difference from the full check is the point of having two.
         assert!(
-            matches!(
-                worker_health_ok(&format!("{base}/degraded"), "pw").await,
-                Ok(false)
-            ),
+            matches!(worker_health_ok(&format!("{base}/degraded"), "pw").await, Ok(false)),
             "worker_health_ok must keep failing a degraded index — provision and \
              update_worker are gated on it"
         );
         for path in ["/broken", "/html"] {
             assert!(
-                matches!(
-                    worker_auth_ok(&format!("{base}{path}"), "pw").await,
-                    Ok(true)
-                ),
+                matches!(worker_auth_ok(&format!("{base}{path}"), "pw").await, Ok(true)),
                 "{path}: the token was accepted, whatever happened next"
             );
         }
@@ -1520,9 +1547,7 @@ mod tests {
              is the brain's own, never dressed up as a Cloudflare sign-in problem"
         );
         assert!(
-            worker_auth_ok("http://127.0.0.1:1/nothing", "pw")
-                .await
-                .is_err(),
+            worker_auth_ok("http://127.0.0.1:1/nothing", "pw").await.is_err(),
             "nothing answered, so nothing accepted the password"
         );
     }
@@ -1535,37 +1560,27 @@ mod tests {
     async fn the_unauthenticated_control_probe_classifies_the_same_two_ways() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
-        std::thread::spawn(move || loop {
-            let Ok(req) = server.recv() else { return };
-            let status = if req.url().starts_with("/demanding") {
-                401
-            } else {
-                200
-            };
-            let _ = req.respond(
-                tiny_http::Response::from_string(r#"{"ok":true}"#).with_status_code(status),
-            );
+        std::thread::spawn(move || {
+            loop {
+                let Ok(req) = server.recv() else { return };
+                let status = if req.url().starts_with("/demanding") { 401 } else { 200 };
+                let _ = req.respond(
+                    tiny_http::Response::from_string(r#"{"ok":true}"#).with_status_code(status),
+                );
+            }
         });
         let base = format!("http://127.0.0.1:{port}");
 
         assert!(
-            matches!(
-                worker_requires_auth(&format!("{base}/demanding")).await,
-                Ok(true)
-            ),
+            matches!(worker_requires_auth(&format!("{base}/demanding")).await, Ok(true)),
             "a 401 with no credentials is a brain demanding auth"
         );
         assert!(
-            matches!(
-                worker_requires_auth(&format!("{base}/permissive")).await,
-                Ok(false)
-            ),
+            matches!(worker_requires_auth(&format!("{base}/permissive")).await, Ok(false)),
             "any other answer means this version would not have refused the poll"
         );
         assert!(
-            worker_requires_auth("http://127.0.0.1:1/nothing")
-                .await
-                .is_err(),
+            worker_requires_auth("http://127.0.0.1:1/nothing").await.is_err(),
             "nothing listening is an error, not an answer"
         );
     }

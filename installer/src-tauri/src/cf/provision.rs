@@ -100,6 +100,8 @@ pub struct CreatedResources {
     kv: Option<CreatedResource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     vectorize_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vectorize_created_on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +130,14 @@ impl CreatedResources {
     }
 
     pub fn record_vectorize(&mut self, name: &str) {
+        self.record_vectorize_at(name, None);
+    }
+
+    pub fn record_vectorize_at(&mut self, name: &str, created_on: Option<&str>) {
         self.vectorize_name = Some(name.to_string());
+        self.vectorize_created_on = created_on
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
     }
 
     fn owns_d1(&self, name: &str, id: &str) -> bool {
@@ -143,8 +152,15 @@ impl CreatedResources {
             .is_some_and(|created| created.name == name && created.id == id)
     }
 
-    fn owns_vectorize(&self, name: &str) -> bool {
-        self.vectorize_name.as_deref() == Some(name)
+    fn owns_vectorize(&self, name: &str, created_on: Option<&str>) -> bool {
+        if self.vectorize_name.as_deref() != Some(name) {
+            return false;
+        }
+        match (self.vectorize_created_on.as_deref(), created_on) {
+            (Some(recorded), Some(live)) => recorded == live,
+            (Some(_), None) => false,
+            _ => true,
+        }
     }
 }
 
@@ -168,6 +184,8 @@ pub enum ProvisionPreflight {
     /// The leftover database has team members. Finishing setup from here is
     /// refused so team access is left unchanged.
     TeamStorage,
+    /// The leftover database holds memories other than the setup test write.
+    MemoriesFound,
 }
 
 /// What a find-flow scan reports when the Worker is missing but storage remains.
@@ -176,6 +194,7 @@ pub enum ProvisionPreflight {
 pub struct UnfinishedSetup {
     pub adoptable: bool,
     pub team: bool,
+    pub memories: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -216,11 +235,14 @@ pub trait Backend {
     async fn d1_table_names(&self, database_id: &str) -> Result<Vec<String>, CfApiError>;
     /// How many team users and memberships the database holds. Missing tables
     /// count as zero: a failed first setup often never applied the schema.
-    async fn d1_team_row_count(&self, database_id: &str) -> Result<u64, CfApiError>;
+    async fn d1_user_count(&self, database_id: &str) -> Result<u64, CfApiError>;
+    async fn d1_has_real_memories(&self, database_id: &str) -> Result<bool, CfApiError>;
     async fn find_kv(&self, title: &str) -> Result<Option<String>, CfApiError>;
     async fn create_kv(&self, title: &str) -> Result<String, CfApiError>;
+    async fn kv_get(&self, namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError>;
     async fn vectorize_exists(&self, name: &str) -> Result<bool, CfApiError>;
     async fn vectorize_config(&self, name: &str) -> Result<VectorizeConfig, CfApiError>;
+    async fn vectorize_created_on(&self, name: &str) -> Result<Option<String>, CfApiError>;
     /// Deletes an index and everything in it. Irreversible, so callers must have
     /// confirmed with the user first — see the embedding migration, which only
     /// reaches this after a rebuild has been verified.
@@ -345,6 +367,13 @@ pub fn build_worker_metadata(
 
 /// Pulls a binding's id/name field out of a deployed script's bindings array
 /// (as returned by the settings endpoint), matched by binding type + field.
+fn binding_has(bindings: &[serde_json::Value], binding_type: &str, field: &str, expected: &str) -> bool {
+    bindings.iter().any(|binding| {
+        binding.get("type").and_then(|t| t.as_str()) == Some(binding_type)
+            && binding.get(field).and_then(|v| v.as_str()) == Some(expected)
+    })
+}
+
 pub fn binding_field<'a>(
     bindings: &'a [serde_json::Value],
     binding_type: &str,
@@ -480,6 +509,7 @@ const SECOND_BRAIN_TABLES: &[&str] = &[
     "entries_fts_docsize",
     "entries_fts_config",
     "entries_fts_vocab",
+    "entries_fts_content",
 ];
 
 fn table_looks_like_second_brain(name: &str) -> bool {
@@ -505,15 +535,24 @@ pub async fn inspect_unfinished_setup<B: Backend>(
         LeftoverClass::Owned | LeftoverClass::Adoptable => Ok(Some(UnfinishedSetup {
             adoptable: true,
             team: false,
+            memories: false,
         })),
         LeftoverClass::Team => Ok(Some(UnfinishedSetup {
             adoptable: false,
             team: true,
+            memories: false,
+        })),
+        LeftoverClass::Memories => Ok(Some(UnfinishedSetup {
+            adoptable: false,
+            team: false,
+            memories: true,
         })),
         LeftoverClass::Blocked { .. } => Ok(Some(UnfinishedSetup {
             adoptable: false,
             team: false,
+            memories: false,
         })),
+        LeftoverClass::WorkerPresent => Ok(None),
     }
 }
 
@@ -523,7 +562,9 @@ enum LeftoverClass {
     Owned,
     Adoptable,
     Team,
+    Memories,
     Blocked { kind: ResourceKind },
+    WorkerPresent,
 }
 
 async fn classify_leftovers<B: Backend>(
@@ -542,25 +583,12 @@ async fn classify_leftovers<B: Backend>(
     let kv = kv?;
     let vectorize = vectorize?;
 
-    if d1.is_none() && kv.is_none() && !vectorize {
-        return Ok(LeftoverClass::None);
+    if scripts.iter().any(|name| name == &manifest.script_name) {
+        return Ok(LeftoverClass::WorkerPresent);
     }
 
-    let owned_d1 = match d1.as_deref() {
-        Some(id) => created.owns_d1(&manifest.d1_name, id),
-        None => true,
-    };
-    let owned_kv = match kv.as_deref() {
-        Some(id) => created.owns_kv(KV_TITLE, id),
-        None => true,
-    };
-    let owned_vectorize = if vectorize {
-        created.owns_vectorize(&manifest.vectorize_name)
-    } else {
-        true
-    };
-    if owned_d1 && owned_kv && owned_vectorize {
-        return Ok(LeftoverClass::Owned);
+    if d1.is_none() && kv.is_none() && !vectorize {
+        return Ok(LeftoverClass::None);
     }
 
     if resources_bound_elsewhere(
@@ -592,9 +620,14 @@ async fn classify_leftovers<B: Backend>(
                 kind: ResourceKind::MemoryStorage,
             });
         }
-        if backend.d1_team_row_count(id).await? > 0 {
+        if leftover_is_team(backend, id, kv.as_deref()).await? {
             return Ok(LeftoverClass::Team);
         }
+        if backend.d1_has_real_memories(id).await? {
+            return Ok(LeftoverClass::Memories);
+        }
+    } else if kv.is_some() && leftover_kv_team_mode_on(backend, kv.as_deref()).await? {
+        return Ok(LeftoverClass::Team);
     }
 
     if vectorize {
@@ -608,7 +641,56 @@ async fn classify_leftovers<B: Backend>(
         }
     }
 
-    Ok(LeftoverClass::Adoptable)
+    let live_created_on = if vectorize {
+        backend
+            .vectorize_created_on(&manifest.vectorize_name)
+            .await?
+    } else {
+        None
+    };
+    let owned_d1 = match d1.as_deref() {
+        Some(id) => created.owns_d1(&manifest.d1_name, id),
+        None => true,
+    };
+    let owned_kv = match kv.as_deref() {
+        Some(id) => created.owns_kv(KV_TITLE, id),
+        None => true,
+    };
+    let owned_vectorize = if vectorize {
+        created.owns_vectorize(&manifest.vectorize_name, live_created_on.as_deref())
+    } else {
+        true
+    };
+    if owned_d1 && owned_kv && owned_vectorize {
+        Ok(LeftoverClass::Owned)
+    } else {
+        Ok(LeftoverClass::Adoptable)
+    }
+}
+
+async fn leftover_is_team<B: Backend>(
+    backend: &B,
+    d1_id: &str,
+    kv_id: Option<&str>,
+) -> Result<bool, CfApiError> {
+    if backend.d1_user_count(d1_id).await? > 1 {
+        return Ok(true);
+    }
+    leftover_kv_team_mode_on(backend, kv_id).await
+}
+
+async fn leftover_kv_team_mode_on<B: Backend>(
+    backend: &B,
+    kv_id: Option<&str>,
+) -> Result<bool, CfApiError> {
+    let Some(kv_id) = kv_id else {
+        return Ok(false);
+    };
+    let Some(raw) = backend.kv_get(kv_id, "config:overrides").await? else {
+        return Ok(false);
+    };
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+    Ok(value.get("TEAM_MODE").and_then(|v| v.as_str()) == Some("on"))
 }
 
 async fn resources_bound_elsewhere<B: Backend>(
@@ -632,18 +714,13 @@ async fn resources_bound_elsewhere<B: Backend>(
                 return Ok(true);
             }
         };
-        if d1_id.is_some_and(|id| binding_field(&bindings, "d1", "database_id") == Some(id)) {
+        if d1_id.is_some_and(|id| binding_has(&bindings, "d1", "database_id", id)) {
             return Ok(true);
         }
-        if kv_id
-            .is_some_and(|id| binding_field(&bindings, "kv_namespace", "namespace_id") == Some(id))
-        {
+        if kv_id.is_some_and(|id| binding_has(&bindings, "kv_namespace", "namespace_id", id)) {
             return Ok(true);
         }
-        if vectorize
-            && binding_field(&bindings, "vectorize", "index_name")
-                == Some(manifest.vectorize_name.as_str())
-        {
+        if vectorize && binding_has(&bindings, "vectorize", "index_name", &manifest.vectorize_name) {
             return Ok(true);
         }
     }
@@ -663,7 +740,10 @@ pub async fn record_live_resources<B: Backend>(
         created.record_kv(KV_TITLE, &id);
     }
     if backend.vectorize_exists(&manifest.vectorize_name).await? {
-        created.record_vectorize(&manifest.vectorize_name);
+        let created_on = backend
+            .vectorize_created_on(&manifest.vectorize_name)
+            .await?;
+        created.record_vectorize_at(&manifest.vectorize_name, created_on.as_deref());
     }
     Ok(())
 }
@@ -743,7 +823,11 @@ pub async fn preflight_account<B: Backend>(
         LeftoverClass::None | LeftoverClass::Owned => Ok(ProvisionPreflight::Clear),
         LeftoverClass::Adoptable => Ok(ProvisionPreflight::UnfinishedSetup),
         LeftoverClass::Team => Ok(ProvisionPreflight::TeamStorage),
+        LeftoverClass::Memories => Ok(ProvisionPreflight::MemoriesFound),
         LeftoverClass::Blocked { kind } => Ok(ProvisionPreflight::NameConflict { kind }),
+        LeftoverClass::WorkerPresent => Ok(ProvisionPreflight::NameConflict {
+            kind: ResourceKind::WebApp,
+        }),
     }
 }
 
@@ -862,7 +946,10 @@ pub async fn provision_recording<B: Backend>(
                     &manifest.vectorize_metric,
                 )
                 .await?;
-            created.record_vectorize(&manifest.vectorize_name);
+            let created_on = backend
+                .vectorize_created_on(&manifest.vectorize_name)
+                .await?;
+            created.record_vectorize_at(&manifest.vectorize_name, created_on.as_deref());
         }
         ensure_workspace_metadata_index(backend, &manifest.vectorize_name, created_now).await?;
         Ok::<_, ProvisionError>(())
@@ -1247,7 +1334,10 @@ mod tests {
         existing_kv: Option<String>,
         existing_vectorize: bool,
         d1_tables: Vec<String>,
-        team_rows: u64,
+        user_count: u64,
+        real_memories: bool,
+        kv_overrides: Option<String>,
+        vectorize_created_on: Option<String>,
         vectorize_dimensions: u32,
         vectorize_metric: String,
         other_script_bindings: Vec<(String, Vec<serde_json::Value>)>,
@@ -1354,9 +1444,13 @@ mod tests {
             self.log("d1_tables");
             Ok(self.d1_tables.clone())
         }
-        async fn d1_team_row_count(&self, _database_id: &str) -> Result<u64, CfApiError> {
-            self.log("d1_team_rows");
-            Ok(self.team_rows)
+        async fn d1_user_count(&self, _database_id: &str) -> Result<u64, CfApiError> {
+            self.log("d1_users");
+            Ok(self.user_count)
+        }
+        async fn d1_has_real_memories(&self, _database_id: &str) -> Result<bool, CfApiError> {
+            self.log("d1_memories");
+            Ok(self.real_memories)
         }
         async fn find_kv(&self, _title: &str) -> Result<Option<String>, CfApiError> {
             self.log("find_kv");
@@ -1375,6 +1469,14 @@ mod tests {
             let id = "kv-id-new".to_string();
             *self.created_kv.lock().unwrap() = Some(id.clone());
             Ok(id)
+        }
+        async fn kv_get(&self, _namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError> {
+            self.log(format!("kv_get:{key}"));
+            if key == "config:overrides" {
+                Ok(self.kv_overrides.clone())
+            } else {
+                Ok(None)
+            }
         }
         async fn vectorize_exists(&self, name: &str) -> Result<bool, CfApiError> {
             self.log("find_vectorize");
@@ -1404,6 +1506,13 @@ mod tests {
                     self.vectorize_metric.clone()
                 },
             })
+        }
+        async fn vectorize_created_on(&self, _name: &str) -> Result<Option<String>, CfApiError> {
+            self.log("vectorize_created_on");
+            Ok(self
+                .vectorize_created_on
+                .clone()
+                .or_else(|| Some("created-1".into())))
         }
         async fn delete_vectorize(&self, name: &str) -> Result<(), CfApiError> {
             self.log(format!("delete_vectorize:{name}"));
@@ -1958,7 +2067,7 @@ mod tests {
         let fake = Fake {
             existing_d1: Some("team-d1".into()),
             d1_tables: vec!["entries".into(), "users".into(), "memberships".into()],
-            team_rows: 2,
+            user_count: 2,
             ..Default::default()
         };
         assert_eq!(
@@ -1979,6 +2088,181 @@ mod tests {
                 .unwrap();
         assert!(!unfinished.adoptable);
         assert!(unfinished.team);
+    }
+
+    #[tokio::test]
+    async fn a_bootstrapped_solo_brain_is_not_team_storage() {
+        let fake = Fake {
+            existing_d1: Some("solo-d1".into()),
+            d1_tables: vec![
+                "entries".into(),
+                "users".into(),
+                "memberships".into(),
+                "entries_fts".into(),
+                "entries_fts_content".into(),
+            ],
+            user_count: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::UnfinishedSetup
+        );
+    }
+
+    #[tokio::test]
+    async fn stored_team_mode_on_is_team_storage_even_with_one_user() {
+        let fake = Fake {
+            existing_d1: Some("solo-d1".into()),
+            existing_kv: Some("solo-kv".into()),
+            d1_tables: vec!["entries".into(), "users".into()],
+            user_count: 1,
+            kv_overrides: Some(r#"{"TEAM_MODE":"on"}"#.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::TeamStorage
+        );
+    }
+
+    #[tokio::test]
+    async fn leftover_memories_are_refused_on_unrecorded_and_journaled_storage() {
+        let fake = Fake {
+            existing_d1: Some("used-d1".into()),
+            d1_tables: vec!["entries".into(), "entries_trash".into()],
+            real_memories: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::MemoriesFound
+        );
+        let mut created = CreatedResources::default();
+        created.record_d1("second-brain-db", "used-d1");
+        assert_eq!(
+            preflight_account(&&fake, &test_manifest(), &test_brain_indexes(), &created)
+                .await
+                .unwrap(),
+            ProvisionPreflight::MemoriesFound,
+            "journaled storage with real memories must not be reused"
+        );
+        let unfinished =
+            inspect_unfinished_setup(&&fake, &test_manifest(), &created)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(!unfinished.adoptable);
+        assert!(unfinished.memories);
+    }
+
+    #[tokio::test]
+    async fn journaled_storage_still_runs_the_safety_checks() {
+        let fake = Fake {
+            existing_d1: Some("owned-d1".into()),
+            existing_workers: vec!["other-app".into()],
+            other_script_bindings: vec![(
+                "other-app".into(),
+                vec![
+                    serde_json::json!({ "type": "d1", "name": "OTHER", "database_id": "unrelated" }),
+                    serde_json::json!({ "type": "d1", "name": "DB", "database_id": "owned-d1" }),
+                ],
+            )],
+            d1_tables: vec!["entries".into()],
+            ..Default::default()
+        };
+        let mut created = CreatedResources::default();
+        created.record_d1("second-brain-db", "owned-d1");
+        assert_eq!(
+            preflight_account(&&fake, &test_manifest(), &test_brain_indexes(), &created)
+                .await
+                .unwrap(),
+            ProvisionPreflight::NameConflict {
+                kind: ResourceKind::MemoryStorage
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn find_does_not_offer_finish_when_a_second_brain_worker_exists() {
+        let fake = Fake {
+            existing_workers: vec!["second-brain".into()],
+            existing_d1: Some("leftover-d1".into()),
+            d1_tables: vec!["entries".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            inspect_unfinished_setup(&&fake, &test_manifest(), &CreatedResources::default())
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn second_brain_tables_cover_the_real_schema() {
+        let schema = include_str!("../../../../db/schema.sql");
+        let init = include_str!("../../../../src/db/init.ts");
+        let mut expected = std::collections::BTreeSet::new();
+        for source in [schema, init] {
+            for line in source.lines() {
+                let trimmed = line.trim().trim_start_matches('`');
+                for prefix in [
+                    "CREATE TABLE IF NOT EXISTS ",
+                    "CREATE TABLE ",
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS ",
+                    "CREATE VIRTUAL TABLE ",
+                ] {
+                    if let Some(rest) = trimmed.strip_prefix(prefix) {
+                        let name = rest.split([' ', '(']).next().unwrap_or("");
+                        if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                            && !name.is_empty()
+                            && name != "IF"
+                        {
+                            expected.insert(name.to_string());
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        for shadow in [
+            "entries_fts_data",
+            "entries_fts_idx",
+            "entries_fts_content",
+            "entries_fts_docsize",
+            "entries_fts_config",
+        ] {
+            expected.insert(shadow.into());
+        }
+        for name in &expected {
+            assert!(
+                table_looks_like_second_brain(name),
+                "{name} is in the real schema but missing from SECOND_BRAIN_TABLES"
+            );
+        }
+        assert!(expected.contains("entries_fts_content"));
     }
 
     #[tokio::test]
