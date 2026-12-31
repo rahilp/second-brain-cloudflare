@@ -1,6 +1,7 @@
 /** Track 2 Task A2 (T-0089.2.1): the validity date grammar (spec 14 5.4, P5). */
 import { describe, it, expect } from "vitest";
 import { parseValidityDate } from "../../src/memory/validity";
+import { parseExplicitWhen } from "../../src/when/input";
 
 const NOW = Date.UTC(2026, 8, 27, 15, 0, 0); // Sep 27 2026, 15:00 UTC
 const ok = (raw: string, bound: "start" | "end", tz = "UTC", now = NOW) => {
@@ -31,7 +32,7 @@ describe("parseValidityDate", () => {
     expect(ok("2026-06-15T10:30:00+02:00", "end")).toBe(Date.UTC(2026, 5, 15, 8, 30));
   });
 
-  it.each(["2026-02-30T00:00:00-05:00", "2026-02-29T09:00Z", "2026-04-31T09:00+0200"])(
+  it.each(["2026-02-30T00:00:00-05:00", "2026-02-29T09:00Z", "2026-04-31T09:00+0200", "2026-02-30 09:00:00+02:00"])(
     "rejects a nonexistent calendar day in either validity bound: %s",
     (raw) => {
       expect(parseValidityDate(raw, NOW, "America/Los_Angeles", "start")).toEqual({ error: expect.any(String) });
@@ -44,6 +45,32 @@ describe("parseValidityDate", () => {
       Date.UTC(2024, 2, 1, 4, 30, 0, 123),
     );
     expect(ok("2026-06-15T24:00Z", "end", "America/Los_Angeles")).toBe(Date.UTC(2026, 5, 16));
+  });
+
+  it.each([
+    ["2026-06-15 09:00:00+02:00", Date.UTC(2026, 5, 15, 7)],
+    ["2026-06-15 09:00Z", Date.UTC(2026, 5, 15, 9)],
+    ["2026-06-15 09:00:00.5-0500", Date.UTC(2026, 5, 15, 14, 0, 0, 500)],
+    ["2026-06-15T09:00:00.123456Z", Date.UTC(2026, 5, 15, 9, 0, 0, 123)],
+    ["2026-06-15t09:00:00.123456789+02:00", Date.UTC(2026, 5, 15, 7, 0, 0, 123)],
+    ["2026-06-15 24:00Z", Date.UTC(2026, 5, 16)],
+  ])("reads an offset datetime exactly as `when` does: %s", (raw, at) => {
+    expect(ok(raw, "start", "America/Los_Angeles")).toBe(at);
+    expect(ok(raw, "end", "America/Los_Angeles")).toBe(at);
+    expect(parseExplicitWhen(raw, undefined, NOW, "America/Los_Angeles").value?.at).toBe(at);
+  });
+
+  it.each(["2026-02-30 09:00Z", "2026-06-15 25:00Z", "2026-06-15 09:60+02:00", "2026-06-15  09:00Z", "2026-06-15 09:00:00.Z", "2026-06-15 09:00+99:99"])(
+    "refuses an offset datetime exactly as `when` does: %s",
+    (raw) => {
+      expect(parseValidityDate(raw, NOW, "UTC", "start")).toEqual({ error: expect.any(String) });
+      expect(parseExplicitWhen(raw, undefined, NOW).error).toMatch(/parseable/);
+    },
+  );
+
+  it("a space separator never moves an early year into the 1900s", () => {
+    expect(ok("0050-01-01 00:00Z", "start")).toBe(Date.parse("0050-01-01T00:00Z"));
+    expect(parseExplicitWhen("0050-01-01 00:00Z", undefined, NOW).value?.at).toBe(Date.parse("0050-01-01T00:00Z"));
   });
 
   it("dates are read in the brain's TIMEZONE, including at a UTC day boundary", () => {
