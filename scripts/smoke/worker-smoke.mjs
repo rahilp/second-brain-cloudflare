@@ -36,6 +36,7 @@ import { Miniflare } from "miniflare";
 import { unstable_readConfig as readConfig } from "wrangler";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { normalize } from "./normalize.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -55,23 +56,6 @@ const checks = []; // { section, name, ok, detail, output }
 function check(section, name, ok, detail, output) {
   checks.push({ section, name, ok: Boolean(ok), detail: ok ? undefined : detail, output });
   console.log(`${ok ? "ok  " : "FAIL"} ${section} · ${name}${ok ? "" : ` — ${detail}`}`);
-}
-
-// Masks everything that differs between two healthy runs, so a diff shows
-// behaviour, not noise.
-function normalize(text, origin) {
-  return String(text ?? "")
-    .replaceAll(origin, "<origin>")
-    .replace(/ws-[0-9a-f-]{36}/g, "ws-<id>")
-    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>")
-    .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z?/g, "<time>")
-    .replace(/\d{4}-\d{2}-\d{2}/g, "<date>")
-    .replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}/g, "<date>")
-    .replace(/\b1[6-9]\d{11}\b/g, "<ms>")
-    .replace(/\b1[6-9]\d{8}\b/g, "<s>")
-    .replace(/"pcv1-[^"]*"/g, '"pcv1-<etag>"')
-    .replace(/("?receipt"?:\s*"?)[0-9a-f]{6,}/g, "$1<receipt>")
-    .replace(/[A-Za-z0-9_-]{32,}/g, "<opaque>");
 }
 
 // ---------------------------------------------------------------------------
