@@ -17,6 +17,7 @@ All notable changes to Second Brain are documented here. Version numbers match `
 - Notion and calendar sync no longer bring back a memory you deleted when its page or event is edited later. If you restore the memory from the trash, it keeps syncing. A page or event that is removed at the source and later comes back is still saved again (#495).
 - A date that doesn't exist is now also refused when it includes a time zone, such as `2026-02-30T09:00Z`, both for reminders and for the dates a memory was true from and until. Reminders with a time zone must now use an ISO date and time, so `Jun 15 2026 09:00:00 GMT-0500`, which used to work, returns an error. Thanks to @Haasini-kudala (#492).
 - The Codex CLI hooks installer follows `CODEX_HOME`. Before, it always wrote to `~/.codex/hooks.json`, which Codex doesn't read when `CODEX_HOME` points somewhere else. If you installed the hooks that way before, the old entry in `~/.codex/hooks.json` stays there and can be deleted by hand (#499).
+- The instruction files for Claude, ChatGPT, Codex CLI, Cursor, Devin and OpenCode no longer describe teams with old version 3.0.0 wording, and all give the same current guidance. To pick them up, run `./scripts/connect-ai-clients.sh` again for Claude Code and Codex CLI, or paste the new file into the other tools (#501, #506).
 
 ## [4.2.7] - 2026-12-27
 
