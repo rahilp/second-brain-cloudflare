@@ -10,7 +10,7 @@ import type { Env } from "../env";
 import { writeAuditEvents, type AuditEventInput, type ChangeContext } from "../lib/audit";
 import type { Config } from "../config";
 import type { MemoryStatus } from "./status";
-import { zonedTimeMs } from "../when/timezone";
+import { isValidIsoCalendarDate, zonedTimeMs } from "../when/timezone";
 import { edgeEndpointsReadableSql } from "../graph/edges";
 import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG, digestMarkerId, stripDigestMarker } from "../tags/system";
 
@@ -1042,11 +1042,6 @@ function zonedDate(ms: number, timezone: string): { y: number; m0: number; d: nu
   return { y: get("year"), m0: get("month") - 1, d: get("day") };
 }
 
-const validDay = (y: number, m0: number, d: number) => {
-  const probe = new Date(Date.UTC(y, m0, d));
-  return probe.getUTCFullYear() === y && probe.getUTCMonth() === m0 && probe.getUTCDate() === d;
-};
-
 /**
  * A validity date in the brain's TIMEZONE (spec 14 5.4). `start` is the first instant of the named
  * period: valid_from, and valid_until (the first day it was no longer true). `end` is its last
@@ -1062,18 +1057,19 @@ export function parseValidityDate(raw: string, now: number, timezone: string, bo
   const period = PERIOD_RE.exec(s);
   const bare = BARE_DATETIME_RE.exec(s);
   if (period) {
-    const y = Number(period[1]);
-    const m0 = period[2] !== undefined ? Number(period[2]) - 1 : 0;
-    const d = period[3] !== undefined ? Number(period[3]) : 1;
-    if (m0 < 0 || m0 > 11 || !validDay(y, m0, d)) return { error: PARSE_ERROR };
+    const [, year, month = "01", day = "01"] = period;
+    const [y, m0, d] = [Number(year), Number(month) - 1, Number(day)];
+    // The zoned paths use Date.UTC, which interprets years below 100 as 1900–1999.
+    if (y < 100 || !isValidIsoCalendarDate(`${year}-${month}-${day}`)) return { error: PARSE_ERROR };
     start = zonedTimeMs(y, m0, d, 0, 0, 0, timezone);
     const next = period[3] !== undefined ? [y, m0, d + 1] : period[2] !== undefined ? [y, m0 + 1, 1] : [y + 1, 0, 1];
     end = zonedTimeMs(next[0], next[1], next[2], 0, 0, 0, timezone) - 1;
   } else if (bare) {
     const [y, m0, d, h, mi, sec] = [Number(bare[1]), Number(bare[2]) - 1, Number(bare[3]), Number(bare[4]), Number(bare[5]), Number(bare[6] ?? 0)];
-    if (!validDay(y, m0, d) || h > 23 || mi > 59 || sec > 59) return { error: PARSE_ERROR };
+    if (y < 100 || !isValidIsoCalendarDate(s.slice(0, 10)) || h > 23 || mi > 59 || sec > 59) return { error: PARSE_ERROR };
     start = end = zonedTimeMs(y, m0, d, h, mi, sec, timezone);
   } else if (OFFSET_DATETIME_RE.test(s)) {
+    if (!isValidIsoCalendarDate(s.slice(0, 10))) return { error: PARSE_ERROR };
     start = end = Date.parse(s);
     if (Number.isNaN(start)) return { error: PARSE_ERROR };
   } else {

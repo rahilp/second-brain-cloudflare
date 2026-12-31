@@ -91,6 +91,13 @@ export function zonedDateParts(utcMs: number, timezone: string): ZonedDateParts 
   };
 }
 
+/** Checks a YYYY-MM-DD calendar date without applying a time or offset. */
+export function isValidIsoCalendarDate(date: string): boolean {
+  // Date rolls out-of-range days forward. Check the date at midnight so
+  // a valid 24:00 or an offset crossing midnight can still change the day.
+  return new Date(`${date}T00:00:00Z`).getUTCDate() === Number(date.slice(8));
+}
+
 /** Matches a bare ISO date or datetime with no offset — the two shapes this module anchors. */
 const BARE_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
@@ -98,16 +105,14 @@ const BARE_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d
  * Parses a bare ("no offset") ISO 8601 date or datetime string and anchors it
  * in `timezone`, or null if the string is not one of those two shapes —
  * callers with an offset already (a "Z" or "+02:00") should not route
- * through this at all; see src/when/input.ts's HAS_TIMEZONE_RE guard.
+ * through this at all; see src/when/input.ts.
  */
 export function zonedMsFromBareIso(raw: string, timezone: string): number | null {
   const m = BARE_DATE_TIME_RE.exec(raw);
   if (!m) return null;
   const [, y, mo, d, h, mi, s] = m;
-  // Date.UTC rolls out-of-range fields forward, silently moving reminders.
-  // Check the calendar day separately so a valid 24:00 can still end the day.
   const date = `${y}-${mo}-${d}`;
-  if (new Date(`${date}T00:00:00Z`).getUTCDate() !== Number(d)) return null;
+  if (!isValidIsoCalendarDate(date)) return null;
   if (h && Number.isNaN(Date.parse(`${date}T${h}:${mi}:${s ?? "00"}Z`))) return null;
   return zonedTimeMs(
     Number(y), Number(mo) - 1, Number(d),
