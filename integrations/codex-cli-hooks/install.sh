@@ -25,7 +25,13 @@
 set -euo pipefail
 
 HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HOOKS_FILE="${CODEX_HOOKS_FILE:-$HOME/.codex/hooks.json}"
+if [[ -n "${CODEX_HOOKS_FILE:-}" ]]; then
+  HOOKS_FILE="$CODEX_HOOKS_FILE"
+elif [[ -n "${CODEX_HOME:-}" ]]; then
+  HOOKS_FILE="$CODEX_HOME/hooks.json"
+else
+  HOOKS_FILE="$HOME/.codex/hooks.json"
+fi
 CONFIG_DIR="$HOME/.config/second-brain"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 # SECOND_BRAIN_NODE: absolute path to a node binary, for a computer where node

@@ -233,7 +233,7 @@ There is no Worker-only tag. Earlier revisions of this section described tagging
 - **The Cloudflare OAuth token** — obtained in the Rust core via PKCE; access + refresh tokens live in memory for the duration of setup and are **not persisted at all**. The wrapper app talks only to the user's Worker, never to Cloudflare's API.
 - **The webview** never receives tokens. The one deliberate exception: the wrapper window injects `sb_url`/`sb_token` into the **user's own dashboard origin** (via an origin-guarded initialization script) so the dashboard is signed in on launch — this mirrors exactly how the dashboard stores its session when the user logs in manually, and the value never touches any other origin. The wrapper window has no access to Tauri IPC.
 - **No telemetry.** The app makes requests only to `dash.cloudflare.com` / `api.cloudflare.com` (setup) and the user's own `*.workers.dev` Worker. Brain discovery adds no new hosts: it reads the Cloudflare API and contacts no Worker at all.
-- Provisioning is **idempotent**: every step checks for the resource before creating it, so "Try again" never duplicates anything and a half-finished setup resumes cleanly.
+- Provisioning is **idempotent**: every step checks for the resource before creating it, so "Try again" never duplicates anything and a half-finished setup resumes cleanly. The identifiers of resources this installer created are kept on disk (never tokens or passwords) so a retry after restart can reuse them. If storage remains and the Worker does not, the app offers to finish setup only after the user confirms, and only when the leftovers look like Second Brain storage and are not bound to another Worker.
 
 ## Cloudflare API audit
 
@@ -246,7 +246,10 @@ Everything the installer ever calls, for auditability:
 | `GET /accounts/{a}/workers/scripts/{s}/settings` | read a script's bindings — how an existing brain is identified |
 | `GET/PUT /accounts/{a}/workers/subdomain` | read / register the account's `workers.dev` address |
 | `GET/POST /accounts/{a}/d1/database` | find-or-create the `second-brain-db` database |
+| `POST /accounts/{a}/d1/database/{id}/query` | read leftover table names, user counts, and memories during setup recovery; never writes |
 | `GET/POST /accounts/{a}/storage/kv/namespaces` | find-or-create the `second-brain-oauth` namespace |
+| `GET /accounts/{a}/storage/kv/namespaces/{id}/values/{key}` | read stored team mode during setup recovery |
+| `GET /accounts/{a}/storage/kv/namespaces/{id}/keys` | list leftover OAuth and integration keys during setup recovery |
 | `GET/POST /accounts/{a}/vectorize/v2/indexes` | find-or-create the vector index the deploy binds (384 dims, cosine by default) |
 | `GET /accounts/{a}/vectorize/v2/indexes/{i}` | read an index's real dimensions and metric, rather than trusting the manifest |
 | `GET /accounts/{a}/vectorize/v2/indexes/{i}/info` | vector count and indexing progress — how a rebuild is verified before the old index is dropped |

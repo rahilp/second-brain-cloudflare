@@ -101,8 +101,7 @@ pub fn bindings_look_like_a_brain(
     };
     let vectorize_index_matches = bindings.iter().any(|b| {
         type_of(b) == "vectorize"
-            && b
-                .get("index_name")
+            && b.get("index_name")
                 .and_then(|n| n.as_str())
                 .is_some_and(|name| vectorize_names.iter().any(|candidate| candidate == name))
     });
@@ -287,7 +286,13 @@ mod tests {
         ] {
             assert!(!is_safe_dns_label(bad), "accepted unsafe label: {bad:?}");
         }
-        for good in ["second-brain", "my_brain2", "brain-2", "a", "acme-corp-s-account"] {
+        for good in [
+            "second-brain",
+            "my_brain2",
+            "brain-2",
+            "a",
+            "acme-corp-s-account",
+        ] {
             assert!(is_safe_dns_label(good), "rejected valid label: {good:?}");
         }
     }
@@ -613,8 +618,45 @@ mod tests {
 
         let scan = fn_body(&ui, "async function runDiscovery(");
         assert!(
-            scan.contains(r#"invoke<DiscoveredBrain[]>("discover_brains""#),
+            scan.contains(r#"invoke<DiscoverOutcome>("discover_brains""#),
             "the scan must call discover_brains, or nothing is ever discovered"
+        );
+        assert!(
+            scan.contains("unfinishedSetup"),
+            "the find flow must treat leftover storage as an unfinished setup"
+        );
+        assert!(
+            ui.contains("guard.unfinishedFindLede"),
+            "find must describe leftover storage as an unfinished setup, not as not found"
+        );
+        assert!(
+            ui.contains(r#"kind === "unfinishedSetup""#),
+            "the create flow must offer to finish an unfinished setup"
+        );
+        assert!(
+            ui.contains("adoptExisting = false"),
+            "adoption consent must be consumed before a provisioning attempt"
+        );
+        assert!(
+            ui.contains(r#"unfinishedSetupScreen(found.unfinishedSetup, "lost")"#),
+            "lost-password discovery must send Back to the lost-password screen"
+        );
+        let welcome = fn_body(&ui, "function welcomeScreen(");
+        assert!(
+            welcome.contains("resumeUnfinished = false"),
+            "returning to Start must clear unfinished-setup resume state"
+        );
+        assert!(
+            welcome.contains("adoptExisting = false"),
+            "returning to Start must clear leftover-storage consent"
+        );
+        assert!(
+            welcome.contains("chosenAccount = null"),
+            "returning to Start must clear the remembered Cloudflare account"
+        );
+        assert!(
+            ui.contains("guard.unfinishedMemoriesNext"),
+            "the existing-data refusal must say what to do next"
         );
     }
 
@@ -673,7 +715,9 @@ mod tests {
     #[test]
     fn a_discovered_brain_connects_through_the_same_command_as_a_typed_one() {
         let ui = setup_ui();
-        let start = ui.find("function unlockBrainScreen(").expect("unlock screen");
+        let start = ui
+            .find("function unlockBrainScreen(")
+            .expect("unlock screen");
         let block = &ui[start..];
         let block = &block[..block.find("\nfunction ").unwrap_or(block.len())];
         assert!(block.contains(r#"invoke<ConnectionDetails>("connect_existing""#));
@@ -688,7 +732,9 @@ mod tests {
         let ui = setup_ui();
         // Every screen from the chooser up to (but excluding) the unlock screen.
         let from = ui.find("function connectExistingScreen(").expect("chooser");
-        let to = ui.find("function unlockBrainScreen(").expect("unlock screen");
+        let to = ui
+            .find("function unlockBrainScreen(")
+            .expect("unlock screen");
         assert!(from < to, "unlock screen must come after the chooser");
         let before_pick = &ui[from..to];
         assert!(

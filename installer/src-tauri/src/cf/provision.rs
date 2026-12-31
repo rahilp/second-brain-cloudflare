@@ -8,9 +8,9 @@
 //! steps; raw error detail stays internal.
 
 use super::discover;
-use super::types::CfApiError;
+use super::types::{CfApiError, VectorizeConfig};
 use crate::worker_bundle::WorkerManifest;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub const KV_TITLE: &str = "second-brain-oauth";
@@ -84,42 +84,60 @@ pub enum ResourceKind {
     WebApp,
 }
 
-/// Fixed-name Cloudflare resources created during this app process.
+/// Fixed-name Cloudflare resources created by this installer for one account.
 ///
-/// This is deliberately only an in-memory retry aid, not a transaction journal:
-/// the caller scopes each value to one Cloudflare account and drops it when the
-/// setup session ends. D1 and KV include the IDs returned by their create calls
-/// so a delete-and-recreate under the same name is not mistaken for our object.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The caller scopes each value to one Cloudflare account. D1 and KV include
+/// the IDs returned by their create calls so a delete-and-recreate under the
+/// same name is not mistaken for our object. The same identifiers are written
+/// to the setup journal so a retry after restart can reuse them; tokens and
+/// passwords are never stored here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreatedResources {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     d1: Option<CreatedResource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     kv: Option<CreatedResource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     vectorize_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vectorize_created_on: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct CreatedResource {
     name: String,
     id: String,
 }
 
 impl CreatedResources {
-    fn record_d1(&mut self, name: &str, id: &str) {
+    pub fn is_empty(&self) -> bool {
+        self.d1.is_none() && self.kv.is_none() && self.vectorize_name.is_none()
+    }
+
+    pub fn record_d1(&mut self, name: &str, id: &str) {
         self.d1 = Some(CreatedResource {
             name: name.to_string(),
             id: id.to_string(),
         });
     }
 
-    fn record_kv(&mut self, name: &str, id: &str) {
+    pub fn record_kv(&mut self, name: &str, id: &str) {
         self.kv = Some(CreatedResource {
             name: name.to_string(),
             id: id.to_string(),
         });
     }
 
-    fn record_vectorize(&mut self, name: &str) {
+    pub fn record_vectorize(&mut self, name: &str) {
+        self.record_vectorize_at(name, None);
+    }
+
+    pub fn record_vectorize_at(&mut self, name: &str, created_on: Option<&str>) {
         self.vectorize_name = Some(name.to_string());
+        self.vectorize_created_on = created_on
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
     }
 
     fn owns_d1(&self, name: &str, id: &str) -> bool {
@@ -134,19 +152,49 @@ impl CreatedResources {
             .is_some_and(|created| created.name == name && created.id == id)
     }
 
-    fn owns_vectorize(&self, name: &str) -> bool {
-        self.vectorize_name.as_deref() == Some(name)
+    fn owns_vectorize(&self, name: &str, created_on: Option<&str>) -> bool {
+        if self.vectorize_name.as_deref() != Some(name) {
+            return false;
+        }
+        match (self.vectorize_created_on.as_deref(), created_on) {
+            (Some(recorded), Some(live)) => recorded == live,
+            (Some(_), None) => false,
+            _ => true,
+        }
     }
 }
 
 /// The read-only result immediately before a fresh provisioning run mutates an
-/// account. A future transaction-journal variant can be added here without
-/// weakening the rule that an unmarked fixed-name resource is never reused.
+/// account. Recorded leftovers from this install may be reused. Unrecorded
+/// leftovers that still look like Second Brain storage are offered for
+/// adoption only after the user confirms. Anything else stays a conflict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProvisionPreflight {
     Clear,
-    ExistingBrain { url: String },
-    NameConflict { kind: ResourceKind },
+    ExistingBrain {
+        url: String,
+    },
+    NameConflict {
+        kind: ResourceKind,
+    },
+    /// Storage from an unfinished setup is present and no `second-brain`
+    /// Worker is. The caller must obtain explicit confirmation before reusing
+    /// it, unless this install already recorded creating those objects.
+    UnfinishedSetup,
+    /// The leftover database has team members. Finishing setup from here is
+    /// refused so team access is left unchanged.
+    TeamStorage,
+    /// The leftover database holds memories other than the setup test write.
+    MemoriesFound,
+}
+
+/// What a find-flow scan reports when the Worker is missing but storage remains.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnfinishedSetup {
+    pub adoptable: bool,
+    pub team: bool,
+    pub memories: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -182,9 +230,26 @@ pub trait Backend {
     async fn list_workers(&self) -> Result<Vec<String>, CfApiError>;
     async fn find_d1(&self, name: &str) -> Result<Option<String>, CfApiError>;
     async fn create_d1(&self, name: &str) -> Result<String, CfApiError>;
+    /// Table names in a D1 database. Used to tell Second Brain storage from an
+    /// unrelated database that happens to share the installer's name.
+    async fn d1_table_names(&self, database_id: &str) -> Result<Vec<String>, CfApiError>;
+    /// How many team users and memberships the database holds. Missing tables
+    /// count as zero: a failed first setup often never applied the schema.
+    async fn d1_user_count(&self, database_id: &str) -> Result<u64, CfApiError>;
+    async fn d1_has_real_memories(&self, database_id: &str) -> Result<bool, CfApiError>;
+    async fn d1_has_other_user_data(&self, database_id: &str) -> Result<bool, CfApiError>;
+    async fn d1_setup_test_vector_allowance(&self, database_id: &str) -> Result<u64, CfApiError>;
     async fn find_kv(&self, title: &str) -> Result<Option<String>, CfApiError>;
     async fn create_kv(&self, title: &str) -> Result<String, CfApiError>;
+    async fn kv_get(&self, namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError>;
+    async fn kv_list_prefix(
+        &self,
+        namespace_id: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, CfApiError>;
     async fn vectorize_exists(&self, name: &str) -> Result<bool, CfApiError>;
+    async fn vectorize_config(&self, name: &str) -> Result<VectorizeConfig, CfApiError>;
+    async fn vectorize_created_on(&self, name: &str) -> Result<Option<String>, CfApiError>;
     /// Deletes an index and everything in it. Irreversible, so callers must have
     /// confirmed with the user first — see the embedding migration, which only
     /// reaches this after a rebuild has been verified.
@@ -309,6 +374,13 @@ pub fn build_worker_metadata(
 
 /// Pulls a binding's id/name field out of a deployed script's bindings array
 /// (as returned by the settings endpoint), matched by binding type + field.
+fn binding_has(bindings: &[serde_json::Value], binding_type: &str, field: &str, expected: &str) -> bool {
+    bindings.iter().any(|binding| {
+        binding.get("type").and_then(|t| t.as_str()) == Some(binding_type)
+            && binding.get(field).and_then(|v| v.as_str()) == Some(expected)
+    })
+}
+
 pub fn binding_field<'a>(
     bindings: &'a [serde_json::Value],
     binding_type: &str,
@@ -416,15 +488,337 @@ async fn ensure_workspace_metadata_index<B: Backend>(
         .await
 }
 
+/// Known Second Brain D1 tables, including FTS shadow tables SQLite creates
+/// beside `entries_fts`. An empty database is also accepted: the Worker
+/// applies this schema on first request, so a setup that died before that
+/// leaves no tables at all.
+const SECOND_BRAIN_TABLES: &[&str] = &[
+    "entries",
+    "edges",
+    "insight_candidates",
+    "workspaces",
+    "prompt_capsule_revisions",
+    "users",
+    "memberships",
+    "entry_events",
+    "admin_events",
+    "maintenance_cursor",
+    "oauth_registration_count",
+    "projects",
+    "push_subscriptions",
+    "recall_log",
+    "entry_versions",
+    "entries_trash",
+    "entry_counts",
+    "entries_fts",
+    "entries_fts_data",
+    "entries_fts_idx",
+    "entries_fts_docsize",
+    "entries_fts_config",
+    "entries_fts_vocab",
+    "entries_fts_content",
+];
+
+fn table_looks_like_second_brain(name: &str) -> bool {
+    name.starts_with("sqlite_")
+        || name.starts_with("_cf_")
+        || SECOND_BRAIN_TABLES.iter().any(|known| *known == name)
+}
+
+/// Whether leftover fixed-name storage can be finished into a Second Brain.
+///
+/// `created` is this install's record, from memory or the setup journal. When
+/// every leftover object matches that record, the caller may reuse them
+/// without asking again. Unrecorded leftovers are adoptable only when they
+/// look like Second Brain storage, are not bound to another Worker, and do
+/// not hold team members.
+pub async fn inspect_unfinished_setup<B: Backend>(
+    backend: &B,
+    manifest: &WorkerManifest,
+    created: &CreatedResources,
+) -> Result<Option<UnfinishedSetup>, CfApiError> {
+    match classify_leftovers(backend, manifest, created).await? {
+        LeftoverClass::None => Ok(None),
+        LeftoverClass::Owned | LeftoverClass::Adoptable => Ok(Some(UnfinishedSetup {
+            adoptable: true,
+            team: false,
+            memories: false,
+        })),
+        LeftoverClass::Team => Ok(Some(UnfinishedSetup {
+            adoptable: false,
+            team: true,
+            memories: false,
+        })),
+        LeftoverClass::Memories => Ok(Some(UnfinishedSetup {
+            adoptable: false,
+            team: false,
+            memories: true,
+        })),
+        LeftoverClass::Blocked { .. } => Ok(Some(UnfinishedSetup {
+            adoptable: false,
+            team: false,
+            memories: false,
+        })),
+        LeftoverClass::WorkerPresent => Ok(None),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LeftoverClass {
+    None,
+    Owned,
+    Adoptable,
+    Team,
+    Memories,
+    Blocked { kind: ResourceKind },
+    WorkerPresent,
+}
+
+async fn classify_leftovers<B: Backend>(
+    backend: &B,
+    manifest: &WorkerManifest,
+    created: &CreatedResources,
+) -> Result<LeftoverClass, CfApiError> {
+    let (scripts, d1, kv, vectorize) = tokio::join!(
+        backend.list_workers(),
+        backend.find_d1(&manifest.d1_name),
+        backend.find_kv(KV_TITLE),
+        backend.vectorize_exists(&manifest.vectorize_name),
+    );
+    let scripts = scripts?;
+    let d1 = d1?;
+    let kv = kv?;
+    let vectorize = vectorize?;
+
+    if scripts.iter().any(|name| name == &manifest.script_name) {
+        return Ok(LeftoverClass::WorkerPresent);
+    }
+
+    if d1.is_none() && kv.is_none() && !vectorize {
+        return Ok(LeftoverClass::None);
+    }
+
+    if resources_bound_elsewhere(
+        backend,
+        manifest,
+        &scripts,
+        d1.as_deref(),
+        kv.as_deref(),
+        vectorize,
+    )
+    .await?
+    {
+        return Ok(LeftoverClass::Blocked {
+            kind: if d1.is_some() || kv.is_some() {
+                ResourceKind::MemoryStorage
+            } else {
+                ResourceKind::SmartSearch
+            },
+        });
+    }
+
+    if let Some(id) = d1.as_deref() {
+        let tables = backend.d1_table_names(id).await?;
+        if tables
+            .iter()
+            .any(|name| !table_looks_like_second_brain(name))
+        {
+            return Ok(LeftoverClass::Blocked {
+                kind: ResourceKind::MemoryStorage,
+            });
+        }
+        if leftover_is_team(backend, id, kv.as_deref()).await? {
+            return Ok(LeftoverClass::Team);
+        }
+        if backend.d1_has_real_memories(id).await? || backend.d1_has_other_user_data(id).await? {
+            return Ok(LeftoverClass::Memories);
+        }
+    }
+    if kv.is_some() {
+        match leftover_kv_config(backend, kv.as_deref()).await? {
+            KvConfig::Invalid => {
+                return Ok(LeftoverClass::Blocked {
+                    kind: ResourceKind::MemoryStorage,
+                });
+            }
+            KvConfig::TeamOn if d1.is_none() => return Ok(LeftoverClass::Team),
+            KvConfig::TeamOn | KvConfig::Solo => {}
+        }
+    }
+
+    if let Some(kv_id) = kv.as_deref() {
+        if leftover_kv_has_user_data(backend, kv_id).await? {
+            return Ok(LeftoverClass::Memories);
+        }
+    }
+
+    if vectorize {
+        let config = backend.vectorize_config(&manifest.vectorize_name).await?;
+        if config.dimensions != manifest.vectorize_dimensions
+            || config.metric != manifest.vectorize_metric
+        {
+            return Ok(LeftoverClass::Blocked {
+                kind: ResourceKind::SmartSearch,
+            });
+        }
+        let count = backend
+            .vectorize_vector_count(&manifest.vectorize_name)
+            .await?
+            .ok_or_else(|| CfApiError::Other("vectorize index reported no vector count".into()))?;
+        let allowed = match d1.as_deref() {
+            Some(id) => backend.d1_setup_test_vector_allowance(id).await?,
+            None => 0,
+        };
+        if count > allowed {
+            return Ok(LeftoverClass::Memories);
+        }
+    }
+
+    let live_created_on = if vectorize {
+        backend
+            .vectorize_created_on(&manifest.vectorize_name)
+            .await?
+    } else {
+        None
+    };
+    let owned_d1 = match d1.as_deref() {
+        Some(id) => created.owns_d1(&manifest.d1_name, id),
+        None => true,
+    };
+    let owned_kv = match kv.as_deref() {
+        Some(id) => created.owns_kv(KV_TITLE, id),
+        None => true,
+    };
+    let owned_vectorize = if vectorize {
+        created.owns_vectorize(&manifest.vectorize_name, live_created_on.as_deref())
+    } else {
+        true
+    };
+    if owned_d1 && owned_kv && owned_vectorize {
+        Ok(LeftoverClass::Owned)
+    } else {
+        Ok(LeftoverClass::Adoptable)
+    }
+}
+
+async fn leftover_is_team<B: Backend>(
+    backend: &B,
+    d1_id: &str,
+    kv_id: Option<&str>,
+) -> Result<bool, CfApiError> {
+    if backend.d1_user_count(d1_id).await? > 1 {
+        return Ok(true);
+    }
+    Ok(matches!(
+        leftover_kv_config(backend, kv_id).await?,
+        KvConfig::TeamOn
+    ))
+}
+
+enum KvConfig {
+    Solo,
+    TeamOn,
+    Invalid,
+}
+
+async fn leftover_kv_config<B: Backend>(
+    backend: &B,
+    kv_id: Option<&str>,
+) -> Result<KvConfig, CfApiError> {
+    let Some(kv_id) = kv_id else {
+        return Ok(KvConfig::Solo);
+    };
+    let Some(raw) = backend.kv_get(kv_id, "config:overrides").await? else {
+        return Ok(KvConfig::Solo);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Ok(KvConfig::Invalid);
+    };
+    if !value.is_object() {
+        return Ok(KvConfig::Invalid);
+    }
+    if value.get("TEAM_MODE").and_then(|v| v.as_str()) == Some("on") {
+        Ok(KvConfig::TeamOn)
+    } else {
+        Ok(KvConfig::Solo)
+    }
+}
+
+async fn leftover_kv_has_user_data<B: Backend>(
+    backend: &B,
+    kv_id: &str,
+) -> Result<bool, CfApiError> {
+    for prefix in ["integrations:", "grant:", "token:", "prompt-capsule:"] {
+        if !backend.kv_list_prefix(kv_id, prefix).await?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn resources_bound_elsewhere<B: Backend>(
+    backend: &B,
+    manifest: &WorkerManifest,
+    scripts: &[String],
+    d1_id: Option<&str>,
+    kv_id: Option<&str>,
+    vectorize: bool,
+) -> Result<bool, CfApiError> {
+    for script in scripts {
+        if script == &manifest.script_name {
+            continue;
+        }
+        let bindings = match backend.get_script_bindings(script).await {
+            Ok(bindings) => bindings,
+            Err(CfApiError::Unauthorized) => return Err(CfApiError::Unauthorized),
+            Err(CfApiError::Network(error)) => return Err(CfApiError::Network(error)),
+            Err(error) => {
+                log::warn!("could not read bindings for Worker {script}: {error}");
+                return Ok(true);
+            }
+        };
+        if d1_id.is_some_and(|id| binding_has(&bindings, "d1", "database_id", id)) {
+            return Ok(true);
+        }
+        if kv_id.is_some_and(|id| binding_has(&bindings, "kv_namespace", "namespace_id", id)) {
+            return Ok(true);
+        }
+        if vectorize && binding_has(&bindings, "vectorize", "index_name", &manifest.vectorize_name) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Records the live leftover identifiers so a later retry treats them as owned.
+pub async fn record_live_resources<B: Backend>(
+    backend: &B,
+    manifest: &WorkerManifest,
+    created: &mut CreatedResources,
+) -> Result<(), CfApiError> {
+    if let Some(id) = backend.find_d1(&manifest.d1_name).await? {
+        created.record_d1(&manifest.d1_name, &id);
+    }
+    if let Some(id) = backend.find_kv(KV_TITLE).await? {
+        created.record_kv(KV_TITLE, &id);
+    }
+    if backend.vectorize_exists(&manifest.vectorize_name).await? {
+        let created_on = backend
+            .vectorize_created_on(&manifest.vectorize_name)
+            .await?;
+        created.record_vectorize_at(&manifest.vectorize_name, created_on.as_deref());
+    }
+    Ok(())
+}
 
 /// Refuses to provision over any object using one of this installer's fixed
 /// names unless the conventional script's control-plane bindings prove that it
 /// is already a Second Brain.
 ///
-/// All fixed-name reads happen before a decision is returned. The only allowed
-/// residue is an exact object recorded by this process for this account; an
-/// unrecorded name remains no evidence of ownership. Cross-process recovery
-/// still requires the transaction journal planned for Gate 4.
+/// All fixed-name reads happen before a decision is returned. Residue recorded
+/// by this install for this account may be reused. Unrecorded leftovers that
+/// still look like an unfinished Second Brain are reported separately so the
+/// caller can ask the user before adopting them.
 pub async fn preflight_account<B: Backend>(
     backend: &B,
     manifest: &WorkerManifest,
@@ -440,9 +834,9 @@ pub async fn preflight_account<B: Backend>(
     );
     let subdomain = subdomain?;
     let scripts = scripts?;
-    let d1 = d1?;
-    let kv = kv?;
-    let vectorize = vectorize?;
+    let _ = d1?;
+    let _ = kv?;
+    let _ = vectorize?;
 
     let script_exists = scripts.iter().any(|name| name == &manifest.script_name);
     let script_bindings = if script_exists {
@@ -488,24 +882,16 @@ pub async fn preflight_account<B: Backend>(
             kind: ResourceKind::WebApp,
         });
     }
-    let foreign_d1 = d1
-        .as_deref()
-        .is_some_and(|id| !created.owns_d1(&manifest.d1_name, id));
-    let foreign_kv = kv
-        .as_deref()
-        .is_some_and(|id| !created.owns_kv(KV_TITLE, id));
-    if foreign_d1 || foreign_kv {
-        return Ok(ProvisionPreflight::NameConflict {
-            kind: ResourceKind::MemoryStorage,
-        });
+    match classify_leftovers(backend, manifest, created).await? {
+        LeftoverClass::None | LeftoverClass::Owned => Ok(ProvisionPreflight::Clear),
+        LeftoverClass::Adoptable => Ok(ProvisionPreflight::UnfinishedSetup),
+        LeftoverClass::Team => Ok(ProvisionPreflight::TeamStorage),
+        LeftoverClass::Memories => Ok(ProvisionPreflight::MemoriesFound),
+        LeftoverClass::Blocked { kind } => Ok(ProvisionPreflight::NameConflict { kind }),
+        LeftoverClass::WorkerPresent => Ok(ProvisionPreflight::NameConflict {
+            kind: ResourceKind::WebApp,
+        }),
     }
-    if vectorize && !created.owns_vectorize(&manifest.vectorize_name) {
-        return Ok(ProvisionPreflight::NameConflict {
-            kind: ResourceKind::SmartSearch,
-        });
-    }
-
-    Ok(ProvisionPreflight::Clear)
 }
 
 async fn ensure_account_subdomain<B: Backend>(
@@ -549,13 +935,15 @@ pub async fn provision<B: Backend>(
         auth_token,
         &mut created,
         progress,
+        |_| {},
     )
     .await
 }
 
 /// Runs provisioning while retaining every successful fixed-name create even
 /// when a later step fails. The caller owns the record so it survives the error
-/// return and can be supplied to the next preflight in the same setup session.
+/// return and can be supplied to the next preflight, including after a restart
+/// once the caller has persisted it.
 pub async fn provision_recording<B: Backend>(
     backend: &B,
     manifest: &WorkerManifest,
@@ -563,6 +951,7 @@ pub async fn provision_recording<B: Backend>(
     auth_token: &str,
     created: &mut CreatedResources,
     progress: impl Fn(StepEvent),
+    mut on_record: impl FnMut(&CreatedResources),
 ) -> Result<ProvisionOutcome, ProvisionError> {
     let emit = |step: Step, status: StepStatus| progress(StepEvent { step, status });
     let script = manifest.script_name.as_str();
@@ -607,6 +996,7 @@ pub async fn provision_recording<B: Backend>(
         };
         Ok::<_, ProvisionError>((d1_id, kv_id))
     });
+    on_record(created);
 
     // 3. Recall — vector index.
     step!(Step::Recall, async {
@@ -619,11 +1009,15 @@ pub async fn provision_recording<B: Backend>(
                     &manifest.vectorize_metric,
                 )
                 .await?;
-            created.record_vectorize(&manifest.vectorize_name);
+            let created_on = backend
+                .vectorize_created_on(&manifest.vectorize_name)
+                .await?;
+            created.record_vectorize_at(&manifest.vectorize_name, created_on.as_deref());
         }
         ensure_workspace_metadata_index(backend, &manifest.vectorize_name, created_now).await?;
         Ok::<_, ProvisionError>(())
     });
+    on_record(created);
 
     // 4. Finish — assets, Worker, schedule, address, smoke tests.
     let worker_url = format!("https://{script}.{subdomain}.workers.dev");
@@ -748,8 +1142,8 @@ pub async fn update_worker<B: Backend>(
     // that happened to hold the name. Every call below (`upload_assets`,
     // `deploy_worker`, `set_cron`, `enable_script_subdomain`) targets this one
     // value, so deriving it here fixes all of them at once.
-    let script = crate::worker_url::script_of(worker_url)
-        .ok_or(ProvisionError::NotAWorkersDevAddress)?;
+    let script =
+        crate::worker_url::script_of(worker_url).ok_or(ProvisionError::NotAWorkersDevAddress)?;
     let script = script.as_str();
 
     macro_rules! step {
@@ -807,13 +1201,21 @@ pub async fn update_worker<B: Backend>(
         let created_now = !backend.vectorize_exists(vectorize.name).await?;
         if created_now {
             backend
-                .create_vectorize(vectorize.name, vectorize.dimensions, &manifest.vectorize_metric)
+                .create_vectorize(
+                    vectorize.name,
+                    vectorize.dimensions,
+                    &manifest.vectorize_metric,
+                )
                 .await?;
             // A new index is filled by the re-embed that follows; it must filter from the start.
             ensure_workspace_metadata_index(backend, vectorize.name, true).await?;
-        } else if let Err(e) = ensure_workspace_metadata_index(backend, vectorize.name, false).await {
+        } else if let Err(e) = ensure_workspace_metadata_index(backend, vectorize.name, false).await
+        {
             // A routine update must not start failing over an optional index.
-            log::warn!("update: could not check the workspace_id metadata index on {}: {e}", vectorize.name);
+            log::warn!(
+                "update: could not check the workspace_id metadata index on {}: {e}",
+                vectorize.name
+            );
         }
         Ok(vectorize.name.to_string())
     });
@@ -994,6 +1396,19 @@ mod tests {
         existing_d1: Option<String>,
         existing_kv: Option<String>,
         existing_vectorize: bool,
+        d1_tables: Vec<String>,
+        user_count: u64,
+        real_memories: bool,
+        other_user_data: bool,
+        setup_test_vectors: u64,
+        kv_overrides: Option<String>,
+        kv_keys: Vec<String>,
+        vector_count: u64,
+        vector_count_missing: bool,
+        vectorize_created_on: Option<String>,
+        vectorize_dimensions: u32,
+        vectorize_metric: String,
+        other_script_bindings: Vec<(String, Vec<serde_json::Value>)>,
         created_d1: Mutex<Option<String>>,
         created_kv: Mutex<Option<String>>,
         created_vectorize: Mutex<Vec<String>>,
@@ -1093,6 +1508,29 @@ mod tests {
             *self.created_d1.lock().unwrap() = Some(id.clone());
             Ok(id)
         }
+        async fn d1_table_names(&self, _database_id: &str) -> Result<Vec<String>, CfApiError> {
+            self.log("d1_tables");
+            Ok(self.d1_tables.clone())
+        }
+        async fn d1_user_count(&self, _database_id: &str) -> Result<u64, CfApiError> {
+            self.log("d1_users");
+            Ok(self.user_count)
+        }
+        async fn d1_has_real_memories(&self, _database_id: &str) -> Result<bool, CfApiError> {
+            self.log("d1_memories");
+            Ok(self.real_memories)
+        }
+        async fn d1_has_other_user_data(&self, _database_id: &str) -> Result<bool, CfApiError> {
+            self.log("d1_other_data");
+            Ok(self.other_user_data)
+        }
+        async fn d1_setup_test_vector_allowance(
+            &self,
+            _database_id: &str,
+        ) -> Result<u64, CfApiError> {
+            self.log("d1_setup_vectors");
+            Ok(self.setup_test_vectors)
+        }
         async fn find_kv(&self, _title: &str) -> Result<Option<String>, CfApiError> {
             self.log("find_kv");
             Ok(self
@@ -1111,16 +1549,62 @@ mod tests {
             *self.created_kv.lock().unwrap() = Some(id.clone());
             Ok(id)
         }
+        async fn kv_get(&self, _namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError> {
+            self.log(format!("kv_get:{key}"));
+            if key == "config:overrides" {
+                Ok(self.kv_overrides.clone())
+            } else {
+                Ok(None)
+            }
+        }
+        async fn kv_list_prefix(
+            &self,
+            _namespace_id: &str,
+            prefix: &str,
+        ) -> Result<Vec<String>, CfApiError> {
+            self.log(format!("kv_list:{prefix}"));
+            Ok(self
+                .kv_keys
+                .iter()
+                .filter(|key| key.starts_with(prefix))
+                .cloned()
+                .collect())
+        }
         async fn vectorize_exists(&self, name: &str) -> Result<bool, CfApiError> {
             self.log("find_vectorize");
             Ok((self.existing_vectorize
-                && !self.missing_vectorize.iter().any(|candidate| candidate == name))
+                && !self
+                    .missing_vectorize
+                    .iter()
+                    .any(|candidate| candidate == name))
                 || self
                     .created_vectorize
                     .lock()
                     .unwrap()
                     .iter()
                     .any(|candidate| candidate == name))
+        }
+        async fn vectorize_config(&self, _name: &str) -> Result<VectorizeConfig, CfApiError> {
+            self.log("vectorize_config");
+            Ok(VectorizeConfig {
+                dimensions: if self.vectorize_dimensions == 0 {
+                    384
+                } else {
+                    self.vectorize_dimensions
+                },
+                metric: if self.vectorize_metric.is_empty() {
+                    "cosine".into()
+                } else {
+                    self.vectorize_metric.clone()
+                },
+            })
+        }
+        async fn vectorize_created_on(&self, _name: &str) -> Result<Option<String>, CfApiError> {
+            self.log("vectorize_created_on");
+            Ok(self
+                .vectorize_created_on
+                .clone()
+                .or_else(|| Some("created-1".into())))
         }
         async fn delete_vectorize(&self, name: &str) -> Result<(), CfApiError> {
             self.log(format!("delete_vectorize:{name}"));
@@ -1140,14 +1624,30 @@ mod tests {
             Ok(())
         }
         async fn vectorize_vector_count(&self, name: &str) -> Result<Option<u64>, CfApiError> {
-            Ok(Some(if self.populated_vectorize.iter().any(|n| n == name) { 12 } else { 0 }))
+            if self.vector_count_missing {
+                return Ok(None);
+            }
+            if self.vector_count > 0 {
+                return Ok(Some(self.vector_count));
+            }
+            Ok(Some(
+                if self.populated_vectorize.iter().any(|n| n == name) {
+                    12
+                } else {
+                    0
+                },
+            ))
         }
         async fn vectorize_metadata_indexes(&self, name: &str) -> Result<Vec<String>, CfApiError> {
             if self.metadata_list_fails {
                 return Err(CfApiError::Other("scripted metadata list failure".into()));
             }
             let prefix = format!("{name}:");
-            Ok(self.metadata_indexes.lock().unwrap().iter()
+            Ok(self
+                .metadata_indexes
+                .lock()
+                .unwrap()
+                .iter()
                 .filter_map(|e| e.strip_prefix(&prefix).map(str::to_string))
                 .collect())
         }
@@ -1157,8 +1657,13 @@ mod tests {
             property: &str,
             index_type: &str,
         ) -> Result<(), CfApiError> {
-            self.log(format!("create_metadata_index:{name}:{property}:{index_type}"));
-            self.metadata_indexes.lock().unwrap().push(format!("{name}:{property}"));
+            self.log(format!(
+                "create_metadata_index:{name}:{property}:{index_type}"
+            ));
+            self.metadata_indexes
+                .lock()
+                .unwrap()
+                .push(format!("{name}:{property}"));
             Ok(())
         }
         async fn upload_assets(&self, script: &str) -> Result<String, CfApiError> {
@@ -1182,6 +1687,13 @@ mod tests {
             script: &str,
         ) -> Result<Vec<serde_json::Value>, CfApiError> {
             self.log(format!("get_script_bindings:{script}"));
+            if let Some((_, bindings)) = self
+                .other_script_bindings
+                .iter()
+                .find(|(name, _)| name == script)
+            {
+                return Ok(bindings.clone());
+            }
             Ok(self.script_bindings.clone())
         }
         async fn set_cron(&self, _script: &str, crons: &[String]) -> Result<(), CfApiError> {
@@ -1219,12 +1731,7 @@ mod tests {
             // the ladder was the real deployment demanding credentials.
             Ok(true)
         }
-        async fn put_secret(
-            &self,
-            script: &str,
-            name: &str,
-            text: &str,
-        ) -> Result<(), CfApiError> {
+        async fn put_secret(&self, script: &str, name: &str, text: &str) -> Result<(), CfApiError> {
             self.log(format!("put_secret:{script}:{name}:{text}"));
             Ok(())
         }
@@ -1245,9 +1752,15 @@ mod tests {
     #[tokio::test]
     async fn fresh_account_provisions_everything() {
         let fake = Fake::default();
-        let outcome = provision(&&fake, &test_manifest(), "My Account", "pw-123456789012", |_| {})
-            .await
-            .unwrap();
+        let outcome = provision(
+            &&fake,
+            &test_manifest(),
+            "My Account",
+            "pw-123456789012",
+            |_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(
             outcome.worker_url,
             "https://second-brain.my-account.workers.dev"
@@ -1265,9 +1778,7 @@ mod tests {
         );
         // 5 fixed bindings + 1 var + 1 rate limiter
         assert!(log.contains(&"deploy:second-brain:7".to_string()));
-        assert!(log.contains(
-            &"set_cron:0 1 * * *,30 * * * *,45 1 * * *,15 2 * * SUN".to_string()
-        ));
+        assert!(log.contains(&"set_cron:0 1 * * *,30 * * * *,45 1 * * *,15 2 * * SUN".to_string()));
         assert!(log.contains(&"health_ok".to_string()));
         assert!(log.contains(&"capture_ok".to_string()));
     }
@@ -1292,8 +1803,8 @@ mod tests {
             &test_brain_indexes(),
             &CreatedResources::default(),
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert_eq!(
             guard,
             ProvisionPreflight::ExistingBrain {
@@ -1371,6 +1882,7 @@ mod tests {
             "pw-123456789012",
             &mut created,
             |_| {},
+            |_| {},
         )
         .await
         .unwrap_err();
@@ -1395,6 +1907,7 @@ mod tests {
             "pw-123456789012",
             &mut created,
             |_| {},
+            |_| {},
         )
         .await
         .expect("the retry proceeds past the guard and finishes provisioning");
@@ -1409,7 +1922,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn another_session_still_refuses_the_same_d1_residue() {
+    async fn another_session_offers_to_finish_unrecorded_d1_residue() {
         let fake = Fake {
             kv_create_failures: Mutex::new(1),
             ..Default::default()
@@ -1423,6 +1936,7 @@ mod tests {
             "pw-123456789012",
             &mut first_session,
             |_| {},
+            |_| {},
         )
         .await;
 
@@ -1435,10 +1949,38 @@ mod tests {
             )
             .await
             .unwrap(),
-            ProvisionPreflight::NameConflict {
-                kind: ResourceKind::MemoryStorage
-            },
-            "an unproven fixed-name D1 remains fail-closed in another session"
+            ProvisionPreflight::UnfinishedSetup,
+            "unrecorded leftovers that still look like Second Brain storage are offered for adoption"
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_after_restart_reuses_the_persisted_record() {
+        let fake = Fake {
+            kv_create_failures: Mutex::new(1),
+            ..Default::default()
+        };
+        let manifest = test_manifest();
+        let mut created = CreatedResources::default();
+        let _ = provision_recording(
+            &&fake,
+            &manifest,
+            "Account",
+            "pw-123456789012",
+            &mut created,
+            |_| {},
+            |_| {},
+        )
+        .await;
+
+        let persisted: CreatedResources =
+            serde_json::from_value(serde_json::to_value(&created).unwrap()).unwrap();
+        assert_eq!(
+            preflight_account(&&fake, &manifest, &test_brain_indexes(), &persisted)
+                .await
+                .unwrap(),
+            ProvisionPreflight::Clear,
+            "a retry after restart must reuse the identifiers this install recorded"
         );
     }
 
@@ -1468,18 +2010,95 @@ mod tests {
             },
             "a conventional script name is never ownership proof"
         );
-        assert!(!fake.entries().iter().any(|entry| entry.starts_with("deploy:")));
+        assert!(!fake
+            .entries()
+            .iter()
+            .any(|entry| entry.starts_with("deploy:")));
     }
 
     #[tokio::test]
-    async fn fixed_storage_and_search_names_report_plain_language_categories() {
-        let d1 = Fake {
-            existing_d1: Some("unowned-d1".into()),
+    async fn unrecorded_second_brain_leftovers_are_an_unfinished_setup() {
+        for fake in [
+            Fake {
+                existing_d1: Some("unowned-d1".into()),
+                ..Default::default()
+            },
+            Fake {
+                existing_kv: Some("unowned-kv".into()),
+                ..Default::default()
+            },
+            Fake {
+                existing_vectorize: true,
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(
+                preflight_account(
+                    &&fake,
+                    &test_manifest(),
+                    &test_brain_indexes(),
+                    &CreatedResources::default(),
+                )
+                .await
+                .unwrap(),
+                ProvisionPreflight::UnfinishedSetup
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn adopting_partial_leftovers_creates_only_the_missing_pieces() {
+        let fake = Fake {
+            existing_d1: Some("leftover-d1".into()),
+            existing_kv: Some("leftover-kv".into()),
+            d1_tables: vec!["entries".into()],
+            ..Default::default()
+        };
+        let manifest = test_manifest();
+        let mut created = CreatedResources::default();
+        record_live_resources(&&fake, &manifest, &mut created)
+            .await
+            .unwrap();
+        assert_eq!(
+            preflight_account(&&fake, &manifest, &test_brain_indexes(), &created)
+                .await
+                .unwrap(),
+            ProvisionPreflight::Clear
+        );
+        provision_recording(
+            &&fake,
+            &manifest,
+            "Account",
+            "pw-123456789012",
+            &mut created,
+            |_| {},
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let log = fake.entries();
+        assert!(!log.iter().any(|entry| entry.starts_with("create_d1:")));
+        assert!(!log.iter().any(|entry| entry.starts_with("create_kv:")));
+        assert!(log
+            .iter()
+            .any(|entry| entry.starts_with("create_vectorize:second-brain-vectors")));
+        let meta = fake.last_deploy_metadata.lock().unwrap().clone().unwrap();
+        let bindings = meta["bindings"].as_array().unwrap();
+        let find = |ty: &str| bindings.iter().find(|b| b["type"] == ty).unwrap();
+        assert_eq!(find("d1")["database_id"], "leftover-d1");
+        assert_eq!(find("kv_namespace")["namespace_id"], "leftover-kv");
+    }
+
+    #[tokio::test]
+    async fn unrelated_d1_schema_is_still_refused() {
+        let fake = Fake {
+            existing_d1: Some("other-d1".into()),
+            d1_tables: vec!["notes".into(), "users_backup".into()],
             ..Default::default()
         };
         assert_eq!(
             preflight_account(
-                &&d1,
+                &&fake,
                 &test_manifest(),
                 &test_brain_indexes(),
                 &CreatedResources::default(),
@@ -1490,32 +2109,19 @@ mod tests {
                 kind: ResourceKind::MemoryStorage
             }
         );
+    }
 
-        let kv = Fake {
-            existing_kv: Some("unowned-kv".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            preflight_account(
-                &&kv,
-                &test_manifest(),
-                &test_brain_indexes(),
-                &CreatedResources::default(),
-            )
-            .await
-            .unwrap(),
-            ProvisionPreflight::NameConflict {
-                kind: ResourceKind::MemoryStorage
-            }
-        );
-
-        let vectorize = Fake {
+    #[tokio::test]
+    async fn incompatible_vectorize_index_is_still_refused() {
+        let fake = Fake {
             existing_vectorize: true,
+            vectorize_dimensions: 768,
+            vectorize_metric: "cosine".into(),
             ..Default::default()
         };
         assert_eq!(
             preflight_account(
-                &&vectorize,
+                &&fake,
                 &test_manifest(),
                 &test_brain_indexes(),
                 &CreatedResources::default(),
@@ -1529,14 +2135,394 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn storage_bound_to_another_worker_is_still_refused() {
+        let fake = Fake {
+            existing_workers: vec!["notes".into()],
+            existing_d1: Some("shared-d1".into()),
+            other_script_bindings: vec![(
+                "notes".into(),
+                vec![serde_json::json!({ "type": "d1", "name": "DB", "database_id": "shared-d1" })],
+            )],
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::NameConflict {
+                kind: ResourceKind::MemoryStorage
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn team_storage_is_refused_without_adopting_it() {
+        let fake = Fake {
+            existing_d1: Some("team-d1".into()),
+            d1_tables: vec!["entries".into(), "users".into(), "memberships".into()],
+            user_count: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::TeamStorage
+        );
+        let unfinished =
+            inspect_unfinished_setup(&&fake, &test_manifest(), &CreatedResources::default())
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(!unfinished.adoptable);
+        assert!(unfinished.team);
+    }
+
+    #[tokio::test]
+    async fn a_bootstrapped_solo_brain_is_not_team_storage() {
+        let fake = Fake {
+            existing_d1: Some("solo-d1".into()),
+            d1_tables: vec![
+                "entries".into(),
+                "users".into(),
+                "memberships".into(),
+                "entries_fts".into(),
+                "entries_fts_content".into(),
+            ],
+            user_count: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::UnfinishedSetup
+        );
+    }
+
+    #[tokio::test]
+    async fn stored_team_mode_on_is_team_storage_even_with_one_user() {
+        let fake = Fake {
+            existing_d1: Some("solo-d1".into()),
+            existing_kv: Some("solo-kv".into()),
+            d1_tables: vec!["entries".into(), "users".into()],
+            user_count: 1,
+            kv_overrides: Some(r#"{"TEAM_MODE":"on"}"#.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::TeamStorage
+        );
+    }
+
+    #[tokio::test]
+    async fn leftover_memories_are_refused_on_unrecorded_and_journaled_storage() {
+        let fake = Fake {
+            existing_d1: Some("used-d1".into()),
+            d1_tables: vec!["entries".into(), "entries_trash".into()],
+            real_memories: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::MemoriesFound
+        );
+        let mut created = CreatedResources::default();
+        created.record_d1("second-brain-db", "used-d1");
+        assert_eq!(
+            preflight_account(&&fake, &test_manifest(), &test_brain_indexes(), &created)
+                .await
+                .unwrap(),
+            ProvisionPreflight::MemoriesFound,
+            "journaled storage with real memories must not be reused"
+        );
+        let unfinished =
+            inspect_unfinished_setup(&&fake, &test_manifest(), &created)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(!unfinished.adoptable);
+        assert!(unfinished.memories);
+    }
+
+    #[tokio::test]
+    async fn leftover_projects_capsules_and_push_subscriptions_are_refused() {
+        let fake = Fake {
+            existing_d1: Some("used-d1".into()),
+            d1_tables: vec!["entries".into(), "projects".into()],
+            other_user_data: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::MemoriesFound
+        );
+    }
+
+    #[tokio::test]
+    async fn leftover_kv_grants_and_integrations_are_refused() {
+        let fake = Fake {
+            existing_kv: Some("used-kv".into()),
+            kv_keys: vec!["grant:user:1".into(), "integrations:github".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::MemoriesFound
+        );
+    }
+
+    #[tokio::test]
+    async fn leftover_vectors_without_the_setup_memory_are_refused() {
+        let fake = Fake {
+            existing_vectorize: true,
+            vector_count: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::MemoriesFound
+        );
+    }
+
+    #[tokio::test]
+    async fn setup_test_memory_vectors_are_allowed() {
+        let fake = Fake {
+            existing_d1: Some("setup-d1".into()),
+            existing_vectorize: true,
+            d1_tables: vec!["entries".into()],
+            setup_test_vectors: 1,
+            vector_count: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::UnfinishedSetup
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_config_overrides_are_refused() {
+        let fake = Fake {
+            existing_d1: Some("solo-d1".into()),
+            existing_kv: Some("solo-kv".into()),
+            d1_tables: vec!["entries".into(), "users".into()],
+            user_count: 1,
+            kv_overrides: Some("{not-json".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .unwrap(),
+            ProvisionPreflight::NameConflict {
+                kind: ResourceKind::MemoryStorage
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_vector_count_fails_closed() {
+        let fake = Fake {
+            existing_vectorize: true,
+            vector_count_missing: true,
+            ..Default::default()
+        };
+        assert!(
+            preflight_account(
+                &&fake,
+                &test_manifest(),
+                &test_brain_indexes(),
+                &CreatedResources::default(),
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn journaled_storage_still_runs_the_safety_checks() {
+        let fake = Fake {
+            existing_d1: Some("owned-d1".into()),
+            existing_workers: vec!["other-app".into()],
+            other_script_bindings: vec![(
+                "other-app".into(),
+                vec![
+                    serde_json::json!({ "type": "d1", "name": "OTHER", "database_id": "unrelated" }),
+                    serde_json::json!({ "type": "d1", "name": "DB", "database_id": "owned-d1" }),
+                ],
+            )],
+            d1_tables: vec!["entries".into()],
+            ..Default::default()
+        };
+        let mut created = CreatedResources::default();
+        created.record_d1("second-brain-db", "owned-d1");
+        assert_eq!(
+            preflight_account(&&fake, &test_manifest(), &test_brain_indexes(), &created)
+                .await
+                .unwrap(),
+            ProvisionPreflight::NameConflict {
+                kind: ResourceKind::MemoryStorage
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn find_does_not_offer_finish_when_a_second_brain_worker_exists() {
+        let fake = Fake {
+            existing_workers: vec!["second-brain".into()],
+            existing_d1: Some("leftover-d1".into()),
+            d1_tables: vec!["entries".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            inspect_unfinished_setup(&&fake, &test_manifest(), &CreatedResources::default())
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn second_brain_tables_cover_the_real_schema() {
+        let schema = include_str!("../../../../db/schema.sql");
+        let init = include_str!("../../../../src/db/init.ts");
+        let mut expected = std::collections::BTreeSet::new();
+        for source in [schema, init] {
+            for line in source.lines() {
+                let trimmed = line.trim().trim_start_matches('`');
+                for prefix in [
+                    "CREATE TABLE IF NOT EXISTS ",
+                    "CREATE TABLE ",
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS ",
+                    "CREATE VIRTUAL TABLE ",
+                ] {
+                    if let Some(rest) = trimmed.strip_prefix(prefix) {
+                        let name = rest.split([' ', '(']).next().unwrap_or("");
+                        if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                            && !name.is_empty()
+                            && name != "IF"
+                        {
+                            expected.insert(name.to_string());
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        for shadow in [
+            "entries_fts_data",
+            "entries_fts_idx",
+            "entries_fts_content",
+            "entries_fts_docsize",
+            "entries_fts_config",
+        ] {
+            expected.insert(shadow.into());
+        }
+        for name in &expected {
+            assert!(
+                table_looks_like_second_brain(name),
+                "{name} is in the real schema but missing from SECOND_BRAIN_TABLES"
+            );
+        }
+        assert!(expected.contains("entries_fts_content"));
+    }
+
+    #[tokio::test]
+    async fn find_flow_reports_unfinished_setup_when_only_storage_remains() {
+        let fake = Fake {
+            existing_d1: Some("leftover-d1".into()),
+            existing_kv: Some("leftover-kv".into()),
+            existing_vectorize: true,
+            ..Default::default()
+        };
+        let unfinished =
+            inspect_unfinished_setup(&&fake, &test_manifest(), &CreatedResources::default())
+                .await
+                .unwrap()
+                .expect("find should describe leftover storage as unfinished");
+        assert!(unfinished.adoptable);
+        assert!(!unfinished.team);
+    }
+
+    #[tokio::test]
     async fn taken_subdomain_retries_with_suffix() {
         let fake = Fake {
             subdomain_rejections: Mutex::new(1),
             ..Default::default()
         };
-        provision(&&fake, &test_manifest(), "Taken Name", "pw-123456789012", |_| {})
-            .await
-            .unwrap();
+        provision(
+            &&fake,
+            &test_manifest(),
+            "Taken Name",
+            "pw-123456789012",
+            |_| {},
+        )
+        .await
+        .unwrap();
         let log = fake.entries();
         assert!(log.contains(&"register_subdomain_rejected:taken-name".to_string()));
         assert!(log
@@ -1641,7 +2627,14 @@ mod tests {
             health_unauthorized: Mutex::new(HEALTH_ATTEMPTS + 5),
             ..Default::default()
         };
-        let _ = provision(&&refused, &test_manifest(), "acct", "pw-123456789012", |_| {}).await;
+        let _ = provision(
+            &&refused,
+            &test_manifest(),
+            "acct",
+            "pw-123456789012",
+            |_| {},
+        )
+        .await;
         assert_eq!(
             *refused.control_probes.lock().unwrap(),
             1,
@@ -1653,9 +2646,15 @@ mod tests {
             health_failures: Mutex::new(HEALTH_ATTEMPTS + 5),
             ..Default::default()
         };
-        let err = provision(&&unanswered, &test_manifest(), "acct", "pw-123456789012", |_| {})
-            .await
-            .unwrap_err();
+        let err = provision(
+            &&unanswered,
+            &test_manifest(),
+            "acct",
+            "pw-123456789012",
+            |_| {},
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, ProvisionError::HealthCheckFailed));
         assert_eq!(
             *unanswered.control_probes.lock().unwrap(),
@@ -1742,7 +2741,10 @@ mod tests {
         assert_eq!(find("ratelimit")["name"], "AUTH_RATE_LIMITER");
         // Password preserved, not re-sent.
         assert!(!bindings.iter().any(|b| b["type"] == "secret_text"));
-        assert_eq!(meta["keep_bindings"], serde_json::json!(["secret_text", "secret_key"]));
+        assert_eq!(
+            meta["keep_bindings"],
+            serde_json::json!(["secret_text", "secret_key"])
+        );
     }
 
     /// A brain moved to another reading by an embedding migration must stay
@@ -1776,7 +2778,10 @@ mod tests {
         let bindings = meta["bindings"].as_array().unwrap();
         let vectorize = bindings.iter().find(|b| b["type"] == "vectorize").unwrap();
         assert_eq!(vectorize["index_name"], "second-brain-vectors-1024");
-        assert!(!fake.entries().iter().any(|l| l.starts_with("create_vectorize")));
+        assert!(!fake
+            .entries()
+            .iter()
+            .any(|l| l.starts_with("create_vectorize")));
     }
 
     /// The bound index can be gone (finish_embedding_migration deleted it and a
@@ -1825,7 +2830,11 @@ mod tests {
             &test_manifest(),
             "https://second-brain.acme.workers.dev",
             "stored-token",
-            VectorizeTarget { name: "second-brain-vectors-768", dimensions: 768, keep_live_index: false },
+            VectorizeTarget {
+                name: "second-brain-vectors-768",
+                dimensions: 768,
+                keep_live_index: false,
+            },
             |_| {},
         )
         .await
@@ -1835,8 +2844,12 @@ mod tests {
         let bindings = meta["bindings"].as_array().unwrap();
         let vectorize = bindings.iter().find(|b| b["type"] == "vectorize").unwrap();
         assert_eq!(vectorize["index_name"], "second-brain-vectors-768");
-        assert!(fake.entries().contains(&"create_vectorize:second-brain-vectors-768:768:cosine".to_string()));
-        assert!(fake.entries().contains(&"create_metadata_index:second-brain-vectors-768:workspace_id:string".to_string()));
+        assert!(fake
+            .entries()
+            .contains(&"create_vectorize:second-brain-vectors-768:768:cosine".to_string()));
+        assert!(fake.entries().contains(
+            &"create_metadata_index:second-brain-vectors-768:workspace_id:string".to_string()
+        ));
     }
 
     /// The workspace_id metadata index (#394) only filters vectors written after it
@@ -1847,21 +2860,32 @@ mod tests {
             &test_manifest(),
             "https://second-brain.acme.workers.dev",
             "stored-token",
-            VectorizeTarget { name: "second-brain-vectors", dimensions: 384, keep_live_index: false },
+            VectorizeTarget {
+                name: "second-brain-vectors",
+                dimensions: 384,
+                keep_live_index: false,
+            },
             |_| {},
         )
         .await
         .unwrap();
     }
     fn created_metadata_index(fake: &Fake) -> bool {
-        fake.entries().iter().any(|l| l.starts_with("create_metadata_index:"))
+        fake.entries()
+            .iter()
+            .any(|l| l.starts_with("create_metadata_index:"))
     }
 
     #[tokio::test]
     async fn an_update_adds_the_metadata_index_to_an_empty_index() {
-        let fake = Fake { existing_vectorize: true, ..Default::default() };
+        let fake = Fake {
+            existing_vectorize: true,
+            ..Default::default()
+        };
         routine_update(&fake).await;
-        assert!(fake.entries().contains(&"create_metadata_index:second-brain-vectors:workspace_id:string".to_string()));
+        assert!(fake.entries().contains(
+            &"create_metadata_index:second-brain-vectors:workspace_id:string".to_string()
+        ));
     }
 
     #[tokio::test]
@@ -1888,7 +2912,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_update_still_deploys_when_the_metadata_index_check_fails() {
-        let fake = Fake { existing_vectorize: true, metadata_list_fails: true, ..Default::default() };
+        let fake = Fake {
+            existing_vectorize: true,
+            metadata_list_fails: true,
+            ..Default::default()
+        };
         routine_update(&fake).await;
         assert!(fake.last_deploy_metadata.lock().unwrap().is_some());
     }
@@ -1897,10 +2925,26 @@ mod tests {
     /// gets it on the retry, because the index is still empty.
     #[tokio::test]
     async fn a_retried_setup_adds_the_metadata_index_to_its_empty_index() {
-        let fake = Fake { existing_vectorize: true, ..Default::default() };
-        provision(&&fake, &test_manifest(), "My Account", "pw-123456789012", |_| {}).await.unwrap();
-        assert!(!fake.entries().iter().any(|l| l.starts_with("create_vectorize")));
-        assert!(fake.entries().contains(&"create_metadata_index:second-brain-vectors:workspace_id:string".to_string()));
+        let fake = Fake {
+            existing_vectorize: true,
+            ..Default::default()
+        };
+        provision(
+            &&fake,
+            &test_manifest(),
+            "My Account",
+            "pw-123456789012",
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(!fake
+            .entries()
+            .iter()
+            .any(|l| l.starts_with("create_vectorize")));
+        assert!(fake.entries().contains(
+            &"create_metadata_index:second-brain-vectors:workspace_id:string".to_string()
+        ));
     }
 
     /// The inversion guard's other half. An update polls with the password the
@@ -2025,7 +3069,11 @@ mod tests {
             &test_manifest(),
             "https://second-brain.acme.workers.dev",
             "tok",
-            VectorizeTarget { name: "second-brain-vectors-768", dimensions: 768, keep_live_index: false },
+            VectorizeTarget {
+                name: "second-brain-vectors-768",
+                dimensions: 768,
+                keep_live_index: false,
+            },
             |_| {},
         )
         .await
@@ -2037,7 +3085,8 @@ mod tests {
             "must create the target index at its own size: {log:?}"
         );
         assert!(
-            !log.iter().any(|l| l.starts_with("create_vectorize:second-brain-vectors:")),
+            !log.iter()
+                .any(|l| l.starts_with("create_vectorize:second-brain-vectors:")),
             "must not recreate the index being abandoned: {log:?}"
         );
 
@@ -2050,9 +3099,7 @@ mod tests {
         // A user who installed before the integration sync got its own trigger
         // only picks it up here, and only if every entry is sent.
         assert!(
-            log.contains(
-                &"set_cron:0 1 * * *,30 * * * *,45 1 * * *,15 2 * * SUN".to_string()
-            ),
+            log.contains(&"set_cron:0 1 * * *,30 * * * *,45 1 * * *,15 2 * * SUN".to_string()),
             "update must set every schedule the manifest carries: {log:?}"
         );
     }
@@ -2062,7 +3109,10 @@ mod tests {
     #[tokio::test]
     async fn a_routine_update_binds_the_shipped_index() {
         let manifest = test_manifest();
-        let fake = Fake { existing_vectorize: true, ..Default::default() };
+        let fake = Fake {
+            existing_vectorize: true,
+            ..Default::default()
+        };
         update_worker(
             &&fake,
             &manifest,
@@ -2117,10 +3167,16 @@ mod tests {
             existing_vectorize: true,
             ..Default::default()
         };
-        update_worker(&&fake, &test_manifest(), "https://x.acme.workers.dev", "tok", VectorizeTarget::shipped(&test_manifest()),
-            |_| {})
-            .await
-            .unwrap();
+        update_worker(
+            &&fake,
+            &test_manifest(),
+            "https://x.acme.workers.dev",
+            "tok",
+            VectorizeTarget::shipped(&test_manifest()),
+            |_| {},
+        )
+        .await
+        .unwrap();
         let meta = fake.last_deploy_metadata.lock().unwrap().clone().unwrap();
         let bindings = meta["bindings"].as_array().unwrap();
         let find = |ty: &str| bindings.iter().find(|b| b["type"] == ty).unwrap();
@@ -2209,7 +3265,10 @@ mod tests {
             // pinned.
             (Step::Local, "local"),
         ] {
-            let event = StepEvent { step, status: StepStatus::Done };
+            let event = StepEvent {
+                step,
+                status: StepStatus::Done,
+            };
             assert_eq!(
                 serde_json::to_value(&event).unwrap()["step"],
                 serde_json::json!(id),
@@ -2222,7 +3281,10 @@ mod tests {
             (StepStatus::Done, "done"),
             (StepStatus::Error, "error"),
         ] {
-            let event = StepEvent { step: Step::Secret, status };
+            let event = StepEvent {
+                step: Step::Secret,
+                status,
+            };
             assert_eq!(
                 serde_json::to_value(&event).unwrap()["status"],
                 serde_json::json!(id),
@@ -2361,9 +3423,12 @@ mod tests {
     async fn rotation_refuses_a_custom_domain_before_touching_the_password() {
         let fake = Fake::default();
         let events = Mutex::new(Vec::new());
-        let err = rotate_secret(&&fake, "https://brain.example.com", "new-pw-123456789", |e| {
-            events.lock().unwrap().push((e.step, e.status))
-        })
+        let err = rotate_secret(
+            &&fake,
+            "https://brain.example.com",
+            "new-pw-123456789",
+            |e| events.lock().unwrap().push((e.step, e.status)),
+        )
         .await
         .unwrap_err();
 
@@ -2412,7 +3477,10 @@ mod tests {
     #[test]
     fn slugify_handles_awkward_names() {
         assert_eq!(slugify_subdomain("My Account"), "my-account");
-        assert_eq!(slugify_subdomain("rahil@example.com's Account"), "rahil-example-com-s-account");
+        assert_eq!(
+            slugify_subdomain("rahil@example.com's Account"),
+            "rahil-example-com-s-account"
+        );
         assert_eq!(slugify_subdomain("---"), "second-brain");
         assert_eq!(slugify_subdomain(""), "second-brain");
         assert!(slugify_subdomain(&"x".repeat(100)).len() <= 40);
