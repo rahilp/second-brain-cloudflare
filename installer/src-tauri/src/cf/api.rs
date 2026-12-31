@@ -13,6 +13,52 @@ use std::time::Duration;
 pub const API_BASE: &str = "https://api.cloudflare.com/client/v4";
 const MAX_ATTEMPTS: u32 = 3;
 
+fn d1_query_results(
+    batches: Option<Vec<D1QueryResult>>,
+) -> Result<Vec<serde_json::Value>, CfApiError> {
+    let batches = batches.ok_or_else(|| CfApiError::Other("D1 query returned no result".into()))?;
+    let batch = batches
+        .into_iter()
+        .next()
+        .ok_or_else(|| CfApiError::Other("D1 query returned an empty result".into()))?;
+    if batch.success != Some(true) {
+        return Err(CfApiError::Other("D1 query batch did not succeed".into()));
+    }
+    Ok(batch.results)
+}
+
+/// Read-only D1 statements used to inspect leftover setup storage.
+pub(crate) const D1_TABLE_NAMES_SQL: &str =
+    "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')";
+pub(crate) const D1_USER_COUNT_SQL: &str = "SELECT COUNT(*) AS n FROM users";
+pub(crate) const D1_REAL_MEMORIES_SQL: &str =
+    "SELECT COUNT(*) AS n FROM entries WHERE content != 'Second Brain setup complete'";
+pub(crate) const D1_TRASHED_MEMORIES_SQL: &str =
+    "SELECT COUNT(*) AS n FROM entries_trash WHERE content != 'Second Brain setup complete'";
+pub(crate) const D1_PROJECT_COUNT_SQL: &str = "SELECT COUNT(*) AS n FROM projects";
+pub(crate) const D1_PUSH_COUNT_SQL: &str = "SELECT COUNT(*) AS n FROM push_subscriptions";
+pub(crate) const D1_CAPSULE_MEMORIES_SQL: &str = "SELECT COUNT(*) AS n FROM entries WHERE instr(lower(tags), '\"capsule:') > 0 OR instr(lower(tags), '\"capsule-slot:') > 0";
+pub(crate) const D1_SETUP_TEST_VECTORS_SQL: &str =
+    "SELECT vector_ids FROM entries WHERE content = 'Second Brain setup complete'";
+
+pub(crate) const D1_INSPECTION_SQL: &[&str] = &[
+    D1_TABLE_NAMES_SQL,
+    D1_USER_COUNT_SQL,
+    D1_REAL_MEMORIES_SQL,
+    D1_TRASHED_MEMORIES_SQL,
+    D1_PROJECT_COUNT_SQL,
+    D1_PUSH_COUNT_SQL,
+    D1_CAPSULE_MEMORIES_SQL,
+    D1_SETUP_TEST_VECTORS_SQL,
+];
+
+fn d1_count_value(rows: &[serde_json::Value]) -> Result<u64, CfApiError> {
+    rows.first()
+        .and_then(|row| row.get("n"))
+        .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n as u64)))
+        .ok_or_else(|| CfApiError::Other("D1 count query returned no integer".into()))
+}
+
 pub struct CfClient {
     http: reqwest::Client,
     token: String,
@@ -152,6 +198,226 @@ impl CfClient {
         Ok(Self::required(db, "database")?.uuid)
     }
 
+    /// Read-only query against one D1 database. Used only to inspect leftover
+    /// schema during setup recovery; never to write.
+    pub async fn d1_query(
+        &self,
+        database_id: &str,
+        sql: &str,
+    ) -> Result<Vec<serde_json::Value>, CfApiError> {
+        let url = self.url(&self.account_path(&format!("/d1/database/{database_id}/query")));
+        let body = serde_json::json!({ "sql": sql });
+        d1_query_results(self.send(|h| h.post(&url).json(&body)).await?)
+    }
+
+    pub async fn d1_table_names(&self, database_id: &str) -> Result<Vec<String>, CfApiError> {
+        let rows = self
+            .d1_query(
+                database_id,
+                D1_TABLE_NAMES_SQL,
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.get("name").and_then(|v| v.as_str()).map(str::to_string))
+            .collect())
+    }
+
+    pub async fn d1_count(&self, database_id: &str, sql: &str) -> Result<u64, CfApiError> {
+        let rows = self.d1_query(database_id, sql).await?;
+        d1_count_value(&rows)
+    }
+
+    pub async fn d1_user_count(&self, database_id: &str) -> Result<u64, CfApiError> {
+        let tables = self.d1_table_names(database_id).await?;
+        if !tables.iter().any(|name| name == "users") {
+            return Ok(0);
+        }
+        self.d1_count(database_id, D1_USER_COUNT_SQL)
+            .await
+    }
+
+    /// Live or trashed memories other than the setup smoke-test write.
+    pub async fn d1_has_real_memories(&self, database_id: &str) -> Result<bool, CfApiError> {
+        let tables = self.d1_table_names(database_id).await?;
+        if tables.iter().any(|name| name == "entries") {
+            let n = self
+                .d1_count(
+                    database_id,
+                    D1_REAL_MEMORIES_SQL,
+                )
+                .await?;
+            if n > 0 {
+                return Ok(true);
+            }
+        }
+        if tables.iter().any(|name| name == "entries_trash") {
+            let n = self
+                .d1_count(
+                    database_id,
+                    D1_TRASHED_MEMORIES_SQL,
+                )
+                .await?;
+            if n > 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// User-created projects, capsules, or push subscriptions. Schema bootstrap
+    /// and tenant rows are ignored.
+    pub async fn d1_has_other_user_data(&self, database_id: &str) -> Result<bool, CfApiError> {
+        let tables = self.d1_table_names(database_id).await?;
+        if tables.iter().any(|name| name == "projects")
+            && self
+                .d1_count(database_id, D1_PROJECT_COUNT_SQL)
+                .await?
+                > 0
+        {
+            return Ok(true);
+        }
+        if tables.iter().any(|name| name == "push_subscriptions")
+            && self
+                .d1_count(database_id, D1_PUSH_COUNT_SQL)
+                .await?
+                > 0
+        {
+            return Ok(true);
+        }
+        if tables.iter().any(|name| name == "entries")
+            && self
+                .d1_count(database_id, D1_CAPSULE_MEMORIES_SQL)
+                .await?
+                > 0
+        {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// How many vectors the setup test memory is allowed to have left behind.
+    pub async fn d1_setup_test_vector_allowance(
+        &self,
+        database_id: &str,
+    ) -> Result<u64, CfApiError> {
+        let tables = self.d1_table_names(database_id).await?;
+        if !tables.iter().any(|name| name == "entries") {
+            return Ok(0);
+        }
+        let rows = self
+            .d1_query(
+                database_id,
+                D1_SETUP_TEST_VECTORS_SQL,
+            )
+            .await?;
+        let mut total = 0;
+        for row in rows {
+            let raw = row
+                .get("vector_ids")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CfApiError::Other("setup test memory has no vector_ids".into()))?;
+            let ids: Vec<serde_json::Value> = serde_json::from_str(raw).map_err(|_| {
+                CfApiError::Other("setup test memory vector_ids are not valid JSON".into())
+            })?;
+            total += ids.len() as u64;
+        }
+        Ok(total)
+    }
+
+    /// Reads one KV value. A missing key is `None`, not an error.
+    pub async fn kv_get(&self, namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError> {
+        let encoded = url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>();
+        let url = self.url(&self.account_path(&format!(
+            "/storage/kv/namespaces/{namespace_id}/values/{encoded}"
+        )));
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if status == 401 || status == 403 {
+            return Err(CfApiError::Unauthorized);
+        }
+        if !resp.status().is_success() {
+            return Err(CfApiError::Http {
+                status,
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(Some(resp.text().await?))
+    }
+
+    /// Lists KV keys with one prefix. Pagination or parse failures are errors.
+    pub async fn kv_list_prefix(
+        &self,
+        namespace_id: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, CfApiError> {
+        let mut names = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut path = format!(
+                "/storage/kv/namespaces/{namespace_id}/keys?limit=1000&prefix={}",
+                url::form_urlencoded::byte_serialize(prefix.as_bytes()).collect::<String>()
+            );
+            if let Some(cursor) = cursor.as_deref() {
+                path.push_str("&cursor=");
+                path.push_str(
+                    &url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect::<String>(),
+                );
+            }
+            let url = self.url(&self.account_path(&path));
+            let resp = self
+                .http
+                .get(&url)
+                .bearer_auth(&self.token)
+                .timeout(Duration::from_secs(60))
+                .send()
+                .await?;
+            let status = resp.status().as_u16();
+            if status == 401 || status == 403 {
+                return Err(CfApiError::Unauthorized);
+            }
+            let body = resp.text().await?;
+            if status != 200 {
+                return Err(CfApiError::Http { status, body });
+            }
+            let parsed: serde_json::Value = serde_json::from_str(&body)
+                .map_err(|_| CfApiError::Other("KV key list was not valid JSON".into()))?;
+            if parsed.get("success") != Some(&serde_json::Value::Bool(true)) {
+                return Err(CfApiError::Other("KV key list did not succeed".into()));
+            }
+            let keys = parsed
+                .get("result")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| CfApiError::Other("KV key list returned no result".into()))?;
+            for key in keys {
+                let name = key
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| CfApiError::Other("KV key list entry has no name".into()))?;
+                names.push(name.to_string());
+            }
+            cursor = parsed
+                .get("result_info")
+                .and_then(|info| info.get("cursor"))
+                .and_then(|v| v.as_str())
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(names)
+    }
+
     // ── KV ──────────────────────────────────────────────────────────────────
 
     pub async fn find_kv(&self, title: &str) -> Result<Option<String>, CfApiError> {
@@ -211,6 +477,14 @@ impl CfClient {
         index
             .config
             .ok_or_else(|| CfApiError::Other(format!("index {name} reported no configuration")))
+    }
+
+    /// Creation timestamp for an existing index, used as a stand-in identity.
+    pub async fn vectorize_created_on(&self, name: &str) -> Result<Option<String>, CfApiError> {
+        let url = self.url(&self.account_path(&format!("/vectorize/v2/indexes/{name}")));
+        let index: VectorizeIndex =
+            Self::required(self.send(|h| h.get(&url)).await?, "vectorize index")?;
+        Ok(index.created_on.filter(|value| !value.is_empty()))
     }
 
     /// An index's vector count and indexing progress.
@@ -679,6 +953,57 @@ pub async fn worker_capture_ok(worker_url: &str, auth_token: &str) -> Result<boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn d1_inspection_sql_runs_against_the_real_schema() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let schema = root.join("db/schema.sql");
+        let script = r#"
+import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+const db = new DatabaseSync(":memory:");
+db.exec(fs.readFileSync(process.argv[1], "utf8"));
+for (const sql of process.argv.slice(2)) {
+  db.prepare(sql).all();
+}
+"#;
+        let mut cmd = std::process::Command::new("node");
+        cmd.arg("--input-type=module")
+            .arg("-e")
+            .arg(script)
+            .arg(&schema);
+        for sql in D1_INSPECTION_SQL {
+            cmd.arg(sql);
+        }
+        let output = cmd.output().expect("node is required to run the schema SQL check");
+        assert!(
+            output.status.success(),
+            "inspection SQL failed against db/schema.sql:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn d1_inspection_fails_closed_on_bad_query_results() {
+        assert!(d1_query_results(None).is_err());
+        assert!(d1_query_results(Some(vec![])).is_err());
+        let failed: D1QueryResult =
+            serde_json::from_str(r#"{"success":false,"results":[]}"#).unwrap();
+        assert!(d1_query_results(Some(vec![failed])).is_err());
+        let missing: D1QueryResult = serde_json::from_str(r#"{"results":[]}"#).unwrap();
+        assert!(d1_query_results(Some(vec![missing])).is_err());
+        let ok: D1QueryResult = serde_json::from_str(r#"{"success":true,"results":[]}"#).unwrap();
+        assert_eq!(
+            d1_query_results(Some(vec![ok])).unwrap(),
+            Vec::<serde_json::Value>::new()
+        );
+        assert!(d1_count_value(&[]).is_err());
+        assert!(d1_count_value(&[serde_json::json!({})]).is_err());
+        assert_eq!(d1_count_value(&[serde_json::json!({"n": 1})]).unwrap(), 1);
+    }
 
     #[test]
     fn envelope_parses_success_and_failure() {

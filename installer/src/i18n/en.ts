@@ -670,6 +670,19 @@ export const en: Messages = {
     existingBrainConnect: "Connect to it",
     conflictTitle: "That name is already in use",
     conflictChooseAnother: "Choose another account",
+    unfinishedTitle: "Setup didn't finish",
+    unfinishedLede:
+      "This Cloudflare account still has storage from an unfinished setup. Finish setup using the storage it left behind.",
+    unfinishedFindLede:
+      "Setup looks unfinished. Storage is still in this account, but the Second Brain is missing. Finish setup using the storage it left behind.",
+    unfinishedFinish: "Finish setup",
+    unfinishedTeam:
+      "This storage looks like a team Second Brain. Finishing setup from here is not offered, so team access stays as it is.",
+    unfinishedBlocked:
+      "This storage does not look like a Second Brain we can finish. Nothing was changed.",
+    unfinishedMemories: "Existing data was found. Nothing was changed.",
+    unfinishedMemoriesNext:
+      "Choose another Cloudflare account. If you no longer need that data, remove second-brain-db, second-brain-oauth, and second-brain-vectors in the Cloudflare dashboard, then try again.",
   },
   progress: {
     title: "Creating your Second Brain",

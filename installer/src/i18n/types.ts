@@ -427,6 +427,14 @@ export type Messages = {
     existingBrainConnect: string;
     conflictTitle: string;
     conflictChooseAnother: string;
+    unfinishedTitle: string;
+    unfinishedLede: string;
+    unfinishedFindLede: string;
+    unfinishedFinish: string;
+    unfinishedTeam: string;
+    unfinishedBlocked: string;
+    unfinishedMemories: string;
+    unfinishedMemoriesNext: string;
   };
   progress: {
     title: string;

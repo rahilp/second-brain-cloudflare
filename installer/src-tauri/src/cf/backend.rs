@@ -4,7 +4,7 @@
 
 use super::api::{self, CfClient};
 use super::provision::Backend;
-use super::types::CfApiError;
+use super::types::{CfApiError, VectorizeConfig};
 use crate::worker_bundle;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -29,14 +29,45 @@ impl Backend for LiveBackend {
     async fn create_d1(&self, name: &str) -> Result<String, CfApiError> {
         self.client.create_d1(name).await
     }
+    async fn d1_table_names(&self, database_id: &str) -> Result<Vec<String>, CfApiError> {
+        self.client.d1_table_names(database_id).await
+    }
+    async fn d1_user_count(&self, database_id: &str) -> Result<u64, CfApiError> {
+        self.client.d1_user_count(database_id).await
+    }
+    async fn d1_has_real_memories(&self, database_id: &str) -> Result<bool, CfApiError> {
+        self.client.d1_has_real_memories(database_id).await
+    }
+    async fn d1_has_other_user_data(&self, database_id: &str) -> Result<bool, CfApiError> {
+        self.client.d1_has_other_user_data(database_id).await
+    }
+    async fn d1_setup_test_vector_allowance(&self, database_id: &str) -> Result<u64, CfApiError> {
+        self.client.d1_setup_test_vector_allowance(database_id).await
+    }
     async fn find_kv(&self, title: &str) -> Result<Option<String>, CfApiError> {
         self.client.find_kv(title).await
     }
     async fn create_kv(&self, title: &str) -> Result<String, CfApiError> {
         self.client.create_kv(title).await
     }
+    async fn kv_get(&self, namespace_id: &str, key: &str) -> Result<Option<String>, CfApiError> {
+        self.client.kv_get(namespace_id, key).await
+    }
+    async fn kv_list_prefix(
+        &self,
+        namespace_id: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, CfApiError> {
+        self.client.kv_list_prefix(namespace_id, prefix).await
+    }
     async fn vectorize_exists(&self, name: &str) -> Result<bool, CfApiError> {
         self.client.vectorize_exists(name).await
+    }
+    async fn vectorize_config(&self, name: &str) -> Result<VectorizeConfig, CfApiError> {
+        self.client.vectorize_config(name).await
+    }
+    async fn vectorize_created_on(&self, name: &str) -> Result<Option<String>, CfApiError> {
+        self.client.vectorize_created_on(name).await
     }
     async fn delete_vectorize(&self, name: &str) -> Result<(), CfApiError> {
         self.client.delete_vectorize(name).await
@@ -61,7 +92,9 @@ impl Backend for LiveBackend {
         property: &str,
         index_type: &str,
     ) -> Result<(), CfApiError> {
-        self.client.create_vectorize_metadata_index(name, property, index_type).await
+        self.client
+            .create_vectorize_metadata_index(name, property, index_type)
+            .await
     }
     async fn upload_assets(&self, script: &str) -> Result<String, CfApiError> {
         let files = worker_bundle::asset_files();
@@ -210,6 +243,21 @@ impl Backend for DryRunBackend {
         self.pause().await;
         Ok("00000000-0000-0000-0000-000000000000".into())
     }
+    async fn d1_table_names(&self, _database_id: &str) -> Result<Vec<String>, CfApiError> {
+        Ok(Vec::new())
+    }
+    async fn d1_user_count(&self, _database_id: &str) -> Result<u64, CfApiError> {
+        Ok(0)
+    }
+    async fn d1_has_real_memories(&self, _database_id: &str) -> Result<bool, CfApiError> {
+        Ok(false)
+    }
+    async fn d1_has_other_user_data(&self, _database_id: &str) -> Result<bool, CfApiError> {
+        Ok(false)
+    }
+    async fn d1_setup_test_vector_allowance(&self, _database_id: &str) -> Result<u64, CfApiError> {
+        Ok(0)
+    }
     async fn find_kv(&self, _title: &str) -> Result<Option<String>, CfApiError> {
         Ok(None)
     }
@@ -217,8 +265,27 @@ impl Backend for DryRunBackend {
         self.pause().await;
         Ok("dryrun-kv".into())
     }
+    async fn kv_get(&self, _namespace_id: &str, _key: &str) -> Result<Option<String>, CfApiError> {
+        Ok(None)
+    }
+    async fn kv_list_prefix(
+        &self,
+        _namespace_id: &str,
+        _prefix: &str,
+    ) -> Result<Vec<String>, CfApiError> {
+        Ok(Vec::new())
+    }
     async fn vectorize_exists(&self, _name: &str) -> Result<bool, CfApiError> {
         Ok(false)
+    }
+    async fn vectorize_config(&self, _name: &str) -> Result<VectorizeConfig, CfApiError> {
+        Ok(VectorizeConfig {
+            dimensions: 384,
+            metric: "cosine".into(),
+        })
+    }
+    async fn vectorize_created_on(&self, _name: &str) -> Result<Option<String>, CfApiError> {
+        Ok(Some("dry-run".into()))
     }
     async fn create_vectorize(
         &self,
@@ -646,7 +713,10 @@ mod tests {
         );
         // …and land on the third, exactly as configured.
         assert!(
-            matches!(DryRunBackend.auth_ok(address, "pw-deployed-here").await, Ok(true)),
+            matches!(
+                DryRunBackend.auth_ok(address, "pw-deployed-here").await,
+                Ok(true)
+            ),
             "the window must close after exactly the configured number of refusals"
         );
     }

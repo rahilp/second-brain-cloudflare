@@ -73,6 +73,8 @@ let details: ConnectionDetails | null = null;
  * sets it - a connected brain's mode is unknown.
  */
 let teamMode = false;
+let adoptExisting = false;
+let resumeUnfinished = false;
 
 /**
  * Who is holding the token this window connected with (#4.7).
@@ -325,6 +327,12 @@ function brand(): HTMLElement {
 
 function welcomeScreen() {
   currentScreen = welcomeScreen;
+  // Leaving an unfinished-setup resume must not leak into the next walk.
+  // Start in the sidebar lands here, and Create would otherwise skip sign-in
+  // and reuse the earlier account.
+  resumeUnfinished = false;
+  adoptExisting = false;
+  chosenAccount = null;
   // Re-entering the front door restarts the walk: the path the rail draws is
   // whichever door is taken next, not the one taken last time.
   setRail("welcome", "new");
@@ -379,6 +387,17 @@ function welcomeScreen() {
 interface DiscoveredBrain {
   name: string;
   url: string;
+}
+
+interface UnfinishedSetup {
+  adoptable: boolean;
+  team: boolean;
+  memories: boolean;
+}
+
+interface DiscoverOutcome {
+  brains: DiscoveredBrain[];
+  unfinishedSetup: UnfinishedSetup | null;
 }
 
 /// Who the fresh brain is for. Both answers run the same provisioning; the
@@ -685,17 +704,21 @@ async function runDiscovery() {
   setRail("searching", "existing");
   searchingScreen();
   try {
-    const found = await invoke<DiscoveredBrain[]>("discover_brains", {
+    const found = await invoke<DiscoverOutcome>("discover_brains", {
       accountId: chosenAccount?.id ?? "",
     });
+    if (found.unfinishedSetup) {
+      unfinishedSetupScreen(found.unfinishedSetup, "find");
+      return;
+    }
     // Nothing found is not a failure - the brain may be on a custom domain or
     // in another account - so it lands on manual entry with an explanation
     // rather than a dead end.
-    if (found.length === 0) {
+    if (found.brains.length === 0) {
       manualEntryScreen(t("connectExisting.noneFound"), undefined, "info");
       return;
     }
-    brainPickerScreen(found);
+    brainPickerScreen(found.brains);
   } catch (e) {
     manualEntryScreen(String(e), undefined, "error", true);
   }
@@ -1102,7 +1125,9 @@ function passwordScreen() {
     "aria-label": t("password.generateTitle"),
   });
   generate.append(icon("sparkles", "icon icon--sm"));
-  const next = h("button", { class: "btn-primary", disabled: "" }, [t("common.continueToCloudflare")]);
+  const next = h("button", { class: "btn-primary", disabled: "" }, [
+    t(resumeUnfinished ? "common.continue" : "common.continueToCloudflare"),
+  ]);
 
   let check: PasswordCheck | null = null;
   let debounce: number | undefined;
@@ -1208,7 +1233,12 @@ function passwordScreen() {
     refreshStepRail();
     try {
       await invoke("submit_password", { password: pw.value });
-      connectScreen();
+      if (resumeUnfinished) {
+        resumeUnfinished = false;
+        progressScreen();
+      } else {
+        connectScreen();
+      }
     } catch (e) {
       railBusy = false;
       refreshStepRail();
@@ -1222,7 +1252,15 @@ function passwordScreen() {
   const back = h("button", { class: "btn-ghost btn-stack" }, [
     t("common.back"),
   ]);
-  back.addEventListener("click", () => audienceScreen());
+  back.addEventListener("click", () => {
+    if (resumeUnfinished) {
+      resumeUnfinished = false;
+      adoptExisting = false;
+      connectExistingScreen();
+      return;
+    }
+    audienceScreen();
+  });
 
   show(
     brand(),
@@ -1449,6 +1487,21 @@ interface GuardNameConflictError {
   message: string;
   resourceKind: "memoryStorage" | "smartSearch" | "webApp";
 }
+interface GuardUnfinishedSetupError {
+  kind: "unfinishedSetup";
+  errorKey: "GuardUnfinishedSetup";
+  message: string;
+}
+interface GuardMemoriesFoundError {
+  kind: "memoriesFound";
+  errorKey: "GuardMemoriesFound";
+  message: string;
+}
+interface GuardTeamStorageError {
+  kind: "teamStorage";
+  errorKey: "GuardTeamStorage";
+  message: string;
+}
 interface ProvisioningFailedError {
   kind: "provisioningFailed";
   errorKey: "ErrorProvisioningDetail";
@@ -1457,15 +1510,75 @@ interface ProvisioningFailedError {
 type StructuredProvisioningError =
   | GuardExistingBrainError
   | GuardNameConflictError
+  | GuardUnfinishedSetupError
+  | GuardTeamStorageError
+  | GuardMemoriesFoundError
   | ProvisioningFailedError;
 
 function structuredProvisioningError(e: unknown): StructuredProvisioningError | null {
   if (typeof e !== "object" || e === null) return null;
   const kind = (e as { kind?: unknown }).kind;
-  if (kind === "existingBrainFound" || kind === "resourceNameConflict" || kind === "provisioningFailed") {
+  if (
+    kind === "existingBrainFound" ||
+    kind === "resourceNameConflict" ||
+    kind === "unfinishedSetup" ||
+    kind === "teamStorage" ||
+    kind === "memoriesFound" ||
+    kind === "provisioningFailed"
+  ) {
     return e as StructuredProvisioningError;
   }
   return null;
+}
+
+function unfinishedSetupScreen(setup: UnfinishedSetup, source: "create" | "find" | "lost") {
+  currentScreen = () => unfinishedSetupScreen(setup, source);
+  setRail(source === "create" ? "progressFailed" : "searching", source === "create" ? "new" : "existing");
+  const blocked = !setup.adoptable;
+  const message = setup.memories
+    ? t("guard.unfinishedMemories")
+    : setup.team
+      ? t("guard.unfinishedTeam")
+      : blocked
+        ? t("guard.unfinishedBlocked")
+        : t(source === "find" ? "guard.unfinishedFindLede" : "guard.unfinishedLede");
+  const finish = !blocked
+    ? h("button", { class: "btn-primary" }, [t("guard.unfinishedFinish")])
+    : "";
+  if (finish instanceof HTMLElement) {
+    finish.addEventListener("click", () => {
+      adoptExisting = true;
+      if (source === "find" || source === "lost") {
+        resumeUnfinished = true;
+        passwordScreen();
+      } else {
+        progressScreen();
+      }
+    });
+  }
+  const back = h("button", { class: blocked ? "btn-primary" : "btn-ghost btn-stack" }, [
+    t("common.back"),
+  ]);
+  back.addEventListener("click", () => {
+    adoptExisting = false;
+    resumeUnfinished = false;
+    if (source === "lost") lostPasswordIntroScreen(null);
+    else if (source === "find") connectExistingScreen();
+    else welcomeScreen();
+  });
+  show(
+    brand(),
+    h("h1", {}, [t("guard.unfinishedTitle")]),
+    guardPanel(
+      blocked ? "construction" : "brain",
+      h("div", {}, [
+        h("p", { class: "lede" }, [message]),
+        setup.memories ? h("p", { class: "lede" }, [t("guard.unfinishedMemoriesNext")]) : "",
+      ]),
+    ),
+    finish,
+    back,
+  );
 }
 
 /// P0-1's render half: a proven Second Brain was found on the chosen account,
@@ -1607,9 +1720,12 @@ function progressScreen() {
     errorBox.replaceChildren();
     if (!unlisten) unlisten = await listen<StepEvent>("setup-progress", (e) => applyEvent(e.payload));
     try {
+      const adopt = adoptExisting;
+      adoptExisting = false;
       details = await invoke<ConnectionDetails>("start_provisioning", {
         accountId: chosenAccount!.id,
         teamMode,
+        adoptExisting: adopt,
       });
       unlisten?.();
       toolsScreen();
@@ -1623,6 +1739,21 @@ function progressScreen() {
       if (structured?.kind === "resourceNameConflict") {
         unlisten?.();
         resourceConflictGuardScreen(structured);
+        return;
+      }
+      if (structured?.kind === "unfinishedSetup") {
+        unlisten?.();
+        unfinishedSetupScreen({ adoptable: true, team: false, memories: false }, "create");
+        return;
+      }
+      if (structured?.kind === "teamStorage") {
+        unlisten?.();
+        unfinishedSetupScreen({ adoptable: false, team: true, memories: false }, "create");
+        return;
+      }
+      if (structured?.kind === "memoriesFound") {
+        unlisten?.();
+        unfinishedSetupScreen({ adoptable: false, team: false, memories: true }, "create");
         return;
       }
       // The rail is redrawn rather than left alone: the Build step is showing a
@@ -2170,14 +2301,18 @@ async function runLostDiscovery() {
   setRail("rotation");
   searchingScreen();
   try {
-    const found = await invoke<DiscoveredBrain[]>("discover_brains", {
+    const found = await invoke<DiscoverOutcome>("discover_brains", {
       accountId: chosenAccount?.id ?? "",
     });
-    if (found.length === 0) {
+    if (found.unfinishedSetup) {
+      unfinishedSetupScreen(found.unfinishedSetup, "lost");
+      return;
+    }
+    if (found.brains.length === 0) {
       lostAddressScreen([]);
       return;
     }
-    lostBrainPickerScreen(found);
+    lostBrainPickerScreen(found.brains);
   } catch (e) {
     // A scan that fails is not a dead end for someone already locked out: the
     // address can be typed, and the change works the same way from there.

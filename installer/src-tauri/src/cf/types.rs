@@ -52,6 +52,16 @@ pub struct D1Database {
     pub name: String,
 }
 
+/// One result batch from `POST /d1/database/{id}/query`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct D1QueryResult {
+    /// Missing or false means the statement did not succeed. Callers must not
+    /// treat that as an empty result.
+    pub success: Option<bool>,
+    #[serde(default)]
+    pub results: Vec<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct KvNamespace {
     pub id: String,
@@ -70,6 +80,11 @@ pub struct KvNamespace {
 pub struct VectorizeIndex {
     #[allow(dead_code)] // deserialization target — presence of the record is the signal
     pub name: String,
+    /// Creation timestamp. Used as a stand-in identity because Vectorize
+    /// indexes have no separate UUID: a delete-and-recreate under the same
+    /// name gets a new timestamp.
+    #[serde(default)]
+    pub created_on: Option<String>,
     /// Optional per Cloudflare's schema. `CfClient::vectorize_config` turns
     /// an absent config into an error rather than a default: a fabricated
     /// `dimensions: 0` would quietly pass for "not the dimensions I wanted"
