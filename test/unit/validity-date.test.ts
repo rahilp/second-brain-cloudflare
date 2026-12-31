@@ -31,6 +31,21 @@ describe("parseValidityDate", () => {
     expect(ok("2026-06-15T10:30:00+02:00", "end")).toBe(Date.UTC(2026, 5, 15, 8, 30));
   });
 
+  it.each(["2026-02-30T00:00:00-05:00", "2026-02-29T09:00Z", "2026-04-31T09:00+0200"])(
+    "rejects a nonexistent calendar day in either validity bound: %s",
+    (raw) => {
+      expect(parseValidityDate(raw, NOW, "America/Los_Angeles", "start")).toEqual({ error: expect.any(String) });
+      expect(parseValidityDate(raw, NOW, "America/Los_Angeles", "end")).toEqual({ error: expect.any(String) });
+    },
+  );
+
+  it("offset leap days, fractions, and the end of a day keep their exact instants", () => {
+    expect(ok("2024-02-29T23:30:00.123-0500", "start", "America/Los_Angeles")).toBe(
+      Date.UTC(2024, 2, 1, 4, 30, 0, 123),
+    );
+    expect(ok("2026-06-15T24:00Z", "end", "America/Los_Angeles")).toBe(Date.UTC(2026, 5, 16));
+  });
+
   it("dates are read in the brain's TIMEZONE, including at a UTC day boundary", () => {
     // 2026-06-15 in Los Angeles (PDT, UTC-7) starts at 07:00 UTC.
     expect(ok("2026-06-15", "start", "America/Los_Angeles")).toBe(Date.UTC(2026, 5, 15, 7));
