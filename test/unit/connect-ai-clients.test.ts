@@ -214,8 +214,9 @@ describe("connect-ai-clients scripts", () => {
       expect(text).toContain(".bak");
     });
 
-    it(`${label}: reminds about Team Edition instruction sync`, () => {
-      expect(text).toMatch(/Team Edition/i);
+    it(`${label}: reminds to re-run the script after an upgrade`, () => {
+      expect(text).toMatch(/After upgrading Second Brain, re-run this script/);
+      expect(text).not.toMatch(/Team Edition|v3\.0\.0/);
       expect(text).toContain("CHANGELOG.md");
       expect(text).toContain("AI_Instructions");
     });

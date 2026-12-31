@@ -77,7 +77,7 @@ Memories from a session source (claude-code, codex-session, cursor-session, devi
 
 If a reply says a memory is held, tell the user in one line why. Release it with undo only if the user asks about that memory, after they have read what it says. Never ask the user to release something they have not read themselves.
 
-Team workspaces (Team Edition):
+Team workspaces:
 Most team brains have one shared team. Omit `team` unless `list_teams` returns more than one entry. Do not ask the user to pick a team when only one is listed.
 
 Every memory lives in one of two layers:
