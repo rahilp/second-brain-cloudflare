@@ -120,3 +120,20 @@ export function zonedMsFromBareIso(raw: string, timezone: string): number | null
     timezone,
   );
 }
+
+/** An ISO date and time with an explicit UTC ("Z") or numeric offset. */
+const OFFSET_DATETIME_RE = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))$/i;
+
+/**
+ * The instant named by an ISO 8601 datetime that carries its own offset, or
+ * null if the string is not that shape or names a date or time that does not
+ * exist. The one grammar for `when`, `valid_from`, `valid_until` and `as_of`.
+ */
+export function msFromOffsetIso(raw: string): number | null {
+  const m = OFFSET_DATETIME_RE.exec(raw);
+  if (!m || !isValidIsoCalendarDate(m[1])) return null;
+  // Always parse the "T" form: with a space, Date.parse falls back to a legacy
+  // parser that reads the year 0050 as 1950.
+  const ms = Date.parse(`${m[1]}T${m[2]}`);
+  return Number.isNaN(ms) ? null : ms;
+}
