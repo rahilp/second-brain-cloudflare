@@ -10,7 +10,7 @@ import type { Env } from "../env";
 import { writeAuditEvents, type AuditEventInput, type ChangeContext } from "../lib/audit";
 import type { Config } from "../config";
 import type { MemoryStatus } from "./status";
-import { isValidIsoCalendarDate, zonedTimeMs } from "../when/timezone";
+import { isValidIsoCalendarDate, msFromOffsetIso, zonedTimeMs } from "../when/timezone";
 import { edgeEndpointsReadableSql } from "../graph/edges";
 import { DIGEST_RETIRED_TAG, RETRACTED_SOURCE_TAG, digestMarkerId, stripDigestMarker } from "../tags/system";
 
@@ -1032,7 +1032,6 @@ export function updateValidityReply(id: string, r: Extract<UpdateValidityResult,
 const FUTURE_ERROR = "That date is in the future. Use when for plans and deadlines; valid dates are for what has already happened.";
 const PARSE_ERROR = "Use a date like 2026-06-15, a month like 2026-06, or a year like 2026.";
 const PERIOD_RE = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
-const OFFSET_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
 const BARE_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/;
 
 /** The calendar date `ms` falls on in `timezone`. */
@@ -1068,12 +1067,10 @@ export function parseValidityDate(raw: string, now: number, timezone: string, bo
     const [y, m0, d, h, mi, sec] = [Number(bare[1]), Number(bare[2]) - 1, Number(bare[3]), Number(bare[4]), Number(bare[5]), Number(bare[6] ?? 0)];
     if (y < 100 || !isValidIsoCalendarDate(s.slice(0, 10)) || h > 23 || mi > 59 || sec > 59) return { error: PARSE_ERROR };
     start = end = zonedTimeMs(y, m0, d, h, mi, sec, timezone);
-  } else if (OFFSET_DATETIME_RE.test(s)) {
-    if (!isValidIsoCalendarDate(s.slice(0, 10))) return { error: PARSE_ERROR };
-    start = end = Date.parse(s);
-    if (Number.isNaN(start)) return { error: PARSE_ERROR };
   } else {
-    return { error: PARSE_ERROR };
+    const at = msFromOffsetIso(s);
+    if (at === null) return { error: PARSE_ERROR };
+    start = end = at;
   }
   if (start > endOfToday) return { error: FUTURE_ERROR };
   return bound === "start" ? start : Math.min(end, endOfToday);
