@@ -72,6 +72,10 @@ pub const MAINTAINERS: &[Person] = &[
         name: "luxiaoyu070",
         github: Some("luxiaoyu070"),
     },
+    Person {
+        name: "Haasini Kudala",
+        github: Some("Haasini-kudala"),
+    },
 ];
 
 fn line(person: &Person) -> String {

@@ -4,6 +4,20 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+## [4.2.8] - 2026-12-31
+
+**New**
+
+- The desktop app can finish a first setup that failed partway. Before, if setup stopped after creating storage, or you deleted the `second-brain` Worker to start over, the app refused to continue because the storage names were taken. Create and Find now offer to finish setup with what was left behind. The app asks before it reuses storage it has no record of creating, and it deletes nothing in Cloudflare. It refuses storage that holds saved memories or other data, belongs to a team, or is used by another Worker (#500, #502).
+
+**Fixes**
+
+- Forgetting a memory or marking it Wrong now also removes automatic digests and pending insights built on it from recall, the brief, and the other places they showed up. The digest's other memories return to normal and can join a new digest, which leaves out the one you removed. Digests you edited or marked Trusted stay visible with a warning. Digests that were already flagged before this update are cleaned up by the nightly job, up to 8 a night (#496).
+- A memory marked Wrong is no longer included in new digests (#494).
+- Notion and calendar sync no longer bring back a memory you deleted when its page or event is edited later. If you restore the memory from the trash, it keeps syncing. A page or event that is removed at the source and later comes back is still saved again (#495).
+- A date that doesn't exist is now also refused when it includes a time zone, such as `2026-02-30T09:00Z`, both for reminders and for the dates a memory was true from and until. Reminders with a time zone must now use an ISO date and time, so `Jun 15 2026 09:00:00 GMT-0500`, which used to work, returns an error. Thanks to @Haasini-kudala (#492).
+- The Codex CLI hooks installer follows `CODEX_HOME`. Before, it always wrote to `~/.codex/hooks.json`, which Codex doesn't read when `CODEX_HOME` points somewhere else. If you installed the hooks that way before, the old entry in `~/.codex/hooks.json` stays there and can be deleted by hand (#499).
+
 ## [4.2.7] - 2026-12-27
 
 **New**

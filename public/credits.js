@@ -16,6 +16,7 @@ window.SB_CREDITS = {
     { name: "retinapeg", github: "retinapeg" },
     { name: "Roberto Vázquez González", github: "robertovg" },
     { name: "luxiaoyu070", github: "luxiaoyu070" },
+    { name: "Haasini Kudala", github: "Haasini-kudala" },
   ],
 };
 
