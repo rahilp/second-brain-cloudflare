@@ -1,3 +1,9 @@
+<!--
+Thanks for contributing! If Second Brain is useful to you, please star the repo:
+https://github.com/rahilp/second-brain-cloudflare
+It's optional and has no effect on your review.
+-->
+
 ## What changed
 
 ## How it was tested
