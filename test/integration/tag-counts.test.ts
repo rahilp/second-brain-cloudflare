@@ -42,7 +42,10 @@ describe("cached tag counts (#490)", () => {
     const request = req("GET", "/stats");
     const response = await handleAdminRoutes(request, new URL(request.url), env, {} as ExecutionContext);
     expect(response?.status).toBe(200);
-    return await response!.json() as { count: number; unclassified: number; top_tags: string[] };
+    return await response!.json() as {
+      count: number; unclassified: number; top_tags: string[];
+      digest_candidates: { tag: string; count: number }[];
+    };
   }
 
   it("keys the brief by current membership and expanded project aliases", async () => {
@@ -60,6 +63,19 @@ describe("cached tag counts (#490)", () => {
     expect((await computeBrief(env, { ...auth, companyWorkspaceIds: [] }, true)).topics).toEqual([personal]);
   });
 
+  it("drops a newly digested tag on the next /stats read while counts are cached", async () => {
+    for (let i = 0; i < 11; i++) await add(`source-${i}`, ["work"]);
+    const candidates = [{ tag: "work", count: 11 }];
+    expect((await stats()).digest_candidates).toEqual(candidates);
+
+    await add("private", ["work", "synthesized"], "other-workspace");
+    expect((await stats()).digest_candidates).toEqual(candidates);
+
+    await add("digest", ["work", "synthesized"]);
+    await env.DB.prepare(`UPDATE entries SET tags = '["work","rolled-up"]' WHERE id LIKE 'source-%'`).run();
+    expect((await stats()).digest_candidates).toEqual([]);
+  });
+
   it("keeps repair counts live and ages topics out of the week even if KV retains an expired value", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     await add("a", ["older", "123", "kind:semantic"], auth.personalWorkspaceId, now - 7 * 86400000 + 60000);
@@ -67,7 +83,11 @@ describe("cached tag counts (#490)", () => {
     expect((await computeBrief(env, auth, true)).topics).toEqual([{ tag: "older", count: 1 }]);
     await add("b", ["fresh"]);
     expect(await stats()).toMatchObject({ count: 2, top_tags: ["older"], unclassified: 1 });
-    clock.mockReturnValue(now + 300000);
+    const hour = 60 * 60 * 1000;
+    clock.mockReturnValue(now + hour - 1);
+    expect((await stats()).top_tags).toEqual(["older"]);
+    expect((await computeBrief(env, auth, true)).topics).toEqual([{ tag: "older", count: 1 }]);
+    clock.mockReturnValue(now + hour);
     expect((await computeBrief(env, auth, true)).topics).toEqual([{ tag: "fresh", count: 1 }]);
     expect((await stats()).top_tags.sort()).toEqual(["fresh", "older"]);
   });

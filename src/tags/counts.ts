@@ -5,7 +5,7 @@ import { sha256Hex } from "../prompt-capsule/etag";
 
 // #490: the brief's seven-day window moves even without writes. Check age on
 // read too: a stale KV replica must not extend the lifetime of a snapshot.
-const MAX_AGE_SECONDS = 300;
+const MAX_AGE_SECONDS = 60 * 60;
 
 type TagCount = { tag: string; count: number };
 type TagCounts = { topics: TagCount[]; digestCandidates?: TagCount[] };

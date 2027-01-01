@@ -674,29 +674,29 @@ export async function handleAdminRoutes(
             LIMIT 10
           `).bind(Date.now() - cfg.COMPRESSION_MIN_AGE_MS, ...scope.bindings).all<{ tag: string; count: number }>(),
         ]);
-
-        const cutoff = Date.now() - 86400000;
-        const digestCandidates: { tag: string; count: number }[] = [];
-        for (const row of candidateRows.results) {
-          // Scoped to match the query that produced `row`: "has this tag already
-          // been digested?" has to be asked of the same rows the tag was counted
-          // over, or a colleague's digest in an unreadable workspace silently
-          // removes a real candidate from the admin's own list.
-          const existing = await env.DB.prepare(
-            `SELECT id FROM entries WHERE tags LIKE '%"synthesized"%' AND tags LIKE ? ${TAG_LIKE_ESCAPE} AND created_at > ? AND ${scope.clause} LIMIT 1`
-          ).bind(tagLikePattern(row.tag), cutoff, ...scope.bindings).first();
-          if (!existing) digestCandidates.push(row);
-        }
-
-        return { topics: tagRows.results.map(r => ({ tag: r.value, count: r.n })), digestCandidates };
+        return {
+          topics: tagRows.results.map(r => ({ tag: r.value, count: r.n })),
+          digestCandidates: candidateRows.results,
+        };
       }),
     ]);
+
+    // A new digest must hide its tag on the next refresh, even on a cache hit.
+    // Only digests in the same readable workspaces as the counts qualify.
+    const cutoff = Date.now() - 86400000;
+    const digestCandidates: { tag: string; count: number }[] = [];
+    for (const row of tags.digestCandidates ?? []) {
+      const existing = await env.DB.prepare(
+        `SELECT id FROM entries WHERE tags LIKE '%"synthesized"%' AND tags LIKE ? ${TAG_LIKE_ESCAPE} AND created_at > ? AND ${scope.clause} LIMIT 1`
+      ).bind(tagLikePattern(row.tag), cutoff, ...scope.bindings).first();
+      if (!existing) digestCandidates.push(row);
+    }
 
     return json({
       count: (summary?.count as number) ?? 0,
       avg_importance: summary?.avg_importance != null ? Math.round((summary.avg_importance as number) * 10) / 10 : null,
       top_tags: tags.topics.map(t => t.tag),
-      digest_candidates: tags.digestCandidates,
+      digest_candidates: digestCandidates,
       unvectorized: (summary?.unvectorized as number) ?? 0,
       vectorize_grace_ms: graceMs(env),
       unclassified: (summary?.unclassified as number) ?? 0,

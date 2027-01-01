@@ -111,9 +111,9 @@ describe.runIf(process.env.EVAL_WORKERD === "1")("brief rows_read on workerd", (
       expect(cold.scans).toHaveLength(3);
       expect(cold.scans.every(s => s.rows >= N)).toBe(true);
       expect(warm.scans).toEqual([]);
-      // The summary, activity and attention queries still run. Allow ~10%
-      // above 14,087 rows, less than even one additional pass over entries.
-      expect(warm.rows).toBeLessThanOrEqual(15500);
+      // The summary, activity, attention and recent digest checks still run.
+      // Allow ~10% over 16,092 rows, less than another pass over entries.
+      expect(warm.rows).toBeLessThanOrEqual(17700);
     } finally { await d1.close(); }
   }, 120_000);
 
