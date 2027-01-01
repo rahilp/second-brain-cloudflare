@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { makeMemoryKV, makeTestEnv, makeAIMock, makeVectorizeMock } from "../helpers/make-env";
 import { makeSqliteD1, stripSqlComments, splitSchemaStatements, type SqliteD1 } from "../helpers/sqlite-d1";
 import { req } from "../helpers/make-request";
+import { futureDate } from "../helpers/dates";
 import worker from "../../src/index";
 import { initializeDatabase, resetDatabaseInit } from "../../src/db/init";
 import { ensureTenantBootstrap } from "../../src/lib/tenancy";
@@ -307,7 +308,7 @@ describe("upgrade from a 3.7.0-shaped database", () => {
       companyWorkspaceIds: [roots.companyWorkspaceId], defaultShare: "",
     };
     const change = { actorId: roots.ownerUserId, channel: "rest" as const };
-    const result = await resolveEntryAction(env, ctx, identity, "e1", "snooze", "2027-01-01", change);
+    const result = await resolveEntryAction(env, ctx, identity, "e1", "snooze", futureDate(), change);
     expect(result.ok).toBe(true);
 
     const versions = (await (d1.db as any).prepare(`SELECT * FROM entry_versions WHERE entry_id = 'e1' ORDER BY seq`).all()).results as any[];

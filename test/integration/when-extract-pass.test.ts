@@ -7,8 +7,11 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { runWhenExtractPass, readWhenCursor, WHEN_CURSOR_KEY, WHEN_EXTRACT_PER_NIGHT } from "../../src/when/pass";
 import { makeSqliteD1, type SqliteD1 } from "../helpers/sqlite-d1";
 import { makeTestEnv, makeMemoryKV, makeVectorizeMock } from "../helpers/make-env";
+import { futureDate } from "../helpers/dates";
 import { initializeDatabase, resetDatabaseInit } from "../../src/db/init";
 import type { Env } from "../../src/env";
+
+const DUE = futureDate();
 
 const ctx = { waitUntil: (_: Promise<unknown>) => {} } as unknown as ExecutionContext;
 
@@ -121,14 +124,14 @@ describe("runWhenExtractPass — persistence and cursor", () => {
     seedOpenLoop(sq, "loop-1", "File the annual report", 1000);
     const env = makeTestEnv(dbOf(sq) as any, {
       OAUTH_KV: makeMemoryKV(),
-      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "2027-01-30", "confidence": 0.9}`),
+      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "${DUE}", "confidence": 0.9}`),
     });
 
     const summary = await runWhenExtractPass(env, ctx, null);
     expect(summary.whenExtracted).toBe(1);
 
     const row = (await sq.db.prepare(`SELECT when_at, when_kind, when_source, when_label FROM entries WHERE id = 'loop-1'`).first()) as any;
-    expect(row.when_at).toBe(Date.parse("2027-01-30"));
+    expect(row.when_at).toBe(Date.parse(DUE));
     expect(row.when_kind).toBe("due");
     expect(row.when_source).toBe("model");
     expect(row.when_label).toBe("File the report");
@@ -139,7 +142,7 @@ describe("runWhenExtractPass — persistence and cursor", () => {
     seedOpenLoop(sq, "loop-1", "Dentist appointment", 1000);
     const env = makeTestEnv(dbOf(sq) as any, {
       OAUTH_KV: makeMemoryKV(),
-      AI: makeAI(`{"is_commitment": true, "what": "Dentist appointment", "due_at": "2027-01-30", "kind": "event", "confidence": 0.9}`),
+      AI: makeAI(`{"is_commitment": true, "what": "Dentist appointment", "due_at": "${DUE}", "kind": "event", "confidence": 0.9}`),
     });
 
     await runWhenExtractPass(env, ctx, null);
@@ -228,7 +231,7 @@ describe("runWhenExtractPass — budget", () => {
     for (let i = 0; i < WHEN_EXTRACT_PER_NIGHT + 5; i++) {
       seedOpenLoop(sq, `loop-${i}`, `Candidate ${i}`, 1000 + i);
     }
-    const ai = makeAI(`{"is_commitment": true, "what": "Do it", "due_at": "2027-01-30", "confidence": 0.9}`);
+    const ai = makeAI(`{"is_commitment": true, "what": "Do it", "due_at": "${DUE}", "confidence": 0.9}`);
     const env = makeTestEnv(dbOf(sq) as any, { OAUTH_KV: makeMemoryKV(), AI: ai });
 
     sq.issued.length = 0;
@@ -288,7 +291,7 @@ describe("runWhenExtractPass — Finding 1: the batch write can fail", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const env = makeTestEnv(dbWithFailingBatch(sq) as any, {
       OAUTH_KV: makeMemoryKV(),
-      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "2027-01-30", "confidence": 0.9}`),
+      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "${DUE}", "confidence": 0.9}`),
     });
 
     const summary = await runWhenExtractPass(env, ctx, null);
@@ -313,7 +316,7 @@ describe("runWhenExtractPass — Finding 1: the batch write can fail", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const failingEnv = makeTestEnv(dbWithFailingBatch(sq) as any, {
       OAUTH_KV: kv,
-      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "2027-01-30", "confidence": 0.9}`),
+      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "${DUE}", "confidence": 0.9}`),
     });
     await runWhenExtractPass(failingEnv, ctx, null);
     errorSpy.mockRestore();
@@ -321,14 +324,14 @@ describe("runWhenExtractPass — Finding 1: the batch write can fail", () => {
     // Same entry, now with a working batch.
     const workingEnv = makeTestEnv(dbOf(sq) as any, {
       OAUTH_KV: kv,
-      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "2027-01-30", "confidence": 0.9}`),
+      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "${DUE}", "confidence": 0.9}`),
     });
     const summary = await runWhenExtractPass(workingEnv, ctx, null);
 
     expect(summary.ok).toBe(true);
     expect(summary.whenExtracted).toBe(1);
     const row = (await sq.db.prepare(`SELECT when_at FROM entries WHERE id = 'loop-1'`).first()) as any;
-    expect(row.when_at).toBe(Date.parse("2027-01-30"));
+    expect(row.when_at).toBe(Date.parse(DUE));
   });
 
   it("rolls back a whole run's worth of declines too, not just the commitment", async () => {
@@ -347,7 +350,7 @@ describe("runWhenExtractPass — Finding 1: the batch write can fail", () => {
           call++;
           const payload = call === 1
             ? `{"is_commitment": false}`
-            : `{"is_commitment": true, "what": "File the report", "due_at": "2027-01-30", "confidence": 0.9}`;
+            : `{"is_commitment": true, "what": "File the report", "due_at": "${DUE}", "confidence": 0.9}`;
           return new ReadableStream({
             start(c) {
               c.enqueue(new TextEncoder().encode(`data: {"response":${JSON.stringify(payload)}}\n\n`));
