@@ -23,6 +23,20 @@ export function parseTimePhrase(query: string, now: number, timezone: string = "
     const candidate = new Date(year, month, day);
     return candidate.getFullYear() === year && candidate.getMonth() === month && candidate.getDate() === day;
   };
+  /**
+   * The year meant by a month and day with no year: the latest one where that date is not after
+   * today, because this filters on when a memory was saved and none are saved in the future.
+   * `slackDays` lets a date that close ahead still mean the coming one. Looks back 8 years, the
+   * longest gap between two February 29ths. undefined when the date never exists.
+   */
+  const latestYearFor = (month: number, day: number, slackDays = 0): number | undefined => {
+    const limit = Date.UTC(nowParts.year, nowParts.month0, nowParts.day + slackDays);
+    const newest = new Date(limit).getUTCFullYear();
+    for (let year = newest; year >= newest - 8; year--) {
+      if (isValidCalendarDate(year, month, day) && Date.UTC(year, month, day) <= limit) return year;
+    }
+    return undefined;
+  };
   const ORDINAL_SUFFIX = "(?:st|nd|rd|th)?";
 
   // Safe failure mode, shared by every handler that can match month-day-shaped text: a wrong
@@ -69,8 +83,10 @@ export function parseTimePhrase(query: string, now: number, timezone: string = "
       const MONTHS: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
       const month = MONTHS[m[1].toLowerCase().slice(0, 3)];
       const day = parseInt(m[2]);
-      if (!isValidCalendarDate(nowParts.year, month, day)) return undefined;
-      const center = dayMs(nowParts.year, month, day);
+      // The window opens 3 days before the date, so a date up to 3 days ahead is still this one.
+      const year = latestYearFor(month, day, 3);
+      if (year === undefined) return undefined;
+      const center = dayMs(year, month, day);
       return { after: center - 3 * MS_DAY, before: center + 3 * MS_DAY };
     })],
   ];
@@ -100,12 +116,13 @@ export function parseTimePhrase(query: string, now: number, timezone: string = "
   const BLOCKED_PREPOSITIONS = "by|until|before|after|since|from";
   const precededByBlockedPreposition = (index: number) => new RegExp(`\\b(?:${BLOCKED_PREPOSITIONS})\\s*$`, "i").test(query.slice(0, index));
 
-  const calendarValid = [...query.matchAll(explicit)].filter(match => {
-    const year = match[3] ? Number(match[3]) : nowParts.year;
+  const dateOf = (match: RegExpMatchArray): { year: number; month: number; day: number } | undefined => {
     const month = monthNumber[match[1].toLowerCase().slice(0, 3)];
     const day = Number(match[2]);
-    return isValidCalendarDate(year, month, day);
-  });
+    const year = match[3] ? Number(match[3]) : latestYearFor(month, day);
+    return year !== undefined && isValidCalendarDate(year, month, day) ? { year, month, day } : undefined;
+  };
+  const calendarValid = [...query.matchAll(explicit)].filter(match => dateOf(match) !== undefined);
 
   if (calendarValid.some(match => match.index !== undefined && precededByBlockedPreposition(match.index))) {
     return { cleanQuery: query };
@@ -118,9 +135,7 @@ export function parseTimePhrase(query: string, now: number, timezone: string = "
 
   if (genuine.length === 1) {
     const match = genuine[0];
-    const year = match[3] ? Number(match[3]) : nowParts.year;
-    const month = monthNumber[match[1].toLowerCase().slice(0, 3)];
-    const day = Number(match[2]);
+    const { year, month, day } = dateOf(match)!;
     const after = dayMs(year, month, day);
     const cleanQuery = query
       .replace(match[0], "")

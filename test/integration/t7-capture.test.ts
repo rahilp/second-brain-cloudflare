@@ -10,6 +10,7 @@ import { makeTestEnv, makeTestDb, makeVectorizeMock } from "../helpers/make-env"
 import { req } from "../helpers/make-request";
 import type { Env } from "../../src/env";
 import { D1Mock } from "../helpers/d1-mock";
+import { futureDate } from "../helpers/dates";
 import { STANDING_MAX_CHARS } from "../../src/constants";
 
 function makeCtx() {
@@ -159,7 +160,7 @@ describe("POST /capture — decision", () => {
   it("rejects review_by and when both given", async () => {
     const { ctx } = makeCtx();
     const res = await worker.fetch(req("POST", "/capture", {
-      body: { content: "x", decision: true, review_by: "2027-01-01", when: "2027-02-01" },
+      body: { content: "x", decision: true, review_by: futureDate(30), when: futureDate(60) },
     }), env, ctx);
     expect(res.status).toBe(400);
     expect(db.entries).toHaveLength(0);

@@ -16,6 +16,7 @@ import { describe, it, expect, afterAll } from "vitest";
 import { openD1 } from "../eval/d1";
 import { cleanTemp } from "../helpers/tmp";
 import { makeMemoryKV, makeTestEnv, makeVectorizeMock, makeAIMock } from "../helpers/make-env";
+import { futureDate } from "../helpers/dates";
 import { resetDatabaseInit, initializeDatabase } from "../../src/db/init";
 import { ensureTenantBootstrap } from "../../src/lib/tenancy";
 import { resolveIdentityByUserId, type Identity } from "../../src/lib/identity";
@@ -183,7 +184,7 @@ describe.runIf(process.env.EVAL_WORKERD === "1")("rows written on workerd", () =
       // A due action snapshots and prunes exactly like an update (actions.ts's snooze branch uses
       // the same snapshotStatement/pruneStatement pair) — its own version-insert and prune-of-one
       // costs are the "versioning's own delta on an update" test above, not repeated here.
-      const r = await resolveEntryAction(env, ctx, owner, "e1", "snooze", "2027-01-01", { actorId: owner.userId, channel: "rest" });
+      const r = await resolveEntryAction(env, ctx, owner, "e1", "snooze", futureDate(), { actorId: owner.userId, channel: "rest" });
       expect(r.ok).toBe(true);
       const versions = await env.DB.prepare(`SELECT COUNT(*) AS n FROM entry_versions WHERE entry_id = 'e1'`).first<{ n: number }>();
       expect(versions!.n).toBe(1);

@@ -6,6 +6,7 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import worker from "../../src/index";
 import { makeTrashEnv, seedVersionsFor, type TrashEnv } from "../helpers/trash-env";
 import { makeVectorizeMock } from "../helpers/make-env";
+import { futureDate } from "../helpers/dates";
 import { forgetEntry } from "../../src/capture/lifecycle";
 import { updateEntryContent, appendToEntry, EntryGoneError } from "../../src/capture/store";
 import { resolveEntryAction, applyInsightResolution } from "../../src/memory/actions";
@@ -204,7 +205,7 @@ describe("4. A's writers against a row trashed mid-flight", () => {
       if (armed && stmts.length === 3) { armed = false; await forget("race4"); }
       return realBatch(stmts as any);
     };
-    const result = await resolveEntryAction(t.env, ctx, ownerIdentity(), "race4", "snooze", "2027-01-01", change);
+    const result = await resolveEntryAction(t.env, ctx, ownerIdentity(), "race4", "snooze", futureDate(), change);
     expect(result).toMatchObject({ ok: false, status: 404 });
     expect(await t.one(`SELECT id FROM entries WHERE id = 'race4'`)).toBeNull();
   });

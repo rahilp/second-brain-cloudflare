@@ -7,10 +7,13 @@ import worker from "../../src/index";
 import { makeSqliteD1, type SqliteD1 } from "../helpers/sqlite-d1";
 import { makeTestEnv, makeMemoryKV } from "../helpers/make-env";
 import { req } from "../helpers/make-request";
+import { futureDate } from "../helpers/dates";
 import { initializeDatabase, resetDatabaseInit } from "../../src/db/init";
 import { setDbReady } from "../../src/runtime/state";
 import { readWhenCursor } from "../../src/when/pass";
 import type { Env } from "../../src/env";
+
+const DUE = futureDate();
 
 const ctx = { waitUntil: (_: Promise<unknown>) => {} } as any;
 
@@ -58,7 +61,7 @@ describe("GET /extract/dry-run", () => {
     seedOpenLoop(sq, "loop-1", "File the annual report", 1000);
     const env = makeTestEnv(dbOf(sq) as any, {
       OAUTH_KV: makeMemoryKV(),
-      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "2027-01-30", "confidence": 0.9}`),
+      AI: makeAI(`{"is_commitment": true, "what": "File the report", "due_at": "${DUE}", "confidence": 0.9}`),
     });
 
     const data = await (await worker.fetch(req("GET", "/extract/dry-run"), env, ctx)).json() as any;
@@ -91,7 +94,7 @@ describe("GET /extract/dry-run", () => {
     seedOpenLoop(sq, "loop-1", "Dentist appointment", 1000);
     const env = makeTestEnv(dbOf(sq) as any, {
       OAUTH_KV: makeMemoryKV(),
-      AI: makeAI(`{"is_commitment": true, "what": "Dentist appointment", "due_at": "2027-01-30", "kind": "event", "confidence": 0.9}`),
+      AI: makeAI(`{"is_commitment": true, "what": "Dentist appointment", "due_at": "${DUE}", "kind": "event", "confidence": 0.9}`),
     });
 
     const data = await (await worker.fetch(req("GET", "/extract/dry-run"), env, ctx)).json() as any;
