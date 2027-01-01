@@ -41,4 +41,10 @@ Every pull request also runs:
 - A desktop change is checked with the installer bundle, `tsc`, and `cargo test` steps above.
 - The diff does not include tokens, credentials, or private memory contents.
 
+## Star the repo
+
+If Second Brain is useful to you, please [star the repo](https://github.com/rahilp/second-brain-cloudflare). It helps other people find the project. It's optional, and it has no effect on whether your pull request gets reviewed or merged.
+
+## Security
+
 Report a vulnerability through [SECURITY.md](SECURITY.md). Do not open a public issue for it.
