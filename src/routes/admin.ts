@@ -3,7 +3,8 @@ import { deleteEntryVectors, persistPendingVectorDeletes } from "../vectorize/ba
 import type { Env } from "../env";
 import { readOverrides, resetOverride, resolveConfig } from "../config";
 import { SB_VERSION } from "../env";
-import { COMPRESSION_MIN_AGE_MS, compressionEligibilitySql, isTopicTagSql } from "../compression/eligibility";
+import { cachedTagCounts } from "../tags/counts";
+import { compressionEligibilitySql, isTopicTagSql } from "../compression/eligibility";
 import { intParam, json } from "../lib/http";
 import { D1_MAX_BOUND_PARAMS, VECTORIZE_DELETE_MAX_IDS_PER_CALL, VECTORIZE_WORKSPACE_FILTER_UNSUPPORTED_KV_KEY, VERSIONS_SINCE_KV_KEY } from "../constants";
 import { requireAdmin, requireIdentity, type Identity } from "../lib/identity";
@@ -618,20 +619,18 @@ export async function handleAdminRoutes(
     // scopes, which is why the first query carries the scope as a CASE rather
     // than a WHERE.
     //
-    //  - Deployment health, `unvectorized`, `unclassified`, `digest_candidates`
-    //   , stays corpus-wide. They drive repairs (POST /vectorize-pending,
-    //    /classify-pending) and the nightly compression pass, all of which act on
-    //    every workspace, so a scoped count would under-report the work and leave
-    //    rows unrepairable with no sign of it.
+    //  - Deployment health (unvectorized and unclassified) stays corpus-wide.
+    //    These drive repairs (POST /vectorize-pending, POST /classify-pending)
+    //    across every workspace. Scoping them would hide pending repairs.
     //
-    //  - "What is my brain about", `count`, `avg_importance`, `top_tags`, is
+    //  - "What is my brain about", including both tag panels, is
     //    content, and is scoped to the admin's own readable set. Unscoped, it
     //    reported colleagues' memories as the admin's own: `brain stats` in the
     //    CLI prints `top_tags` under "Top tags", so an admin's terminal listed
     //    members' private tag names, and "Total memories" disagreed with the
     //    /count and /list the same token got back.
     const scope = scopeWhere(auth);
-    const [summary, tagRows, candidateRows] = await Promise.all([
+    const [summary, tags] = await Promise.all([
       env.DB.prepare(
         // unvectorized skips deprecated entries: their vectors were deleted
         // deliberately, so counting them here offered the user a repair for
@@ -644,58 +643,59 @@ export async function handleAdminRoutes(
            SUM(CASE WHEN tags NOT LIKE '%"status:%' AND tags NOT LIKE '%"kind:%' THEN 1 ELSE 0 END) as unclassified
          FROM entries`
       ).bind(...scope.bindings, ...scope.bindings, graceCutoff).first() as Promise<Record<string, any> | null>,
-      // Reserved namespaces and pipeline markers are excluded here rather than
-      // hidden in the client: this panel answers "what is my brain about?", and
-      // kind:episodic outranked every real topic on a production brain. Numeric
-      // tags are legacy issue references (see src/text/hashtags.ts). LIMIT is
-      // raised because the filter now discards rows the ORDER BY ranked first.
-      env.DB.prepare(
-        `SELECT value, COUNT(*) as n FROM entries, json_each(entries.tags)
-         WHERE ${isTopicTagSql()}
-           AND value NOT GLOB '[0-9]*'
-           AND ${scope.clause}
-         GROUP BY value ORDER BY n DESC LIMIT 5`,
-      ).bind(...scope.bindings).all(),
-      // Scoped like top_tags directly above, and for the same reason: this list
-      // is tag NAMES, and it is rendered on the admin's dashboard. Unscoped it
-      // named colleagues' private topics, "divorce-paperwork" beside a count,
-      // from workspaces the same token gets a 404 from /entry for. The nightly
-      // compression pass picks its own tags per workspace (src/compression), so
-      // narrowing this display list costs no repair coverage.
-      env.DB.prepare(`
-        SELECT value as tag, COUNT(*) as count
-        FROM entries, json_each(entries.tags)
-        WHERE ${isTopicTagSql()}
-          AND entries.tags NOT LIKE '%"rolled-up"%'
-          AND entries.tags NOT LIKE '%"synthesized"%'
-          AND entries.tags NOT LIKE '%"auto-pattern"%'
-          AND entries.tags NOT LIKE '%"auto-insight"%'
-          AND ${compressionEligibilitySql("entries.", cfg)}
-          AND entries.${scope.clause}
-        GROUP BY value
-        HAVING count > 10
-        ORDER BY count DESC
-        LIMIT 10
-      `).bind(Date.now() - cfg.COMPRESSION_MIN_AGE_MS, ...scope.bindings).all(),
+      cachedTagCounts(env, scope, { stats: cfg }, async () => {
+        // Only the tag panels can lag. The summary and repair counters above
+        // must reflect the latest writes, even on a cache hit.
+        const [tagRows, candidateRows] = await Promise.all([
+          // Exclude system tags and numeric issue references before ranking.
+          env.DB.prepare(
+            `SELECT value, COUNT(*) as n FROM entries, json_each(entries.tags)
+             WHERE ${isTopicTagSql()}
+               AND value NOT GLOB '[0-9]*'
+               AND ${scope.clause}
+             GROUP BY value ORDER BY n DESC LIMIT 5`,
+          ).bind(...scope.bindings).all<{ value: string; n: number }>(),
+          // Digest candidates name topics just like top tags. A deployment-wide
+          // scan here would show the admin tags from private workspaces.
+          // The nightly compression pass selects its own candidates separately.
+          env.DB.prepare(`
+            SELECT value as tag, COUNT(*) as count
+            FROM entries, json_each(entries.tags)
+            WHERE ${isTopicTagSql()}
+              AND entries.tags NOT LIKE '%"rolled-up"%'
+              AND entries.tags NOT LIKE '%"synthesized"%'
+              AND entries.tags NOT LIKE '%"auto-pattern"%'
+              AND entries.tags NOT LIKE '%"auto-insight"%'
+              AND ${compressionEligibilitySql("entries.", cfg)}
+              AND entries.${scope.clause}
+            GROUP BY value
+            HAVING count > 10
+            ORDER BY count DESC
+            LIMIT 10
+          `).bind(Date.now() - cfg.COMPRESSION_MIN_AGE_MS, ...scope.bindings).all<{ tag: string; count: number }>(),
+        ]);
+        return {
+          topics: tagRows.results.map(r => ({ tag: r.value, count: r.n })),
+          digestCandidates: candidateRows.results,
+        };
+      }),
     ]);
 
+    // A new digest must hide its tag on the next refresh, even on a cache hit.
+    // Only digests in the same readable workspaces as the counts qualify.
     const cutoff = Date.now() - 86400000;
     const digestCandidates: { tag: string; count: number }[] = [];
-    for (const row of candidateRows.results as any[]) {
-      // Scoped to match the query that produced `row`: "has this tag already
-      // been digested?" has to be asked of the same rows the tag was counted
-      // over, or a colleague's digest in an unreadable workspace silently
-      // removes a real candidate from the admin's own list.
+    for (const row of tags.digestCandidates ?? []) {
       const existing = await env.DB.prepare(
         `SELECT id FROM entries WHERE tags LIKE '%"synthesized"%' AND tags LIKE ? ${TAG_LIKE_ESCAPE} AND created_at > ? AND ${scope.clause} LIMIT 1`
-      ).bind(tagLikePattern(row.tag as string), cutoff, ...scope.bindings).first();
-      if (!existing) digestCandidates.push({ tag: row.tag as string, count: row.count as number });
+      ).bind(tagLikePattern(row.tag), cutoff, ...scope.bindings).first();
+      if (!existing) digestCandidates.push(row);
     }
 
     return json({
       count: (summary?.count as number) ?? 0,
       avg_importance: summary?.avg_importance != null ? Math.round((summary.avg_importance as number) * 10) / 10 : null,
-      top_tags: (tagRows.results as any[]).map(r => r.value as string),
+      top_tags: tags.topics.map(t => t.tag),
       digest_candidates: digestCandidates,
       unvectorized: (summary?.unvectorized as number) ?? 0,
       vectorize_grace_ms: graceMs(env),

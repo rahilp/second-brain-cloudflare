@@ -4,6 +4,7 @@ import type { ProjectRow } from "../projects/registry";
 import { projectFilterSql } from "../projects/filter";
 import { scopeWhereForRead, readScopeWorkspaces, type ScopeClause } from "../lib/scope";
 import { INDEXABLE_SQL } from "../capture/lifecycle";
+import { cachedTagCounts } from "../tags/counts";
 import { isTopicTagSql } from "../compression/eligibility";
 import { PENDING_INSIGHT_SQL } from "../memory/patterns";
 import { STALE_REVIEW_SQL, STALE_AS_OF, visibleUnlessHiddenRetractedSql } from "../memory/stale";
@@ -119,7 +120,7 @@ export async function computeBrief(env: Env, auth: Identity, preview = false, pr
   // resolveConfig call that would otherwise cost every brief its own KV read.
   const cfg = await resolveConfig(env);
 
-  const [recentRows, patternRows, activityRows, topicRows, attentionRow, loopItemRows, changesResult] = await Promise.all([
+  const [recentRows, patternRows, activityRows, tagCounts, attentionRow, loopItemRows, changesResult] = await Promise.all([
     // What arrived, and from where. Grouped rather than listed: the point is
     // "your brain grew, from these places", not another feed of rows.
     env.DB.prepare(
@@ -145,23 +146,20 @@ export async function computeBrief(env: Env, auth: Identity, preview = false, pr
        GROUP BY day ORDER BY day`,
     ).bind(now - ACTIVITY_DAYS * 86400000, ...scope.bindings).all(),
 
-    // What the brain has been about this week, in the user's own vocabulary.
-    // Same exclusions as /stats: the reserved namespaces are bookkeeping, and
-    // hex-shaped tags are commit SHAs and colour codes a #token scan collected.
-    // Scoped like every sibling query here. It was the one in this block that
-    // was not, and the omission was visible on the front page: the topic chips
-    // are rendered straight from this list, so a member's Home screen named
-    // their colleagues' private tags back at them — "job-hunting" and
-    // "confidential" alongside their own — while the counts beside them came
-    // from correctly scoped queries and said something different.
-    env.DB.prepare(
-      `SELECT value AS tag, COUNT(*) AS n FROM entries, json_each(entries.tags)
-       WHERE entries.created_at >= ?
-         AND ${isTopicTagSql()}
-         AND value NOT GLOB '[0-9]*'
-         AND ${scope.clause}
-       GROUP BY value ORDER BY n DESC LIMIT 6`,
-    ).bind(now - TOPIC_WINDOW_MS, ...scope.bindings).all(),
+    // This is the seven-day view, separate from the all-time /stats panel.
+    // Keep the scope and all tag exclusions inside the aggregation: filtering
+    // after LIMIT would let unrelated workspaces crowd out the reader’s tags.
+    cachedTagCounts(env, scope, "brief", async () => {
+      const rows = await env.DB.prepare(
+        `SELECT value AS tag, COUNT(*) AS n FROM entries, json_each(entries.tags)
+         WHERE entries.created_at >= ?
+           AND ${isTopicTagSql()}
+           AND value NOT GLOB '[0-9]*'
+           AND ${scope.clause}
+         GROUP BY value ORDER BY n DESC LIMIT 6`,
+      ).bind(now - TOPIC_WINDOW_MS, ...scope.bindings).all<{ tag: string; n: number }>();
+      return { topics: rows.results.map(r => ({ tag: r.tag, count: r.n })) };
+    }),
 
     // The two things that make recall quietly worse, counted together so they
     // cost one query: memories recall cannot see, and memories the staleness
@@ -243,7 +241,7 @@ export async function computeBrief(env: Env, auth: Identity, preview = false, pr
     activity.push({ day: d, count: byDay.get(d) ?? 0 });
   }
 
-  const topics = (topicRows.results as { tag: string; n: number }[]).map(r => ({ tag: r.tag, count: r.n }));
+  const topics = tagCounts.topics;
 
   // Resurface v2. Sequential rather than in the Promise.all above because the
   // topic-preference step needs `topics`, computed from that same batch — it
