@@ -129,9 +129,9 @@ describe("recall stays inside D1's statement limits", () => {
     it("scopes both existing candidate reads to one explicit date", async () => {
       // parseTimePhrase anchors in the brain's TIMEZONE (UTC by default, T-0089.2.2),
       // not the test runner's host zone.
-      // A date with no year means the current year, so pin the clock to that year.
+      // A date with no year means the most recent one. Just after New Year, that is last year's.
       vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(Date.UTC(2026, 7, 20, 12));
+      vi.setSystemTime(Date.UTC(2027, 0, 1, 17));
       const day = Date.UTC(2026, 7, 17);
       sqlite.seed({ id: "in-range", content: "quartz ledger record", createdAt: day + 1 });
       sqlite.seed({ id: "out-of-range", content: "quartz ledger record", createdAt: day + 86400000 + 1 });

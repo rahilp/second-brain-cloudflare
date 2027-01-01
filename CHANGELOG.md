@@ -4,6 +4,10 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+**Fixes**
+
+- Searching with a month and day but no year, such as "on August 17" or "around August 17", now looks at the most recent one. Before, it always meant the current year, so after New Year most of these searches looked at a date still to come and found nothing (#510).
+
 ## [4.2.8] - 2026-12-31
 
 **New**

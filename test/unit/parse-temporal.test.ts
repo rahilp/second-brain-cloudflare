@@ -8,8 +8,8 @@ describe("parseTimePhrase", () => {
   it("turns one explicit month and day into an exact one-day range", () => {
     const r = parseTimePhrase("why was the quartz record revised on August 17", NOW);
     expect(r).toEqual({
-      after: Date.UTC(2026, 7, 17),
-      before: Date.UTC(2026, 7, 18),
+      after: Date.UTC(2025, 7, 17),
+      before: Date.UTC(2025, 7, 18),
       cleanQuery: "why was the quartz record revised",
     });
   });
@@ -104,6 +104,44 @@ describe("parseTimePhrase", () => {
     expect(r.before! - r.after!).toBe(6 * DAY);
   });
 
+  describe("a month and day with no year means the most recent one", () => {
+    const NEW_YEAR = Date.UTC(2027, 0, 1, 17);
+    const dayOf = (query: string, now: number, timezone?: string) => parseTimePhrase(query, now, timezone).after;
+
+    it("looks back to last year just after New Year", () => {
+      expect(parseTimePhrase("quartz ledger on August 17", NEW_YEAR)).toEqual({
+        after: Date.UTC(2026, 7, 17), before: Date.UTC(2026, 7, 18), cleanQuery: "quartz ledger",
+      });
+      expect(dayOf("notes on December 31", NEW_YEAR)).toBe(Date.UTC(2026, 11, 31));
+    });
+
+    it("keeps today in this year and sends tomorrow to last year", () => {
+      expect(dayOf("notes on January 1", NEW_YEAR)).toBe(Date.UTC(2027, 0, 1));
+      expect(dayOf("notes on January 2", NEW_YEAR)).toBe(Date.UTC(2026, 0, 2));
+    });
+
+    it("decides what today is in the brain's timezone", () => {
+      const now = Date.UTC(2027, 0, 1, 3); // still December 31 in New York
+      expect(dayOf("notes on January 1", now, "America/New_York")).toBe(Date.UTC(2026, 0, 1, 5));
+      expect(dayOf("notes on December 31", now, "America/New_York")).toBe(Date.UTC(2026, 11, 31, 5));
+    });
+
+    it("keeps a year that was given, even a future one", () => {
+      expect(dayOf("notes on August 17, 2027", NEW_YEAR)).toBe(Date.UTC(2027, 7, 17));
+    });
+
+    it("finds the last February 29 from a year that has none", () => {
+      expect(dayOf("notes on February 29", NEW_YEAR)).toBe(Date.UTC(2024, 1, 29));
+    });
+
+    it("applies to 'around' too, where a date up to 3 days ahead is still the coming one", () => {
+      expect(dayOf("around August 17", NEW_YEAR)).toBe(Date.UTC(2026, 7, 14));
+      expect(dayOf("around January 4", NEW_YEAR)).toBe(Date.UTC(2027, 0, 1));
+      expect(dayOf("around January 5", NEW_YEAR)).toBe(Date.UTC(2026, 0, 2));
+      expect(dayOf("around January 1", Date.UTC(2026, 11, 30, 12))).toBe(Date.UTC(2026, 11, 29));
+    });
+  });
+
   describe("month-day text that is not a question date", () => {
     it("does not filter a month-day name embedded in a proper noun", () => {
       const query = "What time does the Aug 8 Velmora Cafe open?";
@@ -133,8 +171,8 @@ describe("parseTimePhrase", () => {
     it("still filters a genuine date elsewhere in a query that also names a month-day place", () => {
       const query = "The Aug 8 Velmora Cafe reopened on September 3";
       expect(parseTimePhrase(query, NOW)).toEqual({
-        after: Date.UTC(2026, 8, 3),
-        before: Date.UTC(2026, 8, 4),
+        after: Date.UTC(2025, 8, 3),
+        before: Date.UTC(2025, 8, 4),
         cleanQuery: "The Aug 8 Velmora Cafe reopened",
       });
     });
