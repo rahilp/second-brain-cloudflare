@@ -4,6 +4,9 @@
  * so the row count is the budget that matters, not the statement count. Opt in with EVAL_WORKERD=1.
  */
 import { describe, it, expect, afterAll } from "vitest";
+import { handleAdminRoutes } from "../../src/routes/admin";
+import { ensureTenantBootstrap } from "../../src/lib/tenancy";
+import { req } from "../helpers/make-request";
 import { openD1 } from "../eval/d1";
 import { cleanTemp } from "../helpers/tmp";
 import { makeTestEnv, makeMemoryKV } from "../helpers/make-env";
@@ -26,7 +29,7 @@ const HOUR = 60 * 60 * 1000;
 // pass into D1's own batch implementation), while still logging each result's rows_read.
 const RAW = Symbol("raw");
 function metered(db: D1Database, log: { sql: string; rows: number }[]): D1Database {
-  const note = (sql: string, rows: number) => log.push({ sql: sql.replace(/\s+/g, " ").slice(0, 70), rows });
+  const note = (sql: string, rows: number) => log.push({ sql: sql.replace(/\s+/g, " ").slice(0, 90), rows });
   const wrapStmt = (s: any, sql: string): any => new Proxy(s, { get(t, p) {
     if (p === RAW) return t;
     if (p === "bind") return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
@@ -69,6 +72,51 @@ const BUDGET: Record<number, { mcp: number; lean: number; rest: number; restScop
 const project: ProjectRow = { id: "work", workspace_id: "ws-p", name: "Work", description: "", status: "active", aliases: ["work", ...Array.from({ length: 15 }, (_, i) => `alias-${i}`)], created_at: 1, updated_at: null };
 
 describe.runIf(process.env.EVAL_WORKERD === "1")("brief rows_read on workerd", () => {
+  it("reopening stats and the brief skips all three tag scans (#490)", async () => {
+    const d1 = await openD1("workerd");
+    try {
+      resetDatabaseInit();
+      const env = makeTestEnv(undefined, { DB: d1.db as unknown as Env["DB"], OAUTH_KV: makeMemoryKV() });
+      await initializeDatabase(env);
+      const roots = await ensureTenantBootstrap(env);
+      const auth: Identity = {
+        userId: roots.ownerUserId, role: "admin", personalWorkspaceId: roots.ownerPersonalWorkspaceId,
+        companyWorkspaceIds: [roots.companyWorkspaceId], defaultShare: "",
+      };
+      const N = 2000;
+      await d1.db.prepare(`INSERT INTO entries (id, content, tags, source, created_at, vector_ids, recall_count, importance_score, workspace_id, actor_id)
+        WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < ?)
+        SELECT 'e'||x, 'memory '||x, '["work","kind:semantic","project:demo","status:active"]',
+               'api', ?, '["v"]', 0, 1, ?, ? FROM c`)
+        .bind(N, Date.now() - HOUR, auth.personalWorkspaceId, auth.userId).run();
+
+      const log: { sql: string; rows: number }[] = [];
+      env.DB = metered(d1.db, log) as unknown as Env["DB"];
+      const measure = async () => {
+        log.length = 0;
+        const request = req("GET", "/stats");
+        const response = await handleAdminRoutes(request, new URL(request.url), env, {} as ExecutionContext);
+        expect(response?.status).toBe(200);
+        const stats = await response!.json() as { top_tags: string[]; digest_candidates: unknown[] };
+        const brief = await computeBrief(env, auth, true);
+        expect(stats.top_tags).toEqual(["work"]);
+        expect(stats.digest_candidates).toEqual([{ tag: "work", count: N }]);
+        expect(brief.topics).toEqual([{ tag: "work", count: N }]);
+        const scans = log.filter(l => l.sql.includes("json_each(entries.tags)"));
+        return { scans, rows: log.reduce((sum, l) => sum + l.rows, 0) };
+      };
+      const cold = await measure();
+      const warm = await measure();
+      console.log(`stats + brief rows_read: cold=${cold.rows} warm=${warm.rows} scans=${JSON.stringify(cold.scans)}`);
+      expect(cold.scans).toHaveLength(3);
+      expect(cold.scans.every(s => s.rows >= N)).toBe(true);
+      expect(warm.scans).toEqual([]);
+      // The summary, activity and attention queries still run. Allow ~10%
+      // above 14,087 rows, less than even one additional pass over entries.
+      expect(warm.rows).toBeLessThanOrEqual(15500);
+    } finally { await d1.close(); }
+  }, 120_000);
+
   for (const N of [2000, 10000]) it(`N=${N}`, async () => {
     const d1 = await openD1("workerd");
     try {
