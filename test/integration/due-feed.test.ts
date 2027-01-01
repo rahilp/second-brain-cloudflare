@@ -9,6 +9,7 @@ import worker from "../../src/index";
 import { makeSqliteD1, type SqliteD1 } from "../helpers/sqlite-d1";
 import { makeTestEnv } from "../helpers/make-env";
 import { req } from "../helpers/make-request";
+import { futureDate } from "../helpers/dates";
 import { initializeDatabase, resetDatabaseInit } from "../../src/db/init";
 import { setDbReady } from "../../src/runtime/state";
 import { parseExplicitWhen } from "../../src/when/input";
@@ -170,13 +171,13 @@ describe("GET /due", () => {
 describe("POST /due/snooze", () => {
   it("requires auth", async () => {
     sq = await migrated();
-    const res = await worker.fetch(req("POST", "/due/snooze", { token: null, body: { id: "x", until: "2027-01-01" } }), envOf(sq), ctx);
+    const res = await worker.fetch(req("POST", "/due/snooze", { token: null, body: { id: "x", until: futureDate() } }), envOf(sq), ctx);
     expect(res.status).toBe(401);
   });
 
   it("requires id and until", async () => {
     sq = await migrated();
-    const noId = await worker.fetch(req("POST", "/due/snooze", { body: { until: "2027-01-01" } }), envOf(sq), ctx);
+    const noId = await worker.fetch(req("POST", "/due/snooze", { body: { until: futureDate() } }), envOf(sq), ctx);
     expect(noId.status).toBe(400);
     const noUntil = await worker.fetch(req("POST", "/due/snooze", { body: { id: "x" } }), envOf(sq), ctx);
     expect(noUntil.status).toBe(400);
@@ -206,14 +207,14 @@ describe("POST /due/snooze", () => {
 
   it("404s for an id the caller cannot see", async () => {
     sq = await migrated();
-    const res = await worker.fetch(req("POST", "/due/snooze", { body: { id: "missing", until: "2027-01-01" } }), envOf(sq), ctx);
+    const res = await worker.fetch(req("POST", "/due/snooze", { body: { id: "missing", until: futureDate() } }), envOf(sq), ctx);
     expect(res.status).toBe(404);
   });
 
   it("sets when_at to the new date and records an audit event", async () => {
     sq = await migrated();
     seedWhen(sq, "e1", "File the report", Date.now() - DAY);
-    const until = "2027-06-15";
+    const until = futureDate();
 
     const res = await worker.fetch(req("POST", "/due/snooze", { body: { id: "e1", until } }), envOf(sq), ctx);
     const data = await res.json() as any;

@@ -114,7 +114,10 @@ describe("recall stays inside D1's statement limits", () => {
     await sqlite.db.prepare(`ALTER TABLE entries ADD COLUMN valid_until INTEGER`).run();
   });
 
-  afterEach(() => sqlite.close());
+  afterEach(() => {
+    vi.useRealTimers();
+    sqlite.close();
+  });
 
   const envWith = (failWhen?: (sql: string) => boolean, overrides: Partial<Env> = {}): Env =>
     makeTestEnv(undefined, {
@@ -126,6 +129,9 @@ describe("recall stays inside D1's statement limits", () => {
     it("scopes both existing candidate reads to one explicit date", async () => {
       // parseTimePhrase anchors in the brain's TIMEZONE (UTC by default, T-0089.2.2),
       // not the test runner's host zone.
+      // A date with no year means the current year, so pin the clock to that year.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.UTC(2026, 7, 20, 12));
       const day = Date.UTC(2026, 7, 17);
       sqlite.seed({ id: "in-range", content: "quartz ledger record", createdAt: day + 1 });
       sqlite.seed({ id: "out-of-range", content: "quartz ledger record", createdAt: day + 86400000 + 1 });

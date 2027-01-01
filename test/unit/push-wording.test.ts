@@ -6,7 +6,7 @@
  * when_label carries no English prefix — see decisions-capture.test.ts).
  * Same real-SQLite harness as test/integration/push-send.test.ts.
  */
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { pushDueItems, pushDueItemsAllWorkspaces } from "../../src/push/send";
 import { makeSqliteD1, type SqliteD1 } from "../helpers/sqlite-d1";
 import { makeTestEnv, makeMemoryKV } from "../helpers/make-env";
@@ -16,7 +16,13 @@ import type { Env } from "../../src/env";
 const DAY = 24 * 60 * 60 * 1000;
 
 let sq: SqliteD1 | null = null;
+// The wording depends on the current year and day, so the clock is fixed.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.UTC(2026, 8, 15, 12));
+});
 afterEach(() => {
+  vi.useRealTimers();
   sq?.close();
   sq = null;
   resetDatabaseInit();
