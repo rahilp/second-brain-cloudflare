@@ -251,7 +251,7 @@ describe("stripToPlainText / titleLine", () => {
   });
 
   it("badges every automatic session-capture hook alike, distinct from a deliberate write", () => {
-    // claude-code, codex-session, cursor-session, devin-session and opencode-session are all
+    // claude-code, codex-session, cursor-session, devin-session, opencode-session and pi-session are all
     // "captured for you, not written by hand" — one shared icon says so at a
     // glance, and none of them may collide with a deliberate write's own brand
     // icon (codex/cursor).
@@ -260,8 +260,9 @@ describe("stripToPlainText / titleLine", () => {
     expect(sourceBadge("cursor-session")).toEqual({ icon: "ti-history", label: "cursor session" });
     expect(sourceBadge("devin-session")).toEqual({ icon: "ti-history", label: "devin session" });
     expect(sourceBadge("opencode-session")).toEqual({ icon: "ti-history", label: "opencode session" });
+    expect(sourceBadge("pi-session")).toEqual({ icon: "ti-history", label: "pi session" });
     const sessionIcons = new Set(
-      ["claude-code", "codex-session", "cursor-session", "devin-session", "opencode-session"].map((s) => sourceBadge(s).icon),
+      ["claude-code", "codex-session", "cursor-session", "devin-session", "opencode-session", "pi-session"].map((s) => sourceBadge(s).icon),
     );
     expect(sessionIcons.size).toBe(1);
     expect(sourceBadge("codex").icon).not.toBe(sourceBadge("codex-session").icon);

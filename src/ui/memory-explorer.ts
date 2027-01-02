@@ -60,6 +60,7 @@ const SOURCES = new Map(Object.entries({
   claude: "Claude", "claude-desktop": "Claude", "claude-ai": "Claude", "claude-code": "Claude Code",
   chatgpt: "ChatGPT", codex: "Codex", "codex-session": "Codex", cursor: "Cursor", "cursor-session": "Cursor",
   devin: "Devin", "devin-session": "Devin", opencode: "OpenCode", "opencode-session": "OpenCode",
+  pi: "Pi", "pi-session": "Pi",
   gemini: "Gemini", phone: "Phone", browser: "Browser", voice: "Voice", cli: "CLI", email: "Email",
 }));
 const $ = (id) => document.getElementById(id);

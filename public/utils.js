@@ -188,6 +188,7 @@ const SOURCE_BADGE_I18N = {
   'cursor session': 'common.sourceCursorSession',
   'devin session': 'common.sourceDevinSession',
   'opencode session': 'common.sourceOpenCodeSession',
+  'pi session': 'common.sourcePiSession',
   cli: 'common.sourceCli',
   email: 'common.sourceEmail',
   chat: 'common.sourceChat',
@@ -206,7 +207,7 @@ const SOURCE_BADGES = [
   [/^cli$|command-line|terminal/, 'ti-terminal-2', 'cli'],
   [/git-hook|github|^git$/, 'ti-brand-github', 'github'],
   // Every automatic session-end capture hook (Claude Code, Codex CLI, Cursor,
-  // Devin, OpenCode) shares one icon so "this was captured for you, not written by
+  // Devin, OpenCode, Pi) shares one icon so "this was captured for you, not written by
   // hand" reads at a glance, regardless of which client did it. A deliberate
   // MCP write from the same client (plain "codex" / "cursor") is a different
   // source on purpose (see TRANSCRIPT_SOURCES in src/constants.ts) and keeps
@@ -220,6 +221,7 @@ const SOURCE_BADGES = [
   [/cursor-session/, 'ti-history', 'cursor session'],
   [/devin-session/, 'ti-history', 'devin session'],
   [/opencode-session/, 'ti-history', 'opencode session'],
+  [/^pi-session$/, 'ti-history', 'pi session'],
   [/^codex$|codex-cli/, 'ti-brand-openai', 'codex'],
   [/^cursor$/, 'ti-code', 'cursor'],
   // Mail, branded by provider where we know it.
