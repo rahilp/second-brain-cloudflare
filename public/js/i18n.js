@@ -1334,6 +1334,7 @@ const I18N_EN = {
     sourceCursorSession: 'cursor session',
     sourceDevinSession: 'devin session',
     sourceOpenCodeSession: 'opencode session',
+    sourcePiSession: 'pi session',
     invalidResponse: 'Invalid response',
   },
   danger: {
@@ -2695,6 +2696,7 @@ const I18N_IT = {
     sourceCursorSession: 'sessione cursor',
     sourceDevinSession: 'sessione devin',
     sourceOpenCodeSession: 'sessione opencode',
+    sourcePiSession: 'sessione pi',
     invalidResponse: 'Risposta non valida',
   },
   danger: {
@@ -4044,6 +4046,7 @@ const I18N_ES = {
     sourceCursorSession: 'sesión de cursor',
     sourceDevinSession: 'sesión de devin',
     sourceOpenCodeSession: 'sesión de opencode',
+    sourcePiSession: 'sesión de pi',
     invalidResponse: 'Respuesta no válida',
   },
   danger: {

@@ -1,0 +1,16 @@
+{
+  "name": "second-brain-pi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Second Brain recall and session capture for the Pi coding agent",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "pi": {
+    "extensions": [
+      "./index.js"
+    ]
+  }
+}

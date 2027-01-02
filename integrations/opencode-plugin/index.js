@@ -910,9 +910,19 @@ class Runtime {
       if (meta.unknown) meta = await this.sessionMeta(sessionID, { force: true });
       if (meta.unknown) {
         this.log(`capture skipped for ${sessionID}: session lookup unavailable`);
+        this.lastCapturedTurnCount.set(
+          sessionID,
+          this.userTurns.get(sessionID) ?? 0,
+        );
         return;
       }
-      if (meta.parentID && !this.config.captureSubagents) return;
+      if (meta.parentID && !this.config.captureSubagents) {
+        this.lastCapturedTurnCount.set(
+          sessionID,
+          this.userTurns.get(sessionID) ?? 0,
+        );
+        return;
+      }
       const userTurns = (turns ?? (await this.readUserTurns(sessionID))).slice(
         -CAPTURE_MAX_TURNS,
       );
@@ -921,7 +931,13 @@ class Runtime {
       this.touchSession(sessionID);
       this.lastTurns.set(sessionID, userTurns);
       const digest = digestTurns(userTurns);
-      if (digest === this.lastCapturedDigest.get(sessionID)) return;
+      if (digest === this.lastCapturedDigest.get(sessionID)) {
+        this.lastCapturedTurnCount.set(
+          sessionID,
+          this.userTurns.get(sessionID) ?? userTurns.length,
+        );
+        return;
+      }
 
       this.log(`capture running for ${sessionID}`);
       const result = await this.runCapture({
@@ -933,18 +949,10 @@ class Runtime {
       this.touchSession(sessionID);
       if (result?.ok && result.result?.sent) {
         this.lastCapturedDigest.set(sessionID, digest);
-        this.lastCapturedTurnCount.set(
-          sessionID,
-          this.userTurns.get(sessionID) ?? userTurns.length,
-        );
         this.log(`captured ${userTurns.length} user turns for ${sessionID}`);
-        return;
-      }
-      if (result?.ok && result.result?.reason === "already-captured") {
+      } else if (result?.ok && result.result?.reason === "already-captured") {
         this.lastCapturedDigest.set(sessionID, digest);
-        return;
-      }
-      if (!result?.ok) {
+      } else if (!result?.ok) {
         this.warn(
           `capture failed${result?.timedOut ? " (timeout)" : ""}${result?.stderr ? `: ${firstLine(result.stderr)}` : ""}`,
         );
@@ -953,6 +961,10 @@ class Runtime {
           `capture skipped for ${sessionID}: ${result.result?.reason ?? "unknown"}`,
         );
       }
+      this.lastCapturedTurnCount.set(
+        sessionID,
+        this.userTurns.get(sessionID) ?? userTurns.length,
+      );
     })();
 
     this.captureInFlight.set(sessionID, promise);

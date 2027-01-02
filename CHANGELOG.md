@@ -4,6 +4,10 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+**New**
+
+- The Pi coding agent now has a native extension that recalls project memories before the first model call of a session, re-injects them after compaction, and captures the conversation automatically when a session goes quiet, compacts, or ends. Its captures are labelled `pi session` in the dashboard. Install it with `integrations/pi-extension/install.sh <worker-url> <token>` (or `install.ps1` on Windows).
+
 **Fixes**
 
 - Searching with a month and day but no year, such as "on August 17" or "around August 17", now looks at the most recent one. Before, it always meant the current year, so after New Year most of these searches looked at a date still to come and found nothing (#510).

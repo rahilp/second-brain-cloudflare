@@ -96,13 +96,14 @@ export const MIRRORED_SOURCES: ReadonlySet<string> = new Set([
 // codex-session, cursor-session and devin-session are the Codex CLI, Cursor
 // and Devin session-end hooks (integrations/codex-cli-hooks,
 // integrations/cursor-hooks, integrations/devin-hooks), and opencode-session
-// is the OpenCode V2 plugin's automatic capture (integrations/opencode-plugin).
+// is the OpenCode V2 plugin's automatic capture (integrations/opencode-plugin),
+// and pi-session is the Pi extension's automatic capture (integrations/pi-extension).
 // Deliberate MCP writes from those same clients use the plain "codex" /
 // "cursor" / "opencode" source and are NOT in this set: sharing a label with
 // the automatic hook would let an unattended transcript capture supersede a
 // deliberate memory under the same-source exemption below.
 export const TRANSCRIPT_SOURCES: ReadonlySet<string> = new Set([
-  "claude-code", "codex-session", "cursor-session", "devin-session", "opencode-session",
+  "claude-code", "codex-session", "cursor-session", "devin-session", "opencode-session", "pi-session",
 ]);
 
 // ── Embedding migration (#248) ───────────────────────────────────────────────
