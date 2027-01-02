@@ -430,24 +430,39 @@ class Runtime {
       deps.runCapture ?? ((payload) => this.defaultCapture(payload));
 
     this.state = emptySessionState();
+    this.unsubscribers = [];
   }
 
   register() {
-    this.pi.on("session_start", (event, ctx) => this.onSessionStart(event, ctx));
-    this.pi.on("before_agent_start", (event, ctx) =>
-      this.onBeforeAgentStart(event, ctx),
-    );
-    this.pi.on("message_end", (event, ctx) => this.onMessageEnd(event, ctx));
-    this.pi.on("agent_settled", (event, ctx) => this.onAgentSettled(event, ctx));
-    this.pi.on("session_compact", (event, ctx) =>
-      this.onSessionCompact(event, ctx),
-    );
-    this.pi.on("session_shutdown", (event, ctx) =>
-      this.onSessionShutdown(event, ctx),
-    );
+    this.unsubscribers = [
+      this.pi.on("session_start", (event, ctx) =>
+        this.onSessionStart(event, ctx),
+      ),
+      this.pi.on("before_agent_start", (event, ctx) =>
+        this.onBeforeAgentStart(event, ctx),
+      ),
+      this.pi.on("message_end", (event, ctx) => this.onMessageEnd(event, ctx)),
+      this.pi.on("agent_settled", (event, ctx) =>
+        this.onAgentSettled(event, ctx),
+      ),
+      this.pi.on("session_compact", (event, ctx) =>
+        this.onSessionCompact(event, ctx),
+      ),
+      this.pi.on("session_shutdown", (event, ctx) =>
+        this.onSessionShutdown(event, ctx),
+      ),
+    ];
     this.log(
       `registered (recall ${this.config.recall ? "on" : "off"}, capture ${this.config.capture ? "on" : "off"}, idle ${this.config.captureIdleSeconds}s)`,
     );
+  }
+
+  releaseHandlers() {
+    const unsubscribers = this.unsubscribers;
+    this.unsubscribers = [];
+    for (const unsubscribe of unsubscribers) {
+      if (typeof unsubscribe === "function") unsubscribe();
+    }
   }
 
   sessionIdFrom(ctx) {
@@ -527,7 +542,11 @@ class Runtime {
   }
 
   async onSessionShutdown() {
-    await this.flush(SHUTDOWN_BUDGET_MS);
+    try {
+      await this.flush(SHUTDOWN_BUDGET_MS);
+    } finally {
+      this.releaseHandlers();
+    }
   }
 
   // ── Recall ────────────────────────────────────────────────────────────────
@@ -663,7 +682,10 @@ class Runtime {
       const userTurns = state.userTurns.slice(-CAPTURE_MAX_TURNS);
       if (!userTurns.length) return;
       const digest = digestTurns(userTurns);
-      if (digest === state.lastCapturedDigest) return;
+      if (digest === state.lastCapturedDigest) {
+        state.lastCapturedTurnCount = state.userTurns.length;
+        return;
+      }
 
       this.log(`capture running for ${state.sessionId}`);
       let result;
@@ -679,15 +701,10 @@ class Runtime {
       }
       if (result?.ok && result.result?.sent) {
         state.lastCapturedDigest = digest;
-        state.lastCapturedTurnCount = state.userTurns.length;
         this.log(`captured ${userTurns.length} user turns for ${state.sessionId}`);
-        return;
-      }
-      if (result?.ok && result.result?.reason === "already-captured") {
+      } else if (result?.ok && result.result?.reason === "already-captured") {
         state.lastCapturedDigest = digest;
-        return;
-      }
-      if (!result?.ok) {
+      } else if (!result?.ok) {
         this.warn(
           `capture failed${result?.timedOut ? " (timeout)" : ""}${result?.stderr ? `: ${firstLine(result.stderr)}` : ""}`,
         );
@@ -696,6 +713,7 @@ class Runtime {
           `capture skipped for ${state.sessionId}: ${result.result?.reason ?? "unknown"}`,
         );
       }
+      state.lastCapturedTurnCount = state.userTurns.length;
     })();
 
     this.state.captureInFlight = promise;

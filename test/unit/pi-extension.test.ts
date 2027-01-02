@@ -445,6 +445,29 @@ describe("the extension", () => {
     await vi.waitFor(() => expect(runCapture).toHaveBeenCalledTimes(1));
   });
 
+  it.each([
+    ["skipped", { ok: true, result: { sent: false, reason: "below-minimum" } }],
+    ["failed", { ok: false, stderr: "HTTP 503" }],
+  ])(
+    "charges the cadence gate after a %s capture",
+    async (_outcome: string, response: any) => {
+      const runCapture = vi.fn(async () => response);
+      const { handlers } = boot({
+        runCapture,
+        config: { captureEveryNTurns: 2, captureIdleSeconds: 0 },
+      });
+      const ctx = makeCtx();
+      handlers.get("session_start")!({ reason: "startup" }, ctx);
+      for (const content of ["first turn", "second turn"]) {
+        handlers.get("message_end")!({ message: { role: "user", content } });
+      }
+
+      await handlers.get("agent_settled")!({}, ctx);
+      await handlers.get("agent_settled")!({}, ctx);
+      expect(runCapture).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("warns when a capture fails and does not stop the timer", async () => {
     const runCapture = vi.fn(async (_payload: any): Promise<any> => ({ ok: false, stderr: "HTTP 503" }));
     const warn = vi.fn();
@@ -475,9 +498,12 @@ describe("the extension", () => {
     expect(runCapture).not.toHaveBeenCalled();
   });
 
-  it("returns unsubscribe functions from every registration", () => {
-    const { pi, unsubscribers } = boot();
+  it("releases every registration when the session shuts down", async () => {
+    const { pi, handlers, unsubscribers } = boot();
     expect(pi.on).toHaveBeenCalledTimes(6);
-    expect(unsubscribers.every((fn) => typeof fn === "function")).toBe(true);
+    expect(unsubscribers.every((fn) => fn.mock.calls.length === 0)).toBe(true);
+
+    await handlers.get("session_shutdown")!({ reason: "quit" }, makeCtx());
+    expect(unsubscribers.every((fn) => fn.mock.calls.length === 1)).toBe(true);
   });
 });

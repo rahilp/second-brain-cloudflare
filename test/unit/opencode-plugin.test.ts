@@ -708,6 +708,43 @@ describe("the plugin", () => {
     await cleanup();
   });
 
+  it.each([
+    ["skipped", { ok: true, result: { sent: false, reason: "below-minimum" } }],
+    ["failed", { ok: false, stderr: "HTTP 503" }],
+  ])(
+    "charges the cadence gate after a %s capture",
+    async (_outcome: string, response: any) => {
+      const runCapture = vi.fn(async () => response);
+      const { hooks, stream, cleanup } = await boot({
+        runCapture,
+        options: { captureEveryNTurns: 2, captureIdleSeconds: 0 },
+        fake: {
+          messages: [
+            { type: "user", text: "A turn that makes a capture worthwhile." },
+          ],
+        },
+      });
+
+      for (const prompt of ["one", "two"]) {
+        await hooks.get("prompt")!({ sessionID: "s1", prompt: { text: prompt } });
+        stream.push({
+          type: "session.execution.succeeded",
+          data: { sessionID: "s1" },
+        });
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await vi.waitFor(() => expect(runCapture).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(0);
+      stream.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "s1" },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runCapture).toHaveBeenCalledTimes(1);
+      await cleanup();
+    },
+  );
+
   it("starts the quiet capture after a completed execution, not only session.idle", async () => {
     const runCapture = captureOk(true);
     const { hooks, stream, cleanup } = await boot({
